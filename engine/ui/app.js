@@ -232,11 +232,11 @@ function renderTop() {
   for (const p of S.presets) sel.append(h("option", { value: p.id, text: p.name, selected: p.id === S.model.activePreset }));
   box.append(h("div", { class: "preset-select" }, h("span", { class: "lbl", text: "Preset" }), sel, S.presetModified ? h("span", { class: "modified", title: "Changed since you saved it", text: "edited" }) : null));
   const active = S.presets.find((p) => p.id === S.model.activePreset);
-  box.append(
+  box.append(...[
     h("button", { class: "btn", disabled: !active, title: active ? `Save the current mix into "${active.name}"` : "Pick a preset first", onclick: () => jm("preset.save", { id: active.id }).then((r) => r.ok && toast(`Saved "${active.name}"`)) }, icon("save"), "Save"),
     h("button", { class: "btn", onclick: () => askName("New preset", "Saves everything: levels, mutes, effects and their settings, and which apps go where. Your mic mute is never changed by a preset.", "", (name) => jm("preset.save", { name }).then((r) => r.ok && toast(`Created "${name}"`))) }, icon("plus"), "New preset"),
     active ? h("button", { class: "icon-btn", title: "Rename or delete this preset", "aria-label": "Preset options", onclick: (e) => presetMenu(e, active) }, icon("dots")) : null,
-  );
+  ].filter(Boolean));
 
   const pills = $("pills");
   pills.replaceChildren();
@@ -402,7 +402,7 @@ function renderBanner() {
   else if (!st.perApp) msg = "This version of Windows can't capture apps one by one. Update Windows (needs Windows 10 21H2 / build 20348 or newer, or Windows 11).";
   else if (st.monitor !== "ok") msg = st.monitor, action = ["Settings", openSettings];
   if (!msg) { b.classList.add("hidden"); return; }
-  b.replaceChildren(icon("alert"), h("span", { text: msg }), action ? h("button", { class: "btn primary", onclick: action[1] }, action[0]) : null);
+  b.replaceChildren(...[icon("alert"), h("span", { text: msg }), action ? h("button", { class: "btn primary", onclick: action[1] }, action[0]) : null].filter(Boolean));
   b.classList.remove("hidden");
 }
 
@@ -457,7 +457,7 @@ function renderPluginList(list, c) {
 // ============================================================================ modals
 function modal(...content) {
   const m = $("modal");
-  m.replaceChildren(...content);
+  m.replaceChildren(...content.filter(Boolean));
   $("modalBack").classList.remove("hidden");
   const first = m.querySelector("input, select, button.primary");
   if (first) setTimeout(() => first.focus(), 30);
