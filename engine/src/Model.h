@@ -76,9 +76,10 @@ struct MixDef {
 /** A hardware control (MIDI, e.g. a RØDECaster button or fader) bound to a mixer action. */
 struct MidiMap {
     juce::String device;    // MIDI input name ("" = any)
-    int type = 0;           // 0 control change, 1 note, 2 RODECaster USB fader, 3 RODECaster USB mute
+    int type = 0;           // 0 CC, 1 note, 2 RODECaster USB fader, 3 its mute, 4 joystick axis, 5 joystick button, 6 OSC, 7 serial
     int channel = 1;        // 1-16
     int number = 0;         // CC or note number 0-127 (RODECaster USB: the channel's id on the device)
+    juce::String address;   // OSC address or serial control name (types 6 and 7)
     juce::String action;    // level | mute | preset | fx | switch
     juce::String target;    // channel id ("__master" for a mix output), or preset id; a comma-separated list moves several
     juce::String mix;       // mix id, or "all" for every mix; a comma-separated list for several
@@ -101,6 +102,10 @@ struct Model {
     bool askNewApps = true;         // offer to route apps we haven't seen before
     juce::StringArray knownApps;    // apps already answered for (never asked about again)
     std::vector<MidiMap> midiMaps;
+    int oscPort = 0;                // 0: OSC off
+    bool oscLan = false;            // also accept phones/tablets on the home network
+    juce::StringArray serialPorts;  // COM ports to read controls from (only ever these)
+    int serialBaud = 115200;
 
     ChannelModel* find(const juce::String& id);
     const ChannelModel* find(const juce::String& id) const;
@@ -135,6 +140,8 @@ juce::var toVar(const MidiMap& m);
 juce::String cleanName(const juce::String& s);      // letters, numbers, simple punctuation, trimmed
 juce::String cleanExe(const juce::String& s);       // "Discord.exe" -> "discord.exe", "" if invalid
 bool validId(const juce::String& s);                // [a-z0-9-]{1,24}
+bool validSerialPort(const juce::String& s);        // COM1 - COM256
+bool validBaud(int b);                              // the usual Arduino speeds
 bool validColor(const juce::String& s);             // #rrggbb
 juce::String newId(const juce::String& prefix);
 float clampDb(float db);

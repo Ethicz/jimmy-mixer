@@ -1,5 +1,5 @@
 #pragma once
-// Shared by the mixer and jmctl: the private pipe's name and the current user's identity.
+// The private pipe's name and the current user's identity.
 // The pipe name includes your Windows account SID, and the pipe only accepts your account.
 #ifdef _WIN32
  #ifndef WIN32_LEAN_AND_MEAN

@@ -338,7 +338,7 @@ function render() {
   }
   if (!S.model.setupDone && !setupShown) { setupShown = true; openWizard(pref.get("wizStep", "welcome")); }
   wizOnState();
-  if (ctl && !ctl.learn) { const sig = JSON.stringify([S.model.midiMaps, S.midiDevices, S.midiBusy]); if (sig !== ctl.sig) { ctl.sig = sig; drawControllers(); } }
+  if (ctl && !ctl.learn) { const sig = JSON.stringify([S.model.midiMaps, S.midiDevices, S.midiBusy, S.controls, S.model.oscPort, S.model.oscLan, S.model.serialPorts, S.model.serialBaud]); if (sig !== ctl.sig) { ctl.sig = sig; drawControllers(); } }
 }
 // ---- new app prompt: "Discovered VALORANT. Send it to Game?" ----------------------------------
 let discoverSig = "";
@@ -1148,7 +1148,7 @@ function openSettings() {
     switchRow("Start with Windows", "Opens in the tray when you sign in.", st.autostart, (v) => jm("autostart", { on: v })),
     switchRow("Ask where new apps go", "When an app plays sound for the first time, offer to send it to a channel.", m.askNewApps !== false, (v) => jm("settings", { askNewApps: v })),
     h("div", { class: "section", text: "Hardware controls" }),
-    h("p", { class: "hint", text: "Use buttons, pads and faders on a MIDI device (like your RØDECaster) to control Jimmy Mixer." }),
+    h("p", { class: "hint", text: "Use your RØDECaster faders, MIDI gear, game controllers and button boxes, phone apps (OSC) or Arduino boards (serial) to control Jimmy Mixer." }),
     h("div", { class: "row-flex" }, button("Controllers...", openControllers, { ic: "fx" })),
     h("div", { class: "section", text: "Stream Deck" }),
     h("p", { class: "hint", text: "Adds Jimmy Mixer's actions to the Stream Deck app: Volume (keys and Stream Deck + dials), Mute, Output switch, Preset and Effects on/off. Find them under Jimmy Mixer in the actions list." }),
@@ -1213,7 +1213,14 @@ function onProbe(d) {
 // ============================================================================ hardware controllers (MIDI)
 var ctl = null; // { log: [], learn: null | msg, waiting, sig } (var: closeModal reads it and is declared earlier)
 const ACTIONS = [["level", "Volume (fader or knob)"], ["mute", "Mute"], ["preset", "Apply preset"], ["fx", "Effects on/off"], ["switch", "Output switch"]];
-const ctlName = (m) => (m.type === "usb" ? `Fader (Duo channel ${m.number})` : m.type === "usbmute" ? `Mute button (Duo channel ${m.number})` : `${m.type === "note" ? "Note" : "CC"} ${m.number}, channel ${m.channel}`);
+const ctlName = (m) => {
+  if (m.type === "usb") return `Fader (Duo channel ${m.number})`;
+  if (m.type === "usbmute") return `Mute button (Duo channel ${m.number})`;
+  if (m.type === "axis") return `Axis ${m.number + 1}`;
+  if (m.type === "button") return m.number >= 1000 ? `D-pad ${["up", "right", "down", "left"][(m.number - 1000) % 4]}` : `Button ${m.number + 1}`;
+  if (m.type === "osc" || m.type === "serial") return m.address || "?";
+  return `${m.type === "note" ? "Note" : "CC"} ${m.number}, channel ${m.channel}`;
+};
 const listText = (a) => (a.length <= 2 ? a.join(" and ") : `${a.slice(0, -1).join(", ")} and ${a[a.length - 1]}`);
 function describeMap(mm) {
   const ids = (mm.target || "").split(",").filter(Boolean);
@@ -1238,6 +1245,33 @@ function checkList(opts, selected, label) {
   box.values = () => opts.map((o) => o.value).filter((v) => set.has(v));
   return box;
 }
+/** Controllers that aren't MIDI: game controllers (automatic), OSC and serial (off until turned on here). */
+function connectionsSection() {
+  const c = S.controls || {};
+  const m = S.model;
+  const out = [h("div", { class: "section", text: "Other kinds of controllers" })];
+  out.push(field("Game controllers, joysticks, button boxes", c.pads ? "Plugged-in ones show up in Found above and work right away. Use Add a control, then move a stick or press a button." : "Not available in this build.", null));
+  // OSC
+  const oscOn = m.oscPort > 0;
+  const port = textInput({ value: String(m.oscPort || 9000), label: "OSC port", maxlength: 5 });
+  const applyOsc = (on, lan) => jm("controls.set", { oscPort: on ? Number(port.value) || 9000 : 0, oscLan: lan }).then((r) => { if (!r.ok) toast(r.error, true); });
+  out.push(field("OSC (phone and tablet apps like TouchOSC, Wi-Fi boards like ESP32)", `${c.osc || "Off"}. In the app, send to this PC's address and this port. Faders send 0 to 1, buttons 0 or 1.`,
+    h("div", {},
+      h("div", { class: "row-flex" }, fswitch(oscOn, (on) => applyOsc(on, m.oscLan), "Listen for OSC"), h("span", { text: "Listen for OSC on port" }), port, button("Apply", () => applyOsc(true, m.oscLan), { appearance: "subtle" })),
+      h("div", { class: "row-flex" }, fswitch(m.oscLan, (lan) => applyOsc(oscOn, lan), "Allow other devices on my home network"), h("span", { text: "Allow phones and tablets on my home network (Windows may ask about the firewall)" })))));
+  // Serial
+  const ports = c.serial || [];
+  const picked = new Set(m.serialPorts || []);
+  const baud = dropdown([9600, 19200, 38400, 57600, 115200, 230400].map((b) => ({ value: String(b), text: `${b} baud` })), String(m.serialBaud || 115200), (v) => jm("controls.set", { serialBaud: Number(v) }), { label: "Speed" });
+  const rows = ports.length
+    ? ports.map((p) => h("div", { class: "check" },
+        fswitch(picked.has(p.port), (on) => { on ? picked.add(p.port) : picked.delete(p.port); jm("controls.set", { serialPorts: [...picked] }); }, p.name),
+        h("span", { text: p.name + (p.state ? ` (${p.state.toLowerCase()})` : "") })))
+    : [h("span", { class: "hint", text: "No COM ports found. Plug in your board." })];
+  out.push(field("Serial (Arduino and other boards)", "Only the ports you tick are opened, so printers and other serial devices are never touched. Each line the board sends is one control: \"knob1 512\" (0 to 1023), \"fader 0.5\", or \"btn1 1\" and \"btn1 0\".",
+    h("div", {}, h("div", { class: "checks one" }, ...rows), h("div", { class: "row-flex" }, h("span", { text: "Speed" }), baud))));
+  return out;
+}
 function openControllers() {
   ctl = { log: [], learn: null, waiting: false };
   call({ cmd: "midi.monitor", on: true });
@@ -1254,7 +1288,7 @@ function drawControllers() {
     busy.length ? h("p", { class: "wiz-warn", text: `Can't listen to ${busy.join(", ")}: another app is using it. Windows lets only one app open a MIDI device at a time. Close the other app (a Stream Deck plugin for your RØDECaster, Bitfocus Companion, or a DAW) and it connects by itself within a few seconds.` }) : null];
   if (ctl.learn) {
     const m = ctl.learn;
-    let action = m.type === "usb" || (m.type === "cc" && m.value > 1 && m.value < 127) ? "level" : "mute";
+    let action = m.type === "usb" || m.type === "axis" || ((m.type === "cc" || m.type === "osc" || m.type === "serial") && m.value > 1 && m.value < 127) ? "level" : "mute";
     const form = h("div");
     const drawForm = () => {
       const chOpts = [...S.model.channels.map((c) => ({ value: c.id, text: c.name })), { value: "__master", text: "Mix output (master)" }];
@@ -1275,7 +1309,7 @@ function drawControllers() {
       if (form.ch && !chs.length) return toast("Tick at least one channel");
       if (form.mx && !mxs.length) return toast("Tick at least one mix");
       const everyMix = form.mx && mxs.length === mixList().length;
-      const map = { device: m.device, type: m.type, channel: m.channel, number: m.number, action, target: action === "preset" ? form.ps && form.ps.value : chs.join(","), mix: everyMix ? "all" : mxs.join(",") };
+      const map = { device: m.device, type: m.type, channel: m.channel, number: m.number, address: m.address || "", action, target: action === "preset" ? form.ps && form.ps.value : chs.join(","), mix: everyMix ? "all" : mxs.join(",") };
       const r = await jm("midi.map", { map });
       if (r.ok && ctl) { ctl.learn = null; ctl.sig = ""; drawControllers(); toast("Control mapped"); }
     };
@@ -1287,7 +1321,8 @@ function drawControllers() {
         iconButton("trash", "Remove", () => jm("midi.unmap", { index: i }))))) : h("p", { class: "hint", text: "None yet." }),
       h("div", { class: "row-flex" }, button(ctl.waiting ? "Now press, move or turn it..." : "Add a control", () => { ctl.waiting = true; call({ cmd: "midi.learn", on: true }); drawControllers(); }, { appearance: ctl.waiting ? "secondary" : "primary", ic: "plus" })),
       h("div", { class: "section", text: "What the devices are sending" }),
-      h("div", { class: "midilog" }, ...(ctl.log.length ? ctl.log.map((x) => h("div", { text: `${x.device}: ${ctlName(x)} = ${x.value}` })) : [h("span", { class: "hint", text: "Press a button or move a fader on your device. If nothing appears, it isn't sending MIDI for that control." })])));
+      h("div", { class: "midilog" }, ...(ctl.log.length ? ctl.log.map((x) => h("div", { text: `${x.device}: ${ctlName(x)} = ${x.value}` })) : [h("span", { class: "hint", text: "Press a button or move a fader on your device. If nothing appears, it isn't sending anything for that control." })])),
+      ...connectionsSection());
     body.push(actions(button("Done", closeControllers, { appearance: "primary" })));
   }
   modal(...body);
@@ -1657,7 +1692,7 @@ const mock = (() => {
     newApps: [{ exe: "valorant-win64-shipping.exe", name: "VALORANT", suggest: "game" }],
     presets: [{ id: "p-1", name: "Streaming" }, { id: "p-2", name: "Therapy" }, { id: "p-3", name: "Rap Vocals" }], presetModified: true,
     plugins: [{ id: "a", name: "RNNoise", vendor: "werman", category: "Fx|Restoration" }, { id: "b", name: "TDR Nova", vendor: "Tokyo Dawn Labs", category: "Fx|EQ" }, { id: "c", name: "ReaComp", vendor: "Cockos", category: "Fx|Dynamics" }, { id: "d", name: "Valhalla Supermassive", vendor: "Valhalla DSP", category: "Fx|Reverb" }, { id: "e", name: "TDR Kotelnikov", vendor: "Tokyo Dawn Labs", category: "Fx|Dynamics" }],
-    midiDevices: ["RODECaster Duo MIDI function"], scanning: false, scanProgress: "", status: { monitor: "ok", monitorDevice: ren[0].id, stream: "ok", sink: "ok", perApp: true, autostart: true }, version: "preview",
+    midiDevices: ["RODECaster Duo MIDI function", "RODECaster Duo (USB)", "Xbox Controller"], controls: { osc: "Off", pads: true, serial: [{ port: "COM5", name: "Arduino Uno (COM5)" }, { port: "COM3", name: "USB Serial Device (COM3)" }] }, scanning: false, scanProgress: "", status: { monitor: "ok", monitorDevice: ren[0].id, stream: "ok", sink: "ok", perApp: true, autostart: true }, version: "preview",
   };
   const emit = (e, d) => (listeners[e] || []).forEach((f) => f(d));
   const demoSetup = new URLSearchParams(location.search).get("demo") === "setup"; // design preview of the first-run guide

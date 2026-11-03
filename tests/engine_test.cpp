@@ -5,6 +5,8 @@
 #include <cstring>
 #include "Engine.h"
 #include "DuoProtocol.h"
+#include "ControlProtocols.h"
+#include "ControlInputs.h"
 #include "Sandbox.h"
 
 namespace jm::win {
@@ -665,6 +667,123 @@ int main(int argc, char** argv) {
                 CHECK(!allMutedNow(), "pressing again unmutes both");
                 while (e.view()["model"]["midiMaps"].size() > 0) cmd(obj({{"cmd", "midi.unmap"}, {"index", 0}}));
                 for (auto* id : {"music", other.toRawUTF8()}) cmd(obj({{"cmd", "channel.level"}, {"id", juce::String(id)}, {"mix", "all"}, {"db", 0.0}})); // put things back for the tests below
+            }
+            std::puts("Anything as a controller: OSC, serial, joysticks");
+            {
+                // OSC packets, built by hand the way TouchOSC sends them
+                auto oscMsg = [](const std::string& addr, const std::string& tags, const std::vector<uint8_t>& args) {
+                    std::vector<uint8_t> b(addr.begin(), addr.end());
+                    do b.push_back(0); while (b.size() % 4);
+                    if (!tags.empty()) {
+                        b.insert(b.end(), tags.begin(), tags.end());
+                        do b.push_back(0); while (b.size() % 4);
+                    }
+                    b.insert(b.end(), args.begin(), args.end());
+                    return b;
+                };
+                auto f32 = [](float f) { uint32_t u; std::memcpy(&u, &f, 4); return std::vector<uint8_t>{uint8_t(u >> 24), uint8_t(u >> 16), uint8_t(u >> 8), uint8_t(u)}; };
+                std::vector<jm::ctl::Value> vals;
+                auto pk = oscMsg("/jimmy/fader1", ",f", f32(0.5f));
+                jm::ctl::osc::parsePacket(pk.data(), pk.size(), vals);
+                CHECK(vals.size() == 1 && vals[0].name == "/jimmy/fader1" && vals[0].value == 64, "an OSC fader at 0.5 is 64 of 127");
+                vals.clear();
+                pk = oscMsg("/jimmy/btn", ",i", {0, 0, 0, 1});
+                jm::ctl::osc::parsePacket(pk.data(), pk.size(), vals);
+                CHECK(vals.size() == 1 && vals[0].value == 127, "an OSC button press (1) is 127");
+                vals.clear();
+                pk = oscMsg("/jimmy/go", "", {});
+                jm::ctl::osc::parsePacket(pk.data(), pk.size(), vals);
+                CHECK(vals.size() == 1 && vals[0].value == 127, "an OSC message with no value is a press");
+                // a bundle with two messages
+                std::vector<uint8_t> bundle = {'#', 'b', 'u', 'n', 'd', 'l', 'e', 0, 0, 0, 0, 0, 0, 0, 0, 1};
+                for (auto m : {oscMsg("/a", ",f", f32(1.0f)), oscMsg("/b", ",T", {})}) {
+                    const uint32_t n = uint32_t(m.size());
+                    bundle.insert(bundle.end(), {uint8_t(n >> 24), uint8_t(n >> 16), uint8_t(n >> 8), uint8_t(n)});
+                    bundle.insert(bundle.end(), m.begin(), m.end());
+                }
+                vals.clear();
+                jm::ctl::osc::parsePacket(bundle.data(), bundle.size(), vals);
+                CHECK(vals.size() == 2 && vals[0].value == 127 && vals[1].name == "/b", "OSC bundles are unpacked");
+                vals.clear();
+                pk = oscMsg("/bad addr", ",f", f32(0.5f));
+                jm::ctl::osc::parsePacket(pk.data(), pk.size(), vals);
+                pk = oscMsg("/x", ",f", {0, 0});
+                jm::ctl::osc::parsePacket(pk.data(), pk.size(), vals);
+                const uint8_t junk[] = {'/', 'x', 'y', 'z'}; // no terminator
+                jm::ctl::osc::parsePacket(junk, sizeof(junk), vals);
+                CHECK(vals.empty(), "malformed OSC is ignored");
+                CHECK(jm::OscIn::privateAddress("192.168.1.20") && jm::OscIn::privateAddress("10.0.0.5") && jm::OscIn::privateAddress("127.0.0.1") &&
+                      !jm::OscIn::privateAddress("8.8.8.8") && !jm::OscIn::privateAddress("172.32.0.1") && !jm::OscIn::privateAddress("192.168.1"),
+                      "only home-network and local senders count as private");
+
+                // serial lines
+                jm::ctl::SerialLines lines;
+                vals.clear();
+                const char feed[] = "knob1 512\r\nbtn1 1\nbtn1 0\nfader:0.25\nslider 64 127\ngarbage line here x\n";
+                lines.feed(feed, sizeof(feed) - 1, vals);
+                CHECK(vals.size() == 5, "five good serial lines, the bad one skipped");
+                CHECK(vals.size() == 5 && vals[0].name == "knob1" && vals[0].value == 64 && vals[1].value == 127 && vals[2].value == 0 && vals[3].value == 32 && vals[4].value == 64,
+                      "0-1023, 0/1 buttons, 0-1 and a custom max all land on 0-127");
+                vals.clear();
+                const std::string longLine(200, 'a');
+                lines.feed(longLine.data(), longLine.size(), vals);
+                lines.feed(" 5\n", 3, vals);
+                CHECK(vals.empty(), "overlong serial lines are dropped");
+
+                // settings: off by default, ports and speeds checked
+                CHECK(int(e.view()["model"]["oscPort"]) == 0, "OSC is off until turned on");
+                CHECK(!bool(cmd(obj({{"cmd", "controls.set"}, {"oscPort", 80}}))["ok"]), "low ports are refused");
+                CHECK(!bool(cmd(obj({{"cmd", "controls.set"}, {"serialPorts", juce::Array<var>{"/dev/sda"}}}))["ok"]), "only COM ports can be picked");
+                CHECK(!bool(cmd(obj({{"cmd", "controls.set"}, {"serialBaud", 1234}}))["ok"]), "odd serial speeds are refused");
+                CHECK(bool(cmd(obj({{"cmd", "controls.set"}, {"oscPort", 39551}, {"oscLan", false}}))["ok"]), "turn OSC on, this PC only");
+                pump(200);
+                CHECK(e.view()["controls"]["osc"].toString().contains("this PC only"), "and it says it's listening locally");
+
+                // end to end: a real UDP packet from this PC moves a mapped fader
+                CHECK(bool(cmd(obj({{"cmd", "midi.map"}, {"map", obj({{"device", "OSC"}, {"type", "osc"}, {"address", "/jimmy/fader1"}, {"number", 0}, {"channel", 1}, {"action", "level"}, {"target", "music"}, {"mix", "monitor,stream"}})}}))["ok"]),
+                      "map an OSC address to Music in Me and Stream");
+                CHECK(!bool(cmd(obj({{"cmd", "midi.map"}, {"map", obj({{"device", "OSC"}, {"type", "osc"}, {"address", "bad address!"}, {"action", "level"}, {"target", "music"}})}}))["ok"]),
+                      "addresses with odd characters are refused");
+                juce::DatagramSocket out(false);
+                auto send = oscMsg("/jimmy/fader1", ",f", f32(0.22f)); // 22 % = -30 dB on the mixer's taper
+                out.write("127.0.0.1", 39551, send.data(), int(send.size()));
+                pump(300);
+                double mdb = 0, sdb = 0;
+                {
+                    const var v = e.view();
+                    for (auto& c : *v["model"]["channels"].getArray())
+                        if (c["id"] == "music") { mdb = double(c["monitor"]["db"]); sdb = double(c["stream"]["db"]); }
+                }
+                CHECK(std::abs(mdb + 30) < 1.0 && std::abs(sdb + 30) < 1.0, "an OSC message from this PC moves Music in both mixes");
+                CHECK(bool(cmd(obj({{"cmd", "controls.set"}, {"oscPort", 0}}))["ok"]) && e.view()["controls"]["osc"] == "Off", "and OSC turns off again");
+
+                // joysticks and serial go through the same mapping (the devices themselves are Windows-only)
+                CHECK(bool(cmd(obj({{"cmd", "midi.map"}, {"map", obj({{"device", "Xbox Controller"}, {"type", "axis"}, {"number", 5}, {"channel", 1}, {"action", "level"}, {"target", "music"}, {"mix", "monitor"}})}}))["ok"]),
+                      "map a trigger axis");
+                e.injectMidi("Xbox Controller", 4, 1, 5, 99);
+                pump(150);
+                {
+                    const var v = e.view();
+                    for (auto& c : *v["model"]["channels"].getArray())
+                        if (c["id"] == "music") mdb = double(c["monitor"]["db"]);
+                }
+                CHECK(std::abs(mdb) < 0.6, "the axis at 99 of 127 puts Music at about 0 dB");
+                CHECK(bool(cmd(obj({{"cmd", "midi.map"}, {"map", obj({{"device", "Serial COM5"}, {"type", "serial"}, {"address", "btn1"}, {"number", 0}, {"channel", 1}, {"action", "mute"}, {"target", "music"}, {"mix", "all"}})}}))["ok"]),
+                      "map a serial button to mute Music");
+                cmd(obj({{"cmd", "channel.mute"}, {"id", "music"}, {"mix", "all"}, {"mute", false}}));
+                e.injectMidi("Serial COM5", 7, 1, 0, 127, "btn1");
+                e.injectMidi("Serial COM5", 7, 1, 0, 0, "btn1"); // press and release in the same tick: the press still counts
+                pump(150);
+                bool mutedNow = false;
+                {
+                    const var v = e.view();
+                    for (auto& c : *v["model"]["channels"].getArray())
+                        if (c["id"] == "music") mutedNow = bool(c["monitor"]["mute"]);
+                }
+                CHECK(mutedNow, "a quick serial button press mutes it");
+                cmd(obj({{"cmd", "channel.mute"}, {"id", "music"}, {"mix", "all"}, {"mute", false}}));
+                cmd(obj({{"cmd", "channel.level"}, {"id", "music"}, {"mix", "all"}, {"db", 0.0}}));
+                while (e.view()["model"]["midiMaps"].size() > 0) cmd(obj({{"cmd", "midi.unmap"}, {"index", 0}}));
             }
             CHECK(!bool(cmd(obj({{"cmd", "mix.remove"}, {"mix", "stream"}}))["ok"]), "Stream can't be removed");
             CHECK(bool(cmd(obj({{"cmd", "mix.remove"}, {"mix", chatMix}}))["ok"]), "an added mix can");

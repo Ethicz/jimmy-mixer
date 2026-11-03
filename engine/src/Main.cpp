@@ -59,7 +59,7 @@ public:
                 if (!*alive) return prom->set_value("ERR shutting down");
                 const juce::var res = eng->command(req, Engine::Origin::Pipe);
                 // {"json": true} asks for the whole reply as one line of JSON (the Stream Deck plugin); otherwise
-                // "OK <label>" / "ERR <reason>" for simple tools like jmctl.
+                // "OK <label>" / "ERR <reason>" for simple tools.
                 const juce::String text = bool(req["json"]) ? "JSON " + juce::JSON::toString(res, true)
                                         : bool(res["ok"]) ? "OK " + res["label"].toString() : "ERR " + res["error"].toString();
                 prom->set_value(text.replaceCharacters("\r\n", "  ").toStdString());

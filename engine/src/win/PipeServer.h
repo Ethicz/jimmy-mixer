@@ -1,5 +1,5 @@
 #pragma once
-// Private local pipe for Stream Deck / Companion (via jmctl.exe).
+// Private local pipe for the Stream Deck plugin.
 //  - only your Windows account can open it (explicit ACL), remote machines are refused
 //  - we refuse to start if someone else already created a pipe with our name (anti-squatting)
 //  - one request per connection, max 64 KB, 2 second read timeout

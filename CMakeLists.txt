@@ -55,6 +55,29 @@ if(JM_WITH_RNNOISE)
   endif()
 endif()
 
+# Game controllers, joysticks and button boxes: SDL3 (zlib license), joystick part only, built from the
+# pinned 3.4.18 release (checked against the git tag). Windows builds only; tests use fake input.
+if(WIN32)
+  option(JM_WITH_SDL "Game controllers and joysticks as controls (fetches SDL 3.4.18)" ON)
+else()
+  option(JM_WITH_SDL "Game controllers and joysticks as controls (fetches SDL 3.4.18)" OFF)
+endif()
+if(JM_WITH_SDL)
+  include(FetchContent)
+  FetchContent_Declare(sdl3
+    URL https://github.com/libsdl-org/SDL/releases/download/release-3.4.18/SDL3-3.4.18.tar.gz
+    URL_HASH SHA256=9c75cf16330322c217dedd2e0609f1124f1b54b8633e763467b4684d0f4334a3
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+  foreach(opt SDL_SHARED SDL_TEST_LIBRARY SDL_TESTS SDL_EXAMPLES SDL_INSTALL SDL_AUDIO SDL_VIDEO SDL_GPU SDL_RENDER SDL_CAMERA
+              SDL_HAPTIC SDL_POWER SDL_SENSOR SDL_DIALOG SDL_TRAY SDL_PROCESS)
+    set(${opt} OFF CACHE BOOL "" FORCE)
+  endforeach()
+  foreach(opt SDL_STATIC SDL_JOYSTICK SDL_HIDAPI)
+    set(${opt} ON CACHE BOOL "" FORCE)
+  endforeach()
+  FetchContent_MakeAvailable(sdl3)
+endif()
+
 # ---- UI files compiled into the .exe -------------------------------------------------------
 juce_add_binary_data(JimmyMixerUi
   HEADER_NAME BinaryData.h
@@ -85,6 +108,8 @@ target_sources(JimmyMixer PRIVATE
   engine/src/MainWindow.cpp
   engine/src/win/Cable.cpp
   engine/src/win/DuoHid.cpp
+  engine/src/ControlInputs.cpp
+  engine/src/win/Serial.cpp
   engine/src/win/PipeServer.cpp)
 if(WIN32)
   target_sources(JimmyMixer PRIVATE engine/src/win/WinAudio.cpp)
@@ -95,6 +120,10 @@ target_include_directories(JimmyMixer PRIVATE engine/src)
 if(JM_WITH_RNNOISE)
   target_link_libraries(JimmyMixer PRIVATE jm_rnnoise)
   target_compile_definitions(JimmyMixer PRIVATE JM_HAVE_RNNOISE=1)
+endif()
+if(JM_WITH_SDL)
+  target_link_libraries(JimmyMixer PRIVATE SDL3::SDL3-static)
+  target_compile_definitions(JimmyMixer PRIVATE JM_HAVE_SDL=1)
 endif()
 
 set(JM_BUILD_LABEL "dev build" CACHE STRING "Build name shown in the title bar, Settings and the installer")
@@ -126,10 +155,6 @@ target_link_libraries(JimmyMixer
 
 if(WIN32)
   target_link_libraries(JimmyMixer PRIVATE ole32 avrt uuid advapi32 wintrust crypt32 shell32 setupapi hid)
-  # Stream Deck / Companion helper: tiny console program, no JUCE.
-  add_executable(jmctl tools/jmctl.cpp)
-  target_include_directories(jmctl PRIVATE engine/src)
-  target_link_libraries(jmctl PRIVATE advapi32)
   # Read-only recorder of what a RODECaster sends over USB/MIDI (for following its faders)
   add_executable(DuoProbe tools/duoprobe.cpp)
   target_compile_definitions(DuoProbe PRIVATE UNICODE _UNICODE)
@@ -142,7 +167,7 @@ if(NOT WIN32 AND JM_TESTS)
   juce_generate_juce_header(EngineTest)
   target_sources(EngineTest PRIVATE tests/engine_test.cpp engine/src/Model.cpp engine/src/AudioCore.cpp
     engine/src/PluginHost.cpp engine/src/Sandbox.cpp engine/src/fx/Builtins.cpp engine/src/ipc/Shm.cpp engine/src/Engine.cpp
-    engine/src/win/WinAudioStub.cpp engine/src/win/PipeServer.cpp engine/src/win/Cable.cpp engine/src/win/DuoHid.cpp)
+    engine/src/win/WinAudioStub.cpp engine/src/win/PipeServer.cpp engine/src/win/Cable.cpp engine/src/win/DuoHid.cpp engine/src/ControlInputs.cpp)
   target_include_directories(EngineTest PRIVATE engine/src)
   if(JM_WITH_RNNOISE)
     target_link_libraries(EngineTest PRIVATE jm_rnnoise)

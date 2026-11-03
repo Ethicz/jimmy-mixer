@@ -102,6 +102,14 @@ void Engine::start() {
         if (midiIn.queue.size() < 1024) midiIn.queue.push_back({juce::String(dev), kind, 1, node, value});
     });
     duoHid->poll();
+    auto controlSink = [this](const juce::String& dev, int type, int number, const juce::String& address, int value) {
+        std::lock_guard<std::mutex> l(midiIn.lock); // OSC and serial call this from their own threads
+        if (midiIn.queue.size() < 1024) midiIn.queue.push_back({dev, type, 1, number, value, address});
+    };
+    oscIn = std::make_unique<OscIn>(controlSink);
+    serialIn = std::make_unique<SerialIn>(controlSink);
+    pads = std::make_unique<Gamepads>(controlSink);
+    applyControlSettings();
     openOutputs();
     pollSessions();
     syncAll();
@@ -115,6 +123,9 @@ void Engine::shutdown() {
     started = false;
     stopTimer();
     duoHid.reset(); // stops its reader before the queue it writes to goes away
+    oscIn.reset();
+    serialIn.reset();
+    pads.reset();
     for (auto& in : midiInputs) in->stop();
     midiInputs.clear();
     midiOpenIds.clear();
@@ -594,6 +605,7 @@ void Engine::timerCallback() {
         emit("meters", var(m));
     }
     emitFxMeters();
+    if (pads) pads->poll();
     handleMidi();
     if (probe) {
         std::vector<float> pk;
@@ -943,7 +955,24 @@ juce::var Engine::view() {
         juce::Array<var> md;
         for (auto& n : midiNames) md.add(n);
         if (duoHid && duoHid->connected()) md.add(juce::String(duoHid->name()));
+        if (pads)
+            for (auto& n : pads->names()) md.add(n);
         o->setProperty("midiDevices", md);
+        auto* cs = new juce::DynamicObject();
+        cs->setProperty("osc", oscIn ? oscIn->status() : juce::String("Off"));
+        cs->setProperty("pads", pads && pads->available());
+        juce::Array<var> ports;
+        const auto st = serialIn ? serialIn->status() : std::vector<std::pair<juce::String, juce::String>>{};
+        for (auto& p : serialList) {
+            auto* po = new juce::DynamicObject();
+            po->setProperty("port", p.port);
+            po->setProperty("name", p.name);
+            for (auto& [port, state] : st)
+                if (port == p.port) po->setProperty("state", state);
+            ports.add(var(po));
+        }
+        cs->setProperty("serial", ports);
+        o->setProperty("controls", var(cs));
         juce::Array<var> mb;
         for (auto& n : midiBusy) mb.add(n);
         o->setProperty("midiBusy", mb);
@@ -1003,11 +1032,36 @@ juce::var Engine::command(const juce::var& r, Origin origin) {
     }
     if (cmd == "midi.learn") { flag(r, "on", midiLearn); return ok(); }
     if (cmd == "midi.monitor") { flag(r, "on", midiMonitor); return ok(); }
+    if (cmd == "controls.set") { // OSC and serial: off until picked here
+        double d;
+        bool b;
+        if (num(r, "oscPort", d)) {
+            const int p = int(d);
+            if (p != 0 && (p < 1024 || p > 65535)) return fail("Pick a port from 1024 to 65535 (9000 is common).");
+            model.oscPort = p;
+        }
+        if (flag(r, "oscLan", b)) model.oscLan = b;
+        if (num(r, "serialBaud", d)) {
+            if (!validBaud(int(d))) return fail("Pick one of the usual speeds (115200 or 9600 for most boards).");
+            model.serialBaud = int(d);
+        }
+        if (auto* arr = r["serialPorts"].getArray()) {
+            juce::StringArray ports;
+            for (auto& p : *arr) {
+                if (!validSerialPort(p.toString())) return fail("That isn't a COM port.");
+                if (ports.size() < 8) ports.addIfNotAlreadyThere(p.toString());
+            }
+            model.serialPorts = ports;
+        }
+        applyControlSettings();
+        changed(false);
+        return ok();
+    }
     if (cmd == "midi.map") { // add (or replace the binding for the same control)
         MidiMap mm;
         if (!midiMapFromVar(r["map"], mm)) return fail("That mapping isn't valid.");
         auto& maps = model.midiMaps;
-        maps.erase(std::remove_if(maps.begin(), maps.end(), [&](const MidiMap& x) { return x.device == mm.device && x.type == mm.type && x.channel == mm.channel && x.number == mm.number; }), maps.end());
+        maps.erase(std::remove_if(maps.begin(), maps.end(), [&](const MidiMap& x) { return x.device == mm.device && x.type == mm.type && x.channel == mm.channel && x.number == mm.number && x.address == mm.address; }), maps.end());
         if (maps.size() >= 64) return fail("That's the maximum of 64 controls.");
         maps.push_back(mm);
         changed(false);
@@ -1381,6 +1435,12 @@ void Engine::MidiIn::handleIncomingMidiMessage(juce::MidiInput* src, const juce:
     if (queue.size() < 1024) queue.push_back(msg);
 }
 
+void Engine::applyControlSettings() {
+    if (oscIn) oscIn->configure(model.oscPort, model.oscLan);
+    if (serialIn) serialIn->configure(model.serialPorts, model.serialBaud);
+    stateQueued = true;
+}
+
 void Engine::scanMidi() { // open every MIDI input (cheap, read-only); picks up devices plugged in later
     const auto devs = juce::MidiInput::getAvailableDevices();
     juce::StringArray names;
@@ -1408,6 +1468,13 @@ void Engine::scanMidi() { // open every MIDI input (cheap, read-only); picks up 
     if (busy != midiBusy) {
         midiBusy = busy;
         stateQueued = true;
+    }
+    if (serialIn && !model.serialPorts.isEmpty()) serialIn->configure(model.serialPorts, model.serialBaud); // retries unplugged ports
+    {
+        auto now = listSerialPorts();
+        bool same = now.size() == serialList.size();
+        for (size_t i = 0; same && i < now.size(); ++i) same = now[i].port == serialList[i].port && now[i].name == serialList[i].name;
+        if (!same) { serialList = std::move(now); stateQueued = true; }
     }
     if (duoHid) {
         duoHid->poll();
@@ -1460,7 +1527,7 @@ void Engine::applyMidi(const MidiMap& mm, const MidiMsg& msg) {
         setMute(msg.value > 0);
         return;
     }
-    if (mm.action == "level" && (msg.type == 0 || msg.type == 2)) {
+    if (mm.action == "level" && (msg.type == 0 || msg.type == 2 || msg.type == 4 || msg.type == 6 || msg.type == 7)) {
         const float db = clampDb(posToDbTaper(float(msg.value) / 127.0f));
         for (auto& t : targets) {
             if (t == "__master") {
@@ -1508,7 +1575,11 @@ void Engine::handleMidi() {
     // Faders send a burst; only the last value of each control matters.
     std::vector<MidiMsg> last;
     for (auto& m : msgs) {
-        auto it = std::find_if(last.begin(), last.end(), [&](const MidiMsg& x) { return x.device == m.device && x.type == m.type && x.channel == m.channel && x.number == m.number && (x.type == 0 || x.type == 2); });
+        // Continuous controls send bursts: keep the last value. Never fold a release into the press before it.
+        auto it = std::find_if(last.begin(), last.end(), [&](const MidiMsg& x) {
+            return x.device == m.device && x.type == m.type && x.channel == m.channel && x.number == m.number && x.address == m.address &&
+                   (x.type == 0 || x.type == 2 || x.type == 4 || x.type == 6 || x.type == 7) && !(x.value > 0 && m.value == 0);
+        });
         if (it != last.end()) *it = m;
         else last.push_back(m);
     }
@@ -1516,7 +1587,9 @@ void Engine::handleMidi() {
         if (emit && (midiMonitor || midiLearn)) {
             auto* o = new juce::DynamicObject();
             o->setProperty("device", m.device);
-            o->setProperty("type", m.type == 1 ? "note" : m.type == 2 ? "usb" : m.type == 3 ? "usbmute" : "cc");
+            static const char* const types[] = {"cc", "note", "usb", "usbmute", "axis", "button", "osc", "serial"};
+            o->setProperty("type", types[juce::jlimit(0, 7, m.type)]);
+            if (m.address.isNotEmpty()) o->setProperty("address", m.address);
             o->setProperty("channel", m.channel);
             o->setProperty("number", m.number);
             o->setProperty("value", m.value);
@@ -1528,7 +1601,7 @@ void Engine::handleMidi() {
             continue;
         }
         for (auto& mm : model.midiMaps)
-            if ((mm.device.isEmpty() || mm.device == m.device) && mm.type == m.type && mm.channel == m.channel && mm.number == m.number) applyMidi(mm, m);
+            if ((mm.device.isEmpty() || mm.device == m.device) && mm.type == m.type && mm.channel == m.channel && mm.number == m.number && mm.address == m.address) applyMidi(mm, m);
     }
 }
 
@@ -1884,7 +1957,7 @@ juce::var Engine::cmdPlugin(const String& cmd, const juce::var& r) {
         changed(!p->bypass && quarantine.erase(p->uid) > 0); // switching a crashed effect back on loads it again
         return okLabel(p->bypass ? "OFF" : "ON");
     }
-    if (cmd == "plugin.rename") { // custom names also work for Stream Deck keys (jmctl fx mic "De-noise")
+    if (cmd == "plugin.rename") { // custom names also work for Stream Deck keys (the Effects key shows them)
         const String n = cleanName(r["newName"].toString());
         if (n.isEmpty()) return fail("Give the effect a name.");
         for (auto& pm : c->plugins)

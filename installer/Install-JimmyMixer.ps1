@@ -60,7 +60,7 @@ Write-Host "    Installing Jimmy Mixer  $label" -ForegroundColor Magenta
 Write-Host "  ==============================================" -ForegroundColor Magenta
 
 Step 1 'Checking the files are exactly what the build produced'
-$files = @('JimmyMixer.exe', 'jmctl.exe')
+$files = @('JimmyMixer.exe')
 if (Test-Path $buildFile) { $files += 'BUILD.txt' }
 if (Test-Path (Join-Path $here 'JimmyMixer.streamDeckPlugin')) { $files += 'JimmyMixer.streamDeckPlugin' }
 $expected = @{}
@@ -99,6 +99,8 @@ foreach ($f in $files) {
 }
 Write-Host "    Installed files match $label"
 Copy-Item $MyInvocation.MyCommand.Path (Join-Path $dest 'Install-JimmyMixer.ps1') -Force   # kept for -Uninstall
+# Tools older builds shipped that nothing uses any more (Companion helper, the RODECaster probe).
+foreach ($old in @('jmctl.exe', 'DuoProbe.exe')) { Remove-Item (Join-Path $dest $old) -Force -ErrorAction SilentlyContinue }
 if (Test-Path (Join-Path $here 'THIRD-PARTY-NOTICES.txt')) { Copy-Item (Join-Path $here 'THIRD-PARTY-NOTICES.txt') $dest -Force }
 
 Step 3 'Adding shortcuts'

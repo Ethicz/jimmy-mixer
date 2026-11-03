@@ -94,6 +94,11 @@ String cleanExe(const String& s) {
     return e;
 }
 
+bool validSerialPort(const String& s) {
+    return s.length() >= 4 && s.length() <= 6 && s.startsWith("COM") && s.substring(3).containsOnly("0123456789") && s.substring(3).getIntValue() >= 1 && s.substring(3).getIntValue() <= 256;
+}
+bool validBaud(int b) { return b == 9600 || b == 19200 || b == 38400 || b == 57600 || b == 115200 || b == 230400; }
+
 bool validId(const String& s) {
     if (s.isEmpty() || s.length() > 24) return false;
     for (auto c : s)
@@ -246,7 +251,9 @@ bool channelFromVar(const var& v, ChannelModel& c, const juce::StringArray& mixI
 var toVar(const MidiMap& mm) {
     auto* o = new juce::DynamicObject();
     o->setProperty("device", mm.device);
-    o->setProperty("type", mm.type == 1 ? "note" : mm.type == 2 ? "usb" : mm.type == 3 ? "usbmute" : "cc");
+    static const char* const types[] = {"cc", "note", "usb", "usbmute", "axis", "button", "osc", "serial"};
+    o->setProperty("type", types[juce::jlimit(0, 7, mm.type)]);
+    if (mm.address.isNotEmpty()) o->setProperty("address", mm.address);
     o->setProperty("channel", mm.channel);
     o->setProperty("number", mm.number);
     o->setProperty("action", mm.action);
@@ -260,9 +267,15 @@ bool midiMapFromVar(const var& v, MidiMap& mm) {
     static const juce::StringArray actions{"level", "mute", "preset", "fx", "switch"};
     mm.device = v["device"].toString().substring(0, 64).removeCharacters("\r\n\t");
     const juce::String t = v["type"].toString();
-    mm.type = t == "note" ? 1 : t == "usb" ? 2 : t == "usbmute" ? 3 : 0;
+    static const juce::StringArray types{"cc", "note", "usb", "usbmute", "axis", "button", "osc", "serial"};
+    mm.type = juce::jmax(0, types.indexOf(t));
     mm.channel = juce::jlimit(1, 16, int(v["channel"]));
-    mm.number = juce::jlimit(0, mm.type >= 2 ? 65535 : 127, int(v["number"])); // RODECaster USB: the channel's id on the device
+    mm.number = juce::jlimit(0, mm.type >= 2 ? 65535 : 127, int(v["number"])); // RODECaster/joystick ids go higher
+    mm.address = {};
+    if (mm.type == 6 || mm.type == 7) { // OSC address or serial name: a short, plain name
+        mm.address = v["address"].toString();
+        if (mm.address.isEmpty() || mm.address.length() > 128 || !mm.address.containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/_-.")) return false;
+    }
     mm.action = v["action"].toString();
     if (!actions.contains(mm.action)) return false;
     // target and mix can each be a comma-separated list: one control can move several channels in several mixes.
@@ -313,6 +326,12 @@ var toVar(const Model& m, bool withState) {
     o->setProperty("activePreset", m.activePreset);
     o->setProperty("setupDone", m.setupDone);
     o->setProperty("askNewApps", m.askNewApps);
+    o->setProperty("oscPort", m.oscPort);
+    o->setProperty("oscLan", m.oscLan);
+    juce::Array<var> sp;
+    for (auto& p : m.serialPorts) sp.add(p);
+    o->setProperty("serialPorts", sp);
+    o->setProperty("serialBaud", m.serialBaud);
     juce::Array<var> known;
     for (auto& a : m.knownApps) known.add(a);
     o->setProperty("knownApps", known);
@@ -406,6 +425,13 @@ Model modelFromVar(const var& v) {
     m.activePreset = validId(v["activePreset"].toString()) ? v["activePreset"].toString() : String();
     m.setupDone = bool(v["setupDone"]);
     m.askNewApps = v.hasProperty("askNewApps") ? bool(v["askNewApps"]) : true;
+    m.oscPort = int(v["oscPort"]);
+    if (m.oscPort < 1024 || m.oscPort > 65535) m.oscPort = 0;
+    m.oscLan = bool(v["oscLan"]);
+    if (auto* arr = v["serialPorts"].getArray())
+        for (auto& p : *arr)
+            if (validSerialPort(p.toString()) && m.serialPorts.size() < 8) m.serialPorts.addIfNotAlreadyThere(p.toString());
+    m.serialBaud = validBaud(int(v["serialBaud"])) ? int(v["serialBaud"]) : 115200;
     if (auto* arr = v["knownApps"].getArray())
         for (auto& a : *arr) {
             const String e = cleanExe(a.toString());

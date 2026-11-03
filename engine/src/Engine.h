@@ -14,6 +14,7 @@
 #include "Sandbox.h"
 #include "win/WinAudio.h"
 #include "win/DuoHid.h"
+#include "ControlInputs.h"
 
 namespace jm {
 
@@ -35,9 +36,9 @@ public:
     std::function<void()> showWindow;
     void setMetersWanted(bool on) { metersWanted = on; }
     /** Tests: pretend a MIDI message arrived from `device` (type 0 CC, 1 note, 2 RODECaster USB fader, 3 its mute). */
-    void injectMidi(const juce::String& device, int type, int channel, int number, int value) {
+    void injectMidi(const juce::String& device, int type, int channel, int number, int value, const juce::String& address = {}) {
         std::lock_guard<std::mutex> l(midiIn.lock);
-        midiIn.queue.push_back({device, type, channel, number, value});
+        midiIn.queue.push_back({device, type, channel, number, value, address});
     }
 
     juce::var view();
@@ -161,7 +162,7 @@ private:
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true); // for work finishing after we're gone
     std::atomic<bool> cableBusy{false};
     // ---- MIDI controllers (RØDECaster buttons and pads, any MIDI fader box) ----
-    struct MidiMsg { juce::String device; int type, channel, number, value; };
+    struct MidiMsg { juce::String device; int type, channel, number, value; juce::String address = {}; };
     struct MidiIn final : public juce::MidiInputCallback {
         std::mutex lock;
         std::vector<MidiMsg> queue;
@@ -179,6 +180,11 @@ private:
     juce::StringArray midiBusy;    // found but couldn't be opened (another app holds them; Windows MIDI ports are one-app-at-a-time)
     uint32_t lastMidiScan = 0;
     std::unique_ptr<win::DuoHid> duoHid; // RODECaster faders and mutes over USB (read-only)
+    std::unique_ptr<OscIn> oscIn;        // OSC (off unless turned on)
+    std::unique_ptr<SerialIn> serialIn;  // serial boards (only the ports picked)
+    std::unique_ptr<Gamepads> pads;      // game controllers, joysticks, button boxes
+    void applyControlSettings();
+    std::vector<SerialPortInfo> serialList; // refreshed with the MIDI scan (every few seconds)
     bool duoConnected = false;
     bool midiLearn = false, midiMonitor = false;
     void scanMidi();
