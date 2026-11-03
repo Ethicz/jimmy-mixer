@@ -129,6 +129,10 @@ if(WIN32)
   add_executable(jmctl tools/jmctl.cpp)
   target_include_directories(jmctl PRIVATE engine/src)
   target_link_libraries(jmctl PRIVATE advapi32)
+  # Read-only recorder of what a RODECaster sends over USB/MIDI (for following its faders)
+  add_executable(DuoProbe tools/duoprobe.cpp)
+  target_compile_definitions(DuoProbe PRIVATE UNICODE _UNICODE)
+  target_link_libraries(DuoProbe PRIVATE setupapi hid winmm)
 endif()
 
 # ---- headless engine test (Linux only, fake devices) ---------------------------------------
