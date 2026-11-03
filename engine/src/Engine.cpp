@@ -1058,12 +1058,24 @@ juce::var Engine::command(const juce::var& r, Origin origin) {
         return ok();
     }
     if (cmd == "midi.map") { // add (or replace the binding for the same control)
+        // Optional: "replace" = index of the mapping being edited (it keeps its place in the list),
+        //           "at" = where to put a new one (undoing a removal puts it back where it was).
         MidiMap mm;
         if (!midiMapFromVar(r["map"], mm)) return fail("That mapping isn't valid.");
         auto& maps = model.midiMaps;
-        maps.erase(std::remove_if(maps.begin(), maps.end(), [&](const MidiMap& x) { return x.device == mm.device && x.type == mm.type && x.channel == mm.channel && x.number == mm.number && x.address == mm.address; }), maps.end());
-        if (maps.size() >= 64) return fail("That's the maximum of 64 controls.");
+        const int count = int(maps.size());
+        const bool editing = r.hasProperty("replace");
+        const int at = editing ? int(r["replace"]) : r.hasProperty("at") ? int(r["at"]) : count;
+        if (editing ? (at < 0 || at >= count) : (at < 0 || at > count)) return fail("No such mapping");
+        // Everything that would end up above the new one's spot, so the spot survives the removals below.
+        std::vector<MidiMap> before(maps.begin(), maps.begin() + at), after(maps.begin() + at + (editing ? 1 : 0), maps.end());
+        auto same = [&](const MidiMap& x) { return x.device == mm.device && x.type == mm.type && x.channel == mm.channel && x.number == mm.number && x.address == mm.address; };
+        before.erase(std::remove_if(before.begin(), before.end(), same), before.end());
+        after.erase(std::remove_if(after.begin(), after.end(), same), after.end());
+        if (before.size() + after.size() >= 64) return fail("That's the maximum of 64 controls.");
+        maps = std::move(before);
         maps.push_back(mm);
+        maps.insert(maps.end(), after.begin(), after.end());
         changed(false);
         return ok();
     }

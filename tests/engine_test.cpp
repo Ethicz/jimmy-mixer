@@ -798,6 +798,32 @@ int main(int argc, char** argv) {
                 CHECK(mutedNow, "a quick serial button press mutes it");
                 cmd(obj({{"cmd", "channel.mute"}, {"id", "music"}, {"mix", "all"}, {"mute", false}}));
                 cmd(obj({{"cmd", "channel.level"}, {"id", "music"}, {"mix", "all"}, {"db", 0.0}}));
+
+                // editing keeps a control in its place; undoing a removal puts it back where it was
+                while (e.view()["model"]["midiMaps"].size() > 0) cmd(obj({{"cmd", "midi.unmap"}, {"index", 0}}));
+                auto btn = [&](int n, const char* target) { return obj({{"device", "Pad"}, {"type", "button"}, {"number", n}, {"channel", 1}, {"action", "mute"}, {"target", target}, {"mix", "all"}}); };
+                for (int n = 0; n < 3; ++n) cmd(obj({{"cmd", "midi.map"}, {"map", btn(n, "music")}}));
+                auto mapAt = [&](int i) { return e.view()["model"]["midiMaps"][i]; };
+                CHECK(bool(cmd(obj({{"cmd", "midi.map"}, {"map", btn(1, "game")}, {"replace", 1}}))["ok"]) && mapAt(1)["target"] == "game" && int(mapAt(1)["number"]) == 1
+                          && e.view()["model"]["midiMaps"].size() == 3, "editing a control changes it where it is");
+                CHECK(bool(cmd(obj({{"cmd", "midi.map"}, {"map", btn(7, "game")}, {"replace", 1}}))["ok"]) && int(mapAt(1)["number"]) == 7 && e.view()["model"]["midiMaps"].size() == 3,
+                      "and it can be moved to a different physical control");
+                CHECK(bool(cmd(obj({{"cmd", "midi.map"}, {"map", btn(2, "chat")}, {"replace", 0}}))["ok"]) && int(mapAt(0)["number"]) == 2 && mapAt(0)["target"] == "chat"
+                          && e.view()["model"]["midiMaps"].size() == 2, "giving it a control another one used replaces that one");
+                CHECK(!bool(cmd(obj({{"cmd", "midi.map"}, {"map", btn(3, "music")}, {"replace", 9}}))["ok"]) && !bool(cmd(obj({{"cmd", "midi.map"}, {"map", btn(3, "music")}, {"at", -1}}))["ok"]),
+                      "out-of-range positions are refused");
+                const var removed = mapAt(0);
+                cmd(obj({{"cmd", "midi.unmap"}, {"index", 0}}));
+                CHECK(bool(cmd(obj({{"cmd", "midi.map"}, {"map", removed}, {"at", 0}}))["ok"]) && int(mapAt(0)["number"]) == 2 && e.view()["model"]["midiMaps"].size() == 2,
+                      "undo puts a removed control back in its old spot");
+                cmd(obj({{"cmd", "channel.update"}, {"id", "music"}, {"icon", "vinyl"}}));
+                {
+                    juce::String ic;
+                    const var v = e.view();
+                    for (auto& c : *v["model"]["channels"].getArray()) if (c["id"] == "music") ic = c["icon"].toString();
+                    CHECK(ic == "vinyl", "the new channel icons are accepted");
+                }
+                cmd(obj({{"cmd", "channel.update"}, {"id", "music"}, {"icon", "music"}}));
                 while (e.view()["model"]["midiMaps"].size() > 0) cmd(obj({{"cmd", "midi.unmap"}, {"index", 0}}));
             }
             CHECK(!bool(cmd(obj({{"cmd", "mix.remove"}, {"mix", "stream"}}))["ok"]), "Stream can't be removed");

@@ -120,7 +120,8 @@ static bool validDeviceId(const String& s) {
 }
 
 static bool validIcon(const String& s) {
-    static const juce::StringArray icons{"mic", "app", "game", "music", "chat", "browser", "system", "video", "speaker", "fx", "headphones", "broadcast"};
+    static const juce::StringArray icons{"mic", "app", "game", "music", "chat", "browser", "system", "video", "speaker", "fx", "headphones", "broadcast",
+                                         "headset", "playlist", "vinyl", "movie", "tv", "radio", "wave", "guitar", "piano", "bell", "sparkles"};
     return icons.contains(s);
 }
 
