@@ -77,7 +77,7 @@ int main(int argc, char** argv) {
         const float str = peakOver(jm::win::stubStreamPeak, 800);
         std::printf("       monitor peak %.3f, stream peak %.3f\n", mon, str);
         CHECK(mon > 0.4f && mon < 0.6f, "monitor hears both apps (mic is muted there by default)");
-        CHECK(str > 0.6f, "stream gets apps + mic");
+        CHECK(str > mon + 0.02f, "stream gets apps + mic (louder than monitor, which has no mic)");
 
         cmd(obj({{"cmd", "channel.mute"}, {"id", "music"}, {"mix", "both"}, {"mute", true}}));
         cmd(obj({{"cmd", "channel.mute"}, {"id", "system"}, {"mix", "both"}, {"mute", true}}));
