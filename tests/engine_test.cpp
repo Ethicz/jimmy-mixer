@@ -398,6 +398,28 @@ int main(int argc, char** argv) {
             cmd(obj({{"cmd", "plugin.remove"}, {"uid", limAdd["uid"]}}));
             cmd(obj({{"cmd", "plugin.remove"}, {"uid", eqUid}}));
         }
+        std::puts("setup guide");
+        {
+            cmd(obj({{"cmd", "master.mute"}, {"mix", "monitor"}, {"mute", true}}));
+            pump(300);
+            const float quiet = peakOver(jm::win::stubMonitorPeak, 300);
+            CHECK(bool(cmd(obj({{"cmd", "test.tone"}}))["ok"]), "test tone command works");
+            const float chime = peakOver(jm::win::stubMonitorPeak, 400);
+            std::printf("       monitor muted: %.4f, with test chime: %.3f\n", quiet, chime);
+            CHECK(quiet < 0.001f && chime > 0.1f && chime < 0.3f, "the chime plays on Monitor even with the mix muted, at a safe level");
+            pump(900);
+            CHECK(peakOver(jm::win::stubMonitorPeak, 300) < 0.001f, "and stops by itself");
+            cmd(obj({{"cmd", "master.mute"}, {"mix", "monitor"}, {"mute", false}}));
+            CHECK(!bool(cmd(obj({{"cmd", "test.tone"}}), jm::Engine::Origin::Pipe)["ok"]), "pipe can't play sounds");
+            CHECK(!bool(cmd(obj({{"cmd", "cable.install"}}), jm::Engine::Origin::Pipe)["ok"]), "pipe can't start the VB-CABLE setup");
+            CHECK(!bool(e.view()["cableBundled"]), "no bundled VB-CABLE in the test build");
+            String result;
+            e.emit = [&](const juce::String& ev, const var& d) { if (ev == "cable") result = d["result"].toString(); };
+            CHECK(bool(cmd(obj({{"cmd", "cable.install"}}))["ok"]), "cable.install starts in the background");
+            for (int i = 0; i < 50 && result.isEmpty(); ++i) pump(20);
+            CHECK(result == "missing", "and reports that VB-CABLE isn't bundled");
+            e.emit = nullptr;
+        }
         e.shutdown();
     }
     std::puts("persistence");

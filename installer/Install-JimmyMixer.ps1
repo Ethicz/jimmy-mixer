@@ -2,7 +2,7 @@
 #  1. Checks every file against SHA256SUMS.txt from the build, refuses to continue on any mismatch
 #  2. Copies the app to %LOCALAPPDATA%\Programs\JimmyMixer
 #  3. Adds Start menu + desktop shortcuts and starts it with Windows (in the tray)
-#  4. Offers to install VB-CABLE (VB-Audio's free virtual cable) for the Stream output, if it isn't there yet
+#  4. Copies VB-CABLE (VB-Audio's free virtual cable) next to the app; the setup guide installs it if you want it
 #  5. Launches it
 # Run with -Uninstall to remove it (your settings stay in %LOCALAPPDATA%\JimmyMixer unless you add -Purge).
 param([switch]$Uninstall, [switch]$Purge, [switch]$NoAutostart)
@@ -87,39 +87,21 @@ if (-not $NoAutostart) {
     Write-Host '    Starts with Windows (in the tray). Turn this off in Settings any time.'
 }
 
-Step 4 'Stream cable (VB-CABLE)'
-$haveCable = @(Get-PnpDevice -Class MEDIA -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -like '*VB-Audio Virtual Cable*' }).Count -gt 0
-if ($haveCable) {
-    Write-Host '    VB-CABLE is already installed.'
-} elseif (-not $cableOk) {
-    Write-Host '    VB-CABLE isn''t included (or failed its check), skipping. The Stream output can use any virtual device.' -ForegroundColor Yellow
+Step 4 'Including VB-CABLE (installed from the setup guide, only if you want it)'
+$cableDest = Join-Path $dest 'VB-CABLE'
+if ($cableOk) {
+    Remove-Item $cableDest -Recurse -Force -ErrorAction SilentlyContinue
+    Copy-Item $cableDir $cableDest -Recurse -Force
+    Get-ChildItem $cableDest -Recurse -File | Unblock-File   # checksums verified above
+    Write-Host '    Done. Nothing is installed yet: the mixer''s setup guide offers it, and checks VB-Audio''s signature first.'
+} elseif (Test-Path $cableDir) {
+    Write-Host '    VB-CABLE files failed their check, so they were left out. The Stream output can use any virtual device.' -ForegroundColor Yellow
 } else {
-    Write-Host '    Jimmy Mixer sends its Stream mix to OBS, Discord or Zoom through VB-CABLE,'
-    Write-Host '    a free virtual cable by VB-Audio (donationware, https://vb-cable.com).'
-    $answer = Read-Host '    Install VB-CABLE now? It needs one admin approval and a restart afterwards. [Y/n]'
-    if ($answer -eq '' -or $answer -match '^[Yy]') {
-        $setup = Get-ChildItem $cableDir -Recurse -Filter 'VBCABLE_Setup_x64.exe' | Select-Object -First 1
-        $sig = Get-AuthenticodeSignature $setup.FullName
-        if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Burel|VB-Audio') {
-            Write-Host '    VB-CABLE setup isn''t validly signed by VB-Audio, so it was not run.' -ForegroundColor Red
-        } else {
-            Get-ChildItem $cableDir -Recurse -File | Unblock-File
-            Write-Host '    Windows will ask for admin approval, then whether to trust VB-Audio''s driver: click Install.'
-            try {
-                $p = Start-Process -FilePath $setup.FullName -ArgumentList '-i', '-h' -WorkingDirectory $setup.DirectoryName -Verb RunAs -Wait -PassThru
-                Write-Host '    VB-CABLE installed. Restart your PC when convenient, then pick CABLE Input as the Stream output.' -ForegroundColor Green
-                Write-Host '    If VB-CABLE helps you, consider supporting VB-Audio: https://shop.vb-audio.com'
-            } catch {
-                Write-Host '    VB-CABLE wasn''t installed (approval declined). You can run INSTALL again any time.' -ForegroundColor Yellow
-            }
-        }
-    } else {
-        Write-Host '    Skipped. Run INSTALL again any time to add it.'
-    }
+    Write-Host '    Not included in this build.'
 }
 
 Step 5 'Starting Jimmy Mixer'
 Start-Process $exe -WorkingDirectory $dest
 Write-Host ''
-Write-Host 'Done. The setup guide opens in the mixer window.' -ForegroundColor Green
+Write-Host 'Done. The setup guide opens in the mixer window (Settings > Run setup again any time).' -ForegroundColor Green
 Write-Host "Stream Deck / Companion helper: $(Join-Path $dest 'jmctl.exe')"

@@ -49,6 +49,7 @@ target_sources(JimmyMixer PRIVATE
   engine/src/ipc/Shm.cpp
   engine/src/Engine.cpp
   engine/src/MainWindow.cpp
+  engine/src/win/Cable.cpp
   engine/src/win/PipeServer.cpp)
 if(WIN32)
   target_sources(JimmyMixer PRIVATE engine/src/win/WinAudio.cpp)
@@ -82,7 +83,7 @@ target_link_libraries(JimmyMixer
     juce::juce_recommended_warning_flags)
 
 if(WIN32)
-  target_link_libraries(JimmyMixer PRIVATE ole32 avrt uuid advapi32)
+  target_link_libraries(JimmyMixer PRIVATE ole32 avrt uuid advapi32 wintrust crypt32 shell32)
   # Stream Deck / Companion helper: tiny console program, no JUCE.
   add_executable(jmctl tools/jmctl.cpp)
   target_include_directories(jmctl PRIVATE engine/src)
@@ -95,7 +96,7 @@ if(NOT WIN32 AND JM_TESTS)
   juce_generate_juce_header(EngineTest)
   target_sources(EngineTest PRIVATE tests/engine_test.cpp engine/src/Model.cpp engine/src/AudioCore.cpp
     engine/src/PluginHost.cpp engine/src/Sandbox.cpp engine/src/fx/Builtins.cpp engine/src/ipc/Shm.cpp engine/src/Engine.cpp
-    engine/src/win/WinAudioStub.cpp engine/src/win/PipeServer.cpp)
+    engine/src/win/WinAudioStub.cpp engine/src/win/PipeServer.cpp engine/src/win/Cable.cpp)
   target_include_directories(EngineTest PRIVATE engine/src)
   target_compile_definitions(EngineTest PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_LV2=0 JUCE_PLUGINHOST_LADSPA=0)
   target_link_libraries(EngineTest PRIVATE juce::juce_gui_extra juce::juce_audio_processors juce::juce_audio_utils PUBLIC juce::juce_recommended_config_flags)

@@ -178,6 +178,26 @@ void AudioCore::processBlock(const Graph& g) {
         }
         masterPeak[m].push(peak);
     }
+    addTestTone(outBlock);
+}
+
+void AudioCore::addTestTone(float* o) {
+    // Two soft bell notes (A5 then E6), about -14 dBFS, 0.9 s in all. Added after the master level so it
+    // plays even with the Monitor fader down: it tests the device, not the mix.
+    if (toneStart.exchange(false, std::memory_order_relaxed)) tonePos = 0;
+    if (tonePos < 0) return;
+    constexpr int len = int(kRate * 0.9);
+    constexpr double twoPi = 6.283185307179586;
+    for (int i = 0; i < kBlock && tonePos < len; ++i, ++tonePos) {
+        const double t = tonePos / kRate;
+        const double t2 = t - 0.16;
+        double v = std::sin(twoPi * 880.0 * t) * std::exp(-t / 0.18) * std::min(1.0, t / 0.004);
+        if (t2 > 0) v += std::sin(twoPi * 1318.51 * t2) * std::exp(-t2 / 0.22) * std::min(1.0, t2 / 0.004);
+        const float s = float(v * 0.2);
+        o[i * 2] += s;
+        o[i * 2 + 1] += s;
+    }
+    if (tonePos >= len) tonePos = -1;
 }
 
 } // namespace jm

@@ -314,7 +314,8 @@ function render() {
   if (page === "mixer") renderMixer(); else renderEffectsPage();
   renderPanel();
   renderDiscover();
-  if (!S.model.setupDone && !setupShown) { setupShown = true; openSetup(0); }
+  if (!S.model.setupDone && !setupShown) { setupShown = true; openWizard(pref.get("wizStep", "welcome")); }
+  wizOnState();
 }
 // ---- new app prompt: "Discovered VALORANT. Send it to Game?" ----------------------------------
 let discoverSig = "";
@@ -398,7 +399,7 @@ let bannerSig = "";
 function renderBanner() {
   const st = S.status;
   let msg = null, action = null, action2 = null;
-  if (!S.model.sink) msg = "No device selected for apps to play into.", action = ["Set up", () => openSetup(0)];
+  if (!S.model.sink) msg = "No device selected for apps to play into.", action = ["Set up", () => openWizard("apps")];
   else if (st.sink === "notDefault") msg = "Windows isn't using the mixer as its default output, so new apps will skip it.", action = ["Make default", () => jm("sink.makeDefault").then((r) => r.ok && toast("Default output changed"))];
   else if (!st.perApp) msg = "Per-app capture needs Windows 11, or Windows 10 build 20348 or newer.";
   else if (st.monitor !== "ok") msg = st.monitor, action = ["Settings", openSettings];
@@ -1029,7 +1030,7 @@ function openSettings() {
     folders,
     h("div", { class: "row-flex" }, folderIn, button("Add", addFolder, { ic: "plus" })),
     h("div", { class: "row-flex spread", style: { marginTop: "18px" } }, h("span", { class: "hint", text: "Jimmy Mixer " + S.version }),
-      h("div", { class: "row-flex" }, button("Run setup again", () => { closeModal(); setupShown = true; openSetup(0); }), button("Done", closeModal, { appearance: "primary" }))));
+      h("div", { class: "row-flex" }, button("Run setup again", () => openWizard("welcome")), button("Done", closeModal, { appearance: "primary" }))));
 }
 /** VB-CABLE's playback side, if it's installed. */
 function cableInput() { return (S.devices.render || []).find((d) => /cable input/i.test(d.name) && /vb-audio/i.test(d.name)); }
@@ -1041,45 +1042,294 @@ function silentOutputGuess() {
   for (const re of rank) { const d = free.find((x) => re.test(x.name)); if (d) return d; }
   return null;
 }
-function openSetup(step) {
-  const steps = 4;
-  const bar = h("div", { class: "steps" }, ...Array.from({ length: steps }, (_, i) => h("i", { class: i <= step ? "on" : "" })));
-  const nav = (dd, apply) => actions(
-    step > 0 ? button("Back", () => openSetup(step - 1)) : button("Later", closeModal),
-    button(step + 1 < steps ? "Next" : "Finish", async () => {
-      if (apply) { const r = await apply(dd ? dd.value || "" : ""); if (r && r.ok === false) return; }
-      if (step + 1 < steps) openSetup(step + 1); else finishSetup();
-    }, { appearance: "primary" }));
-  if (step === 0) {
-    const guess = silentOutputGuess();
-    const dd = devicePicker("render", S.model.sink || (guess && guess.id) || "", { noneLabel: "Select a device" });
-    modal(bar, h("h2", { text: "Where should apps play?" }),
-      h("p", { class: "lead", text: "Pick an output nobody listens to, like an unused HDMI or digital (S/PDIF) output, or Steam Streaming Speakers. Apps play into it silently and Jimmy Mixer captures each one. Keep VB-CABLE free for the Stream output." }),
-      guess && !S.model.sink ? h("p", { class: "hint", text: `Suggested: ${guess.name}` }) : null,
-      field("Apps play into", "", dd), nav(dd, (id) => (id ? jm("device.set", { role: "sink", id }) : (toast("Select a device first", true), { ok: false }))));
-  } else if (step === 1) {
-    const dd = devicePicker("render", S.model.monitorDevice, { noneLabel: "Windows default", exclude: [S.model.sink] });
-    modal(bar, h("h2", { text: "What do you listen on?" }), h("p", { class: "lead", text: "Your headphones or speakers. The Monitor mix plays here." }), field("Monitor output", "", dd), nav(dd, (id) => jm("device.set", { role: "monitor", id })));
-  } else if (step === 2) {
-    const mic = S.model.channels.find((c) => c.kind === "input");
-    const dd = devicePicker("capture", mic ? mic.device : "", { noneLabel: "No mic" });
-    modal(bar, h("h2", { text: "Which microphone?" }), h("p", { class: "lead", text: "It feeds the Mic channel. You can add more inputs later." }), field("Microphone", "", dd),
-      nav(dd, (id) => (mic ? jm("channel.update", { id: mic.id, device: id }) : jm("channel.add", { kind: "input", name: "Mic", device: id }))));
-  } else {
-    const cable = cableInput();
-    const dd = devicePicker("render", S.model.streamDevice || (cable && cable.id !== S.model.sink ? cable.id : ""), { noneLabel: "Skip for now", exclude: [S.model.sink, S.status.monitorDevice] });
-    modal(bar, h("h2", { text: "Stream output (optional)" }),
-      h("p", { class: "lead", text: cable
-        ? "Pick CABLE Input here. Then in OBS, Discord or Zoom choose CABLE Output as the microphone. They get the Stream mix while you hear the Monitor mix."
-        : "Jimmy Mixer's installer can add VB-CABLE, a free virtual cable by VB-Audio. Pick it here, then choose CABLE Output as the microphone in OBS, Discord or Zoom." }),
-      field("Stream output", "", dd), nav(dd, (id) => jm("device.set", { role: "stream", id })));
-  }
-}
-async function finishSetup() {
+// ============================================================================ setup wizard
+// First-run guide. One decision per page, the likely answer already picked, every choice applied as soon
+// as it's made (so the test sound and the mic meter work right away), and it remembers the page it was on
+// (VB-CABLE can need a restart, and setup should pick up where it left off).
+const WIZ_STEPS = [
+  { id: "welcome", name: "Welcome" },
+  { id: "monitor", name: "Headphones" },
+  { id: "mic", name: "Microphone" },
+  { id: "apps", name: "App sound" },
+  { id: "stream", name: "Stream and calls" },
+  { id: "done", name: "Finish" },
+];
+let wiz = null; // { step, heard, cable: { state, detail }, streamChoice, el }
+const isCable = (d) => /vb-audio|cable (input|output)/i.test(d.name);
+const isVirtualOut = (d) => /vb-audio|cable (input|output)|voicemeeter/i.test(d.name);
+function openWizard(stepId) {
   closeModal();
-  if (S.model.sink && S.status.sink !== "ok") await jm("sink.makeDefault");
-  await jm("setup.done");
-  toast("Setup complete");
+  setupShown = true;
+  const i = Math.max(0, WIZ_STEPS.findIndex((s) => s.id === stepId));
+  wiz = { step: i, heard: false, hearing: 0, cable: wiz ? wiz.cable : { state: "" }, streamChoice: wiz ? wiz.streamChoice : null, el: null, sig: "" };
+  renderWizard(true);
+}
+function closeWizard() {
+  if (wiz && wiz.el) wiz.el.remove();
+  wiz = null;
+}
+function wizGo(i) {
+  wiz.step = Math.min(WIZ_STEPS.length - 1, Math.max(0, i));
+  wiz.heard = false;
+  pref.set("wizStep", WIZ_STEPS[wiz.step].id);
+  renderWizard(true);
+}
+/** Re-render on state changes only when something the current page shows has changed (keeps focus steady). */
+function wizOnState() {
+  if (!wiz) return;
+  const sig = JSON.stringify([S.devices, S.model.sink, S.model.monitorDevice, S.model.streamDevice, S.model.channels.filter((c) => c.kind === "input").map((c) => [c.id, c.device]), S.cableBusy, S.cableBundled]);
+  if (sig !== wiz.sig) renderWizard(false);
+}
+function micChannel() { return S.model.channels.find((c) => c.kind === "input"); }
+function monitorChoice() {
+  const list = S.devices.render.filter((d) => !isVirtualOut(d) && d.id !== S.model.sink);
+  const cur = S.model.monitorDevice || S.status.monitorDevice;
+  return { list, cur: list.some((d) => d.id === cur) ? cur : (list.find((d) => d.default) || list[0] || {}).id || "" };
+}
+function micChoice() {
+  const list = S.devices.capture.filter((d) => !isCable(d) && !/voicemeeter/i.test(d.name));
+  const mic = micChannel();
+  const cur = mic && mic.device;
+  return { list, cur: list.some((d) => d.id === cur) ? cur : (list.find((d) => d.default) || list[0] || {}).id || "" };
+}
+function appsChoice() {
+  const mon = S.model.monitorDevice || S.status.monitorDevice;
+  const list = S.devices.render.filter((d) => d.id !== mon && !isVirtualOut(d));
+  const guess = silentOutputGuess();
+  const cur = list.some((d) => d.id === S.model.sink) ? S.model.sink : guess ? guess.id : "";
+  return { list, cur, guess };
+}
+/** A list of devices to pick one from (radio group). extra(d) adds content under the selected row. */
+function deviceList(label, items, cur, onPick, { tags = () => [], extra } = {}) {
+  const box = h("div", { class: "wiz-list", role: "radiogroup", "aria-label": label });
+  const rows = items.map((d) => {
+    const on = d.id === cur;
+    const row = h("div", { class: "wiz-dev" + (on ? " on" : "") },
+      h("button", { class: "wiz-pick", role: "radio", "aria-checked": String(on), tabindex: on || (!cur && d === items[0]) ? "0" : "-1", onclick: () => { if (!on) onPick(d.id); } },
+        h("span", { class: "wiz-radio", "aria-hidden": "true" }),
+        h("span", { class: "wiz-name", text: d.name }),
+        ...tags(d).map((t) => h("span", { class: "wiz-tag" + (t.good ? " good" : ""), text: t.text }))),
+      on && extra ? h("div", { class: "wiz-extra" }, extra(d)) : null);
+    return row;
+  });
+  box.append(...rows);
+  box.addEventListener("keydown", (e) => { // arrow keys move the choice, like a native radio group
+    const d = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
+    if (!d) return;
+    e.preventDefault();
+    const i = items.findIndex((x) => x.id === cur);
+    const next = items[Math.min(items.length - 1, Math.max(0, i + d))];
+    if (next && next.id !== cur) { wiz.focusPick = true; onPick(next.id); }
+  });
+  return box;
+}
+const defTag = (d) => (d.default ? [{ text: "Windows default" }] : []);
+function wizPage() {
+  const id = WIZ_STEPS[wiz.step].id;
+  if (id === "welcome") {
+    return {
+      title: "Let's set up your sound",
+      lead: "Four quick questions, about two minutes. Jimmy Mixer has already picked the likely answer for each, so you can mostly just click Next.",
+      body: h("div", { class: "wiz-plan" },
+        h("p", { text: "You'll pick:" }),
+        h("ul", {},
+          h("li", { text: "Where you listen (your headphones or speakers)" }),
+          h("li", { text: "Your microphone" }),
+          h("li", { text: "Where apps play, so Jimmy Mixer can give each one its own fader" }),
+          h("li", { text: "Whether to send a mix to OBS, Discord or Zoom" })),
+        h("p", { class: "dim", text: "You can change any of it later in Settings." })),
+      next: "Start",
+    };
+  }
+  if (id === "monitor") {
+    const { list, cur } = monitorChoice();
+    if (cur && cur !== S.model.monitorDevice) wizApply("monitor", cur);
+    return {
+      title: "What do you listen on?",
+      lead: "Your headphones or speakers. Everything you hear from Jimmy Mixer (the Monitor mix) plays here.",
+      body: list.length
+        ? deviceList("Listening device", list, cur, (devId) => wizApply("monitor", devId), {
+            tags: defTag,
+            extra: () => h("div", { class: "wiz-test" },
+              button("Play test sound", () => { jm("test.tone"); wiz.heard = true; renderWizard(false); }, { ic: "speaker" }),
+              h("span", { class: "dim", text: wiz.heard ? "Heard two short notes? You're set. Nothing? Check the volume, or pick another device." : "Plays two short notes here." })),
+          })
+        : h("p", { class: "wiz-warn", text: "No playback devices found. Plug in your headphones or speakers. This page updates by itself." }),
+      ok: !!cur,
+    };
+  }
+  if (id === "mic") {
+    const { list, cur } = micChoice();
+    const mic = micChannel();
+    if (cur && (!mic || mic.device !== cur)) wizApply("mic", cur);
+    return {
+      title: "Which microphone?",
+      lead: "It feeds the Mic channel. You can add more inputs later, like a second mic or a guitar.",
+      body: list.length
+        ? deviceList("Microphone", list, cur, (devId) => wizApply("mic", devId), {
+            tags: defTag,
+            extra: () => {
+              const m = micChannel();
+              const status = h("span", { class: "wiz-hear dim", id: "wizHear", text: "Say something. The bar should move." });
+              return h("div", { class: "wiz-meter" }, m ? h("div", { class: "meter wiz-bar" }, meterEl(m.id + ":in", true)) : null, status);
+            },
+          })
+        : h("p", { class: "wiz-warn", text: "No microphones found. Plug one in, or click Next to skip this for now." }),
+      ok: true,
+    };
+  }
+  if (id === "apps") {
+    const { list, cur, guess } = appsChoice();
+    if (cur && cur !== S.model.sink) wizApply("sink", cur);
+    return {
+      title: "Where should apps play?",
+      lead: "Games, Spotify, Discord and your browser need an output to play into. Jimmy Mixer gives them one nobody listens to, picks each app up from there, and gives it its own fader. You won't hear this output directly.",
+      body: list.length
+        ? h("div", {},
+            deviceList("Output apps play into", list, cur, (devId) => wizApply("sink", devId), { tags: (d) => [...(guess && d.id === guess.id ? [{ text: "Recommended", good: true }] : []), ...defTag(d)] }),
+            h("p", { class: "dim wiz-note", text: "Best picks: an unused digital (S/PDIF) or HDMI output, or Steam Streaming Speakers. When you finish, Windows will use it as its default output." }))
+        : h("p", { class: "wiz-warn", text: "There's no spare output to use. Installing Steam adds one (Steam Streaming Speakers). Or plug in a monitor with speakers over HDMI. This page updates by itself." }),
+      ok: !!cur,
+    };
+  }
+  if (id === "stream") return streamPage();
+  // done
+  const name = (list, devId) => deviceName(list, devId) || "Not set";
+  const mic = micChannel();
+  const row = (label, value, step) => h("div", { class: "wiz-sum" }, h("span", { class: "dim", text: label }), h("b", { text: value }),
+    h("fluent-button", { appearance: "subtle", size: "small", onclick: () => wizGo(WIZ_STEPS.findIndex((s) => s.id === step)) }, "Change"));
+  const cable = cableInput();
+  return {
+    title: "You're all set",
+    lead: "Here's what Jimmy Mixer will do. Each app gets its own channel when it makes a sound for the first time.",
+    body: h("div", {},
+      h("div", { class: "wiz-sums" },
+        row("You listen on", name("render", S.model.monitorDevice || S.status.monitorDevice), "monitor"),
+        row("Microphone", mic && mic.device ? name("capture", mic.device) : "None", "mic"),
+        row("Apps play into", name("render", S.model.sink), "apps"),
+        row("Stream mix goes to", S.model.streamDevice ? name("render", S.model.streamDevice) : "Off", "stream")),
+      S.model.streamDevice && cable && S.model.streamDevice === cable.id
+        ? h("p", { class: "wiz-tip", text: "In OBS, Discord or Zoom, choose \"CABLE Output (VB-Audio Virtual Cable)\" as the microphone. They'll get your Stream mix." })
+        : null),
+    next: "Start mixing",
+    ok: !!S.model.sink,
+  };
+}
+function streamPage() {
+  const cable = cableInput();
+  const usable = cable && cable.id !== S.model.sink;
+  const st = wiz.cable.state;
+  const cur = S.model.streamDevice && !(cable && S.model.streamDevice === cable.id) ? S.model.streamDevice : ""; // a stream device the user already picked
+  if (wiz.streamChoice === null && (usable || st !== "installed")) wiz.streamChoice = cur ? "keep" : usable ? "cable" : "off";
+  let body;
+  if (usable) {
+    const opts = [{ id: "cable", name: "Send my Stream mix to VB-CABLE" }];
+    if (cur) opts.push({ id: "keep", name: `Keep sending it to ${deviceName("render", cur) || "the current device"}` });
+    opts.push({ id: "off", name: "I don't stream or use calls" });
+    body = h("div", {},
+      h("p", { class: "wiz-ok", text: "VB-CABLE is installed." }),
+      deviceList("Stream mix", opts, wiz.streamChoice,
+        (v) => { wiz.streamChoice = v; renderWizard(false); }, { tags: (d) => (d.id === (cur ? "keep" : "cable") ? [{ text: cur ? "Current" : "Recommended", good: !cur }] : []) }),
+      wiz.streamChoice === "cable" ? h("p", { class: "wiz-tip", text: "Then in OBS, Discord or Zoom choose \"CABLE Output (VB-Audio Virtual Cable)\" as the microphone. They get the Stream mix while you hear the Monitor mix, so you can turn music down for viewers without changing it for yourself." }) : null);
+  } else if (st === "installed") {
+    body = h("div", {},
+      h("p", { class: "wiz-ok", text: "VB-CABLE is installed." }),
+      h("p", { text: "Windows needs a restart before it shows up. Restart your PC when you're ready. Setup opens again and continues from this page." }),
+      h("p", { class: "dim", text: "Or click Next to finish without it for now." }));
+  } else {
+    const busy = S.cableBusy || st === "busy";
+    const msg = { cancelled: ["wiz-warn", "Not installed: the Windows prompt was declined. You can try again."], untrusted: ["wiz-err", wiz.cable.detail], failed: ["wiz-err", wiz.cable.detail], missing: ["wiz-warn", wiz.cable.detail] }[st];
+    body = h("div", {},
+      cur ? h("p", { class: "wiz-ok", text: `Your Stream mix goes to ${deviceName("render", cur) || "a device you picked"}. That keeps working.` }) : null,
+      h("p", { text: cur ? "VB-CABLE is an alternative that works with any app: a free virtual cable by VB-Audio. It's included, so there's nothing to download." : "To send a separate mix to OBS, Discord or Zoom, Jimmy Mixer uses VB-CABLE, a free virtual cable by VB-Audio. It's included, so there's nothing to download." }),
+      S.cableBundled
+        ? h("div", { class: "wiz-install" },
+            button(busy ? "Installing..." : "Install VB-CABLE", () => {
+              wiz.cable = { state: "busy" };
+              renderWizard(false);
+              jm("cable.install").then((r) => { if (!r.ok && wiz) { wiz.cable = { state: "" }; renderWizard(false); } });
+            }, { appearance: "primary", disabled: busy }),
+            h("div", { class: "dim" },
+              h("p", { text: "Windows asks twice:" }),
+              h("ol", {}, h("li", { text: "\"Do you want to allow this app to make changes?\" Click Yes. It should say Verified publisher: Vincent Burel." }),
+                h("li", { text: "\"Would you like to install this device software?\" Click Install." }))))
+        : h("div", { class: "wiz-install" }, button("Get VB-CABLE from vb-audio.com", () => jm("open.vbaudio"), { ic: "open" }),
+            h("p", { class: "dim", text: "This copy doesn't include it. Install it, restart, and run setup again from Settings." })),
+      msg ? h("p", { class: msg[0], text: msg[1] }) : null,
+      h("p", { class: "dim wiz-note", text: "Don't stream or use calls? Click Next to skip this. You can add it later." }));
+  }
+  return { title: "Stream and calls", lead: "Optional. Send OBS, Discord or Zoom their own mix, separate from what you hear.", body, ok: !(S.cableBusy || st === "busy") };
+}
+async function wizApply(kind, devId) {
+  if (!wiz) return;
+  if (kind === "mic") {
+    const mic = micChannel();
+    await jm(mic ? "channel.update" : "channel.add", mic ? { id: mic.id, device: devId } : { kind: "input", name: "Mic", device: devId });
+  } else {
+    await jm("device.set", { role: kind, id: devId });
+  }
+  wiz.heard = false;
+}
+async function wizNext() {
+  const id = WIZ_STEPS[wiz.step].id;
+  if (id === "stream") {
+    const cable = cableInput();
+    const want = wiz.streamChoice === "keep" ? S.model.streamDevice : cable && cable.id !== S.model.sink && wiz.streamChoice === "cable" ? cable.id : wiz.streamChoice === null && !cable ? S.model.streamDevice || "" : "";
+    if (want !== (S.model.streamDevice || "")) { const r = await jm("device.set", { role: "stream", id: want }); if (!r.ok) return; }
+    if (want) pref.set("cableOfferDone", true);
+  }
+  if (id === "done") {
+    // Apps follow Windows' default output, so the app output becomes the default now (Monitor is always an
+    // explicit device, so this can't loop the mix back into itself).
+    if (S.model.sink && S.status.sink !== "ok") await jm("sink.makeDefault");
+    await jm("setup.done");
+    pref.set("wizStep", "welcome");
+    closeWizard();
+    toast("Setup complete");
+    return;
+  }
+  wizGo(wiz.step + 1);
+}
+function renderWizard(stepChanged) {
+  if (!wiz || !S) return;
+  wizOnStateSig();
+  const pg = wizPage();
+  if (!wiz.el) { wiz.el = h("div", { class: "wiz", role: "dialog", "aria-modal": "true", "aria-labelledby": "wizTitle" }); document.body.append(wiz.el); }
+  const steps = h("ol", { class: "wiz-steps" }, ...WIZ_STEPS.map((s, i) => h("li", { class: i < wiz.step ? "done" : i === wiz.step ? "cur" : "", "aria-current": i === wiz.step ? "step" : null },
+    h("span", { class: "wiz-num", text: i < wiz.step ? "" : String(i + 1) }, i < wiz.step ? icon("check") : null), h("span", { text: s.name }))));
+  const title = h("h1", { id: "wizTitle", tabindex: "-1", text: pg.title });
+  const last = wiz.step === WIZ_STEPS.length - 1;
+  const nextBtn = button(pg.next || (last ? "Finish" : "Next"), wizNext, { appearance: "primary", disabled: pg.ok === false });
+  wiz.el.replaceChildren(
+    h("aside", { class: "wiz-side" }, h("div", { class: "wiz-brand" }, icon("bars"), h("span", { text: "Jimmy Mixer setup" })), steps),
+    h("section", { class: "wiz-main" },
+      h("div", { class: "wiz-body" }, h("div", { class: "wiz-count dim", text: `Step ${wiz.step + 1} of ${WIZ_STEPS.length}` }), title, h("p", { class: "wiz-lead", text: pg.lead }), pg.body),
+      h("footer", { class: "wiz-foot" },
+        !last ? button("Set up later", () => { closeWizard(); }, { appearance: "subtle", title: "Close setup. It opens again next time, on this page." }) : h("span"),
+        h("span", { class: "grow" }),
+        wiz.step > 0 ? button("Back", () => wizGo(wiz.step - 1)) : null,
+        nextBtn)));
+  if (stepChanged) setTimeout(() => title.focus(), 0);
+  else if (wiz.focusPick) { wiz.focusPick = false; const p = wiz.el.querySelector('.wiz-pick[aria-checked="true"]'); if (p) p.focus(); }
+}
+function wizOnStateSig() {
+  wiz.sig = JSON.stringify([S.devices, S.model.sink, S.model.monitorDevice, S.model.streamDevice, S.model.channels.filter((c) => c.kind === "input").map((c) => [c.id, c.device]), S.cableBusy, S.cableBundled]);
+}
+function wizCable(d) { // "cable" event: the VB-CABLE setup finished
+  if (!wiz) return;
+  wiz.cable = { state: d.result, detail: d.detail };
+  if (d.result === "installed") wiz.streamChoice = null; // pick "send to VB-CABLE" once it shows up
+  if (d.result === "installed") pref.set("wizStep", "stream");
+  renderWizard(false);
+}
+/** "Hearing you" once the mic has been above -50 dBFS for a moment. */
+function wizMeters(m) {
+  if (!wiz || WIZ_STEPS[wiz.step].id !== "mic") return;
+  const mic = micChannel();
+  const v = mic && m.ch && m.ch[mic.id] ? m.ch[mic.id][0] : 0;
+  wiz.hearing = v > 0.003 ? Math.min(20, wiz.hearing + 1) : Math.max(0, wiz.hearing - 1);
+  const el = document.getElementById("wizHear");
+  if (el && wiz.hearing > 6 && !el.classList.contains("good")) { el.textContent = "Hearing you. Sounds good."; el.classList.add("good"); el.classList.remove("dim"); }
 }
 
 // ============================================================================ menu / toast
@@ -1151,6 +1401,16 @@ const mock = (() => {
     scanning: false, scanProgress: "", status: { monitor: "ok", monitorDevice: ren[0].id, stream: "ok", sink: "ok", perApp: true, autostart: true }, version: "preview",
   };
   const emit = (e, d) => (listeners[e] || []).forEach((f) => f(d));
+  const demoSetup = new URLSearchParams(location.search).get("demo") === "setup"; // design preview of the first-run guide
+  const cableDevs = [cap.pop(), ren.pop()];
+  if (!demoSetup) { cap.push(cableDevs[0]); ren.push(cableDevs[1]); }
+  else {
+    Object.assign(model, { setupDone: false, sink: "", monitorDevice: "", streamDevice: "" });
+    ren.push({ id: "{0.0.0.00000000}.{steam}", name: "Steam Streaming Speakers", default: false });
+    ren[0].default = true; ren[1].default = false;
+    st.cableBundled = true;
+    st.newApps = [];
+  }
   const find = (id) => model.channels.find((c) => c.id === id);
   const findFx = (uid) => { for (const c of model.channels) { const i = c.plugins.findIndex((p) => p.uid === uid); if (i >= 0) return [c, i]; } return [null, -1]; };
   setInterval(() => {
@@ -1216,6 +1476,9 @@ const mock = (() => {
         case "plugin.editor": return { ok: false, error: "Plugin windows only open in the app." };
         case "fx.watch": fxWatch = r.channel; return { ok: true };
         case "fx.set": { const [cc, i] = findFx(r.uid); if (cc) Object.assign(cc.plugins[i].params, r.params); break; }
+        case "device.set": { const k = { sink: "sink", monitor: "monitorDevice", stream: "streamDevice" }[r.role]; model[k] = r.id; if (r.role === "monitor") st.status.monitorDevice = r.id || ren[0].id; break; }
+        case "setup.done": model.setupDone = true; break;
+        case "cable.install": st.cableBusy = true; emit("state", st); setTimeout(() => { st.cableBusy = false; cap.push(cableDevs[0]); ren.push(cableDevs[1]); emit("cable", { result: "installed", detail: "" }); emit("state", st); }, 1500); return { ok: true };
         case "chain.reload": { const c = model.channels.find((x) => x.id === r.channel); c.plugins.forEach((p) => { if (p.uid === c.fxCulprit) { p.bypass = true; p.error = "Switched off after it crashed. Turn it on to try it again."; } else delete p.error; }); delete c.fxCrashed; delete c.fxCulprit; break; }
         default: return { ok: true };
       }
@@ -1236,6 +1499,7 @@ on("profile", (d) => {
   toast(d.action === "export" ? `Saved ${d.file}` : `Imported ${d.file}`);
   if (d.action === "import") closeModal();
 });
+on("cable", wizCable);
 on("fxCrash", (d) => toast(d.plugin ? `${d.plugin} crashed on ${d.channelName}. Audio is still playing. Open its effects to reload.` : `Effects on ${d.channelName} stopped. Audio is still playing.`, true));
 on("meters", (m) => {
   for (const [id, arr] of Object.entries(m.ch || {})) {
@@ -1244,6 +1508,7 @@ on("meters", (m) => {
     setMeter(id + ":stream", arr[2]);
   }
   if (m.master) { setMeter("master:monitor", m.master[0]); setMeter("master:stream", m.master[1]); }
+  wizMeters(m);
 });
 document.addEventListener("visibilitychange", () => call({ cmd: "meters", on: !document.hidden }));
 call({ cmd: "meters", on: !document.hidden });

@@ -141,6 +141,8 @@ private:
     bool stateQueued = false;
     uint32_t lastState = 0, lastPoll = 0, lastHealth = 0, lastFx = 0;
     bool metersWanted = false;
+    std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true); // for work finishing after we're gone
+    std::atomic<bool> cableBusy{false};
     std::unique_ptr<juce::FileChooser> chooser;
     juce::String fxWatch; // channel whose built-in effects' meters the panel is showing
     bool started = false;

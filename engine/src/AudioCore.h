@@ -92,6 +92,8 @@ public:
     void setStreamEnabled(bool on) { streamOn = on; }
     float takeMasterPeak(int mix) { return masterPeak[mix].take(); }
     uint32_t streamTarget() const { return streamTargetFrames; }
+    /** A short two-note chime on the Monitor output only (setup guide: "can you hear this?"). */
+    void playTestTone() { toneStart.store(true, std::memory_order_relaxed); }
 
     // ---- audio thread (monitor output) ----
     /** Fill `frames` interleaved stereo frames of the monitor mix; the stream mix goes to streamRing. */
@@ -118,6 +120,9 @@ private:
     juce::SmoothedValue<float> masterSmooth[MixCount];
     PeakMeter masterPeak[MixCount];
     std::atomic<bool> clipGuard{true}, streamOn{false};
+    std::atomic<bool> toneStart{false};
+    int tonePos = -1; // audio thread only: sample index into the chime, -1 = silent
+    void addTestTone(float* interleaved);
 
     // audio-thread scratch (allocated up front)
     juce::AudioBuffer<float> mixBuf[MixCount] = {{2, kBlock}, {2, kBlock}};

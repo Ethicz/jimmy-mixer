@@ -1,4 +1,5 @@
 #include "Engine.h"
+#include "win/Cable.h"
 
 #include "fx/Builtins.h"
 
@@ -82,7 +83,10 @@ Engine::Engine() {
     host = std::make_unique<PluginHost>(dir);
 }
 
-Engine::~Engine() { shutdown(); }
+Engine::~Engine() {
+    alive->store(false);
+    shutdown();
+}
 
 void Engine::start() {
     load();
@@ -855,6 +859,8 @@ juce::var Engine::view() {
 #endif
     o->setProperty("status", var(st));
     o->setProperty("version", ProjectInfo::versionString);
+    o->setProperty("cableBundled", win::bundledCableSetup().existsAsFile());
+    o->setProperty("cableBusy", cableBusy.load());
     return var(o);
 }
 
@@ -920,6 +926,29 @@ juce::var Engine::command(const juce::var& r, Origin origin) {
                 emit("profile", var(o));
             }
         });
+        return ok();
+    }
+    if (cmd == "test.tone") { // setup guide: a short chime on the Monitor output
+        core.playTestTone();
+        return ok();
+    }
+    if (cmd == "cable.install") { // setup guide: run the bundled, signature-checked VB-CABLE setup
+        if (cableBusy.exchange(true)) return fail("VB-CABLE is already being installed.");
+        std::thread([this, alive = alive] {
+            String detail;
+            const auto r = win::installCable(detail);
+            juce::MessageManager::callAsync([this, alive, r, detail] {
+                if (!alive->load()) return;
+                cableBusy = false;
+                static const char* names[] = {"installed", "cancelled", "untrusted", "missing", "failed"};
+                auto* o = new juce::DynamicObject();
+                o->setProperty("result", names[int(r)]);
+                o->setProperty("detail", detail);
+                devicesChanged = true; // pick up CABLE Input / Output
+                stateQueued = true;
+                if (emit) emit("cable", var(o));
+            });
+        }).detach();
         return ok();
     }
     if (cmd == "setup.done") {
