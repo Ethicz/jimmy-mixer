@@ -140,7 +140,10 @@ export function createEditor(spec, plugin, ui) {
     const val = h("small", { text: "" });
     const el = h("div", { class: "fxm " + kind }, h("div", { class: "bar" }, fill), h("span", { text: label }), val);
     meterBars.push(() => {
-      if (kind === "gr") {
+      if (kind === "vad") { // RNNoise's voice-activity estimate, 0..1
+        fill.style.height = (Math.max(0, Math.min(1, M.gate)) * 100).toFixed(1) + "%";
+        val.textContent = Math.round(Math.max(0, Math.min(1, M.gate)) * 100) + "%";
+      } else if (kind === "gr") {
         const t = Math.min(1, M.gr / 24);
         fill.style.height = (t * 100).toFixed(1) + "%";
         val.textContent = M.gr >= 0.05 ? "-" + M.gr.toFixed(1) : "0.0";
@@ -563,6 +566,18 @@ export function createEditor(spec, plugin, ui) {
       knobs,
       h("p", { class: "fxhint", text: comp ? "The history shows input, output and how much is being turned down. The dot rides the curve at your current level." : "Shaded spans are where the gate was closed. It opens above the solid line and closes below the dotted one." }));
     onMeters = (m) => { scope.push(m); curve.paint(); };
+  }
+
+  // ============================================================================ Noise removal (RNNoise)
+  else if (spec.id === "builtin:denoise") {
+    const scope = historyScope({ gr: true, gate: true, lines: () => [] });
+    const meters = h("div", { class: "fxmeters" }, meterBar("In", "in"), meterBar("Voice", "vad"), meterBar("Out", "out"));
+    redrawers.push(scope.paint);
+    el = h("div", { class: "fxed lim dn" }, header(h("span", { class: "fxnote", text: "30 ms delay" })),
+      h("div", { class: "dynrow" }, scope.el, meters),
+      groups(group("Cleanup", control("amount")), group("Between words", control("vad")), group("Output", control("output"))),
+      h("p", { class: "fxhint", text: "Shaded spans are where no voice was heard. Strength blends cleaned and original sound. Voice gate turns everything else down 20 dB more; leave it at 0 unless the room is loud. Put this first in the chain." }));
+    onMeters = (m) => scope.push(m);
   }
 
   // ============================================================================ Limiter

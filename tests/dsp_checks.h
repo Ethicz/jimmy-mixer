@@ -323,6 +323,84 @@ inline void runAll(int& failures) {
         const juce::var junk = jm::fx::sanitize(*jm::fx::find("builtin:comp"), juce::JSON::parse(R"({"ratio": 1e9, "thresh": "abc", "evil": 5})"));
         CHECK(double(junk["ratio"]) == 20.0 && double(junk["thresh"]) == -24.0 && !junk.hasProperty("evil"), "bad settings are clamped, defaulted or dropped");
     }
+
+#if JM_HAVE_RNNOISE
+    std::puts("noise removal (RNNoise)");
+    {
+        auto make = [](double amount, double vad) {
+            auto p = jm::fx::create("builtin:denoise");
+            auto* o = new juce::DynamicObject();
+            o->setProperty("amount", amount);
+            o->setProperty("vad", vad);
+            p->setParams(juce::var(o));
+            p->setRateAndBufferSizeDetails(fs, 240);
+            p->prepareToPlay(fs, 240);
+            return p;
+        };
+        // 4 s of input: a voice-like buzz (110 Hz harmonics, syllable envelope) for 2 s, then plain noise.
+        const int total = 48000 * 4;
+        std::vector<float> in(size_t(total));
+        std::mt19937 rng(5);
+        std::normal_distribution<float> nd(0.0f, 1.0f);
+        for (int i = 0; i < total; ++i) {
+            const double t = i / fs;
+            double voice = 0;
+            if (t < 2.0) {
+                const double env = 0.5 + 0.5 * std::sin(2 * kPi * 4 * t);
+                for (int hN = 1; hN <= 20; ++hN) voice += std::sin(2 * kPi * 110 * hN * t) / hN;
+                voice *= 0.12 * env;
+            }
+            in[size_t(i)] = float(voice + 0.02 * nd(rng)); // noise about -34 dBFS
+        }
+        auto runAll2 = [&](jm::fx::BuiltinProcessor& p, std::vector<float>& out, double& msPerSecond) {
+            out.assign(size_t(total), 0.0f);
+            juce::AudioBuffer<float> buf(2, 240);
+            juce::MidiBuffer midi;
+            const double t0 = juce::Time::getMillisecondCounterHiRes();
+            for (int pos = 0; pos < total; pos += 240) {
+                for (int c = 0; c < 2; ++c) buf.copyFrom(c, 0, in.data() + pos, 240);
+                p.processBlock(buf, midi);
+                std::copy(buf.getReadPointer(0), buf.getReadPointer(0) + 240, out.data() + pos);
+            }
+            msPerSecond = (juce::Time::getMillisecondCounterHiRes() - t0) / 4.0;
+        };
+        auto rms = [](const std::vector<float>& x, int a, int b) { double e = 0; for (int i = a; i < b; ++i) e += double(x[size_t(i)]) * x[size_t(i)]; return linToDb(std::sqrt(e / (b - a))); };
+
+        auto dry = make(0, 0);
+        std::vector<float> out;
+        double ms = 0;
+        runAll2(*dry, out, ms);
+        const int lat = dry->getLatencySamples();
+        bool aligned = true;
+        for (int i = lat; i < total; ++i) aligned = aligned && out[size_t(i)] == in[size_t(i - lat)];
+        std::printf("       latency %d samples (%.1f ms)\n", lat, lat / 48.0);
+        CHECK(aligned, "at 0 percent strength the output is the input, exactly, delayed by the reported latency");
+
+        auto wet = make(100, 0);
+        runAll2(*wet, out, ms);
+        // find RNNoise's real delay against the voice part and make sure it matches what we report
+        int best = 0; double bestC = -1;
+        for (int lag = 0; lag < 3000; lag += 1) {
+            double c = 0;
+            for (int i = 24000; i < 72000; i += 2) c += double(in[size_t(i)]) * out[size_t(i + lag)];
+            if (c > bestC) { bestC = c; best = lag; }
+        }
+        const double noiseIn = rms(in, 48000 * 3, total), noiseOut = rms(out, 48000 * 3 + lat, total);
+        const double voiceIn = rms(in, 24000, 72000), voiceOut = rms(out, 24000 + lat, 72000 + lat);
+        std::printf("       measured delay %d, noise %.1f -> %.1f dB, voice %.1f -> %.1f dB, CPU %.1f ms per second of audio\n",
+                    best, noiseIn, noiseOut, voiceIn, voiceOut, ms);
+        CHECK(std::abs(best - lat) <= 2, "the reported latency matches the measured delay");
+        CHECK(noiseOut < noiseIn - 15, "steady noise drops by more than 15 dB");
+        CHECK(voiceIn - voiceOut < noiseIn - noiseOut - 6, "the voice-like part is cut far less than the noise");
+        CHECK(ms < 200, "uses well under a fifth of one core");
+
+        auto gated = make(100, 60);
+        runAll2(*gated, out, ms);
+        const double gatedNoise = rms(out, 48000 * 3 + lat, total);
+        std::printf("       with the voice gate: noise %.1f dB\n", gatedNoise);
+        CHECK(gatedNoise <= noiseOut + 0.5, "the voice gate never lets more noise through");
+    }
+#endif
 }
 
 } // namespace dspcheck

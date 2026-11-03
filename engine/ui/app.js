@@ -1467,10 +1467,16 @@ const mock = (() => {
   import("./builtins.preview.js").then((m) => { // preview only: specs exported by the engine test (absent in the app)
     const list = m.default;
     if (!list) return;
+    if (!list.some((b) => b.id === "builtin:denoise")) list.unshift({ // preview only: mirrors makeDenoise() in Builtins.cpp
+      id: "builtin:denoise", name: "Noise removal", blurb: "Removes fans, keyboards and room noise from voice (RNNoise)",
+      params: [{ id: "amount", name: "Strength", unit: "%", min: 0, max: 100, def: 100, step: 1, log: false, choices: [] },
+        { id: "vad", name: "Voice gate", unit: "%", min: 0, max: 95, def: 0, step: 1, log: false, choices: [] },
+        { id: "output", name: "Output", unit: "dB", min: -12, max: 12, def: 0, step: 0.1, log: false, choices: [] }],
+      presets: [["Light (fan hum)", 70, 0], ["Normal", 100, 0], ["Strong (keyboard and room)", 100, 50], ["Very noisy room", 100, 75]].map(([name, amount, vad]) => ({ name, params: { amount, vad, output: 0 } })) });
     st.builtins = list;
     st.plugins = [...list.map((b) => ({ id: b.id, name: b.name, vendor: "Jimmy Mixer", category: b.id === "builtin:eq" ? "Fx|EQ" : "Fx|Dynamics", file: "Built in", builtin: true })), ...st.plugins];
     const mic = model.channels[0], preset = (id, name) => ({ ...defaultsOf(list.find((b) => b.id === id)), ...((list.find((b) => b.id === id).presets.find((p) => p.name === name) || {}).params || {}) });
-    mic.plugins = [mic.plugins[0],
+    mic.plugins = [{ uid: "fx-dn", pluginId: "builtin:denoise", name: "Noise removal", bypass: false, builtin: true, latencyMs: 30, params: preset("builtin:denoise", "Normal") },
       { uid: "fx-eq", pluginId: "builtin:eq", name: "EQ", bypass: false, builtin: true, params: preset("builtin:eq", "Voice: clean and clear") },
       { uid: "fx-comp", pluginId: "builtin:comp", name: "Compressor", bypass: false, builtin: true, params: preset("builtin:comp", "Voice: podcast") },
       { uid: "fx-gate", pluginId: "builtin:gate", name: "Gate", bypass: false, builtin: true, params: preset("builtin:gate", "Voice: home studio") },

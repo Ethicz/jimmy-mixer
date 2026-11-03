@@ -1,8 +1,18 @@
 # Built-in effects
 
-Four effects ship with Jimmy Mixer: EQ, Gate, Compressor and Limiter. They run inside the per-channel effects sandbox like any VST3 plugin, so they can sit anywhere in a chain. Their editors open inline in the effects panel.
+Five effects ship with Jimmy Mixer: Noise removal, EQ, Gate, Compressor and Limiter. They run inside the per-channel effects sandbox like any VST3 plugin, so they can sit anywhere in a chain. Their editors open inline in the effects panel.
 
 Every design below comes from a published reference. Automated tests (`tests/dsp_checks.h`, `tests/eq_curve_test.mjs`) check the real audio against that reference on every build.
+
+## Noise removal
+
+| | |
+|---|---|
+| Design | RNNoise v0.2 by Jean-Marc Valin / Xiph.Org (BSD): a small recurrent neural network that estimates, for 22 frequency bands, how much of each 10 ms frame is voice, then turns the rest down. Model trained only on public datasets |
+| Supply chain | Source pinned to the v0.2 git commit; model file pinned by SHA-256 (matches the hash nixpkgs pins independently). Built on GitHub's machines; a changed download fails the build |
+| Controls | Strength blends the cleaned and original sound (time-aligned). Voice gate uses RNNoise's voice-activity estimate to pull non-voice down a further 20 dB, with a 150 ms hold so word endings survive |
+| Latency | 30 ms (RNNoise's 20 ms plus one 10 ms frame of buffering), reported to the mixer |
+| Tested | At 0 % strength the output is the input bit for bit, delayed by exactly the reported latency. Measured delay equals reported latency. Steady noise drops by more than 15 dB, and a voice-like signal is cut far less than the noise. CPU is measured on every build |
 
 ## EQ (8 bands)
 
@@ -47,14 +57,17 @@ They're starting points, so tweak by ear. EQ and compressor values follow common
 
 | Effect | Presets |
 |---|---|
+| Noise removal | Light (fan hum). Normal. Strong (keyboard and room). Very noisy room |
 | EQ | Flat. Voice: clean and clear. Voice: warm broadcast. Voice: dynamic mic (PodMic, SM7B). Voice: tame harshness. Remove rumble. Phone / radio effect. Music: loudness smile. Game: hear footsteps. Chat: voices forward |
 | Gate | Voice: gentle. Voice: home studio. Voice: noisy room. Keyboard and desk noise. Hard gate (silence) |
 | Compressor | Voice: gentle leveler. Voice: podcast. Voice: radio. Chat leveler. Game: tame explosions. Music: glue. Parallel punch |
 | Limiter | Streaming safe (-1 dB). Loud material (-2 dB). Louder voice. Gentle (slow release). Protect your ears (-6 dB) |
 
-A good voice chain: Gate, then EQ, then Compressor, then Limiter (Streaming safe).
+A good voice chain: Noise removal, then EQ, then Compressor, then Limiter (Streaming safe). With Noise removal on you usually don't need the Gate.
 
 ## Sources
+
+- RNNoise: https://github.com/xiph/rnnoise and https://jmvalin.ca/demo/rnnoise/
 
 - Simper SVF: https://cytomic.com/files/dsp/SvfLinearTrapOptimised2.pdf (via https://docs.rs/simper-filter)
 - RBJ Audio EQ Cookbook (W3C): https://w3.org/2011/audio/audio-eq-cookbook.html

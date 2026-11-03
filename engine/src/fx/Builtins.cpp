@@ -2,6 +2,12 @@
 
 #include "Dsp.h"
 
+#if JM_HAVE_RNNOISE
+extern "C" {
+#include <rnnoise.h>
+}
+#endif
+
 namespace jm::fx {
 
 using PV = std::vector<std::pair<std::string, float>>;
@@ -137,6 +143,25 @@ EffectSpec makeLimiter() {
     return s;
 }
 
+#if JM_HAVE_RNNOISE
+EffectSpec makeDenoise() {
+    EffectSpec s{"builtin:denoise", "Noise removal", "Fx|Restoration", "Removes fans, keyboards and room noise from voice (RNNoise)", {}, {}};
+    s.params = {
+        {"amount", "Strength", "%", 0, 100, 100, 1, false, {}},
+        {"vad", "Voice gate", "%", 0, 95, 0, 1, false, {}},
+        {"output", "Output", "dB", -12, 12, 0, 0.1f, false, {}},
+    };
+    auto d = [](float amount, float vad) { return PV{{"amount", amount}, {"vad", vad}}; };
+    s.presets = {
+        {"Light (fan hum)", d(70, 0)},
+        {"Normal", d(100, 0)},
+        {"Strong (keyboard and room)", d(100, 50)},
+        {"Very noisy room", d(100, 75)},
+    };
+    return s;
+}
+#endif
+
 double clampValue(const ParamSpec& p, double x) {
     if (!std::isfinite(x)) return p.def;
     x = std::clamp(x, double(p.min), double(p.max));
@@ -154,7 +179,11 @@ int EffectSpec::index(const std::string& paramId) const {
 }
 
 const std::vector<EffectSpec>& effects() {
+#if JM_HAVE_RNNOISE
+    static const std::vector<EffectSpec> all{makeDenoise(), makeEq(), makeGate(), makeComp(), makeLimiter()};
+#else
     static const std::vector<EffectSpec> all{makeEq(), makeGate(), makeComp(), makeLimiter()};
+#endif
     return all;
 }
 
@@ -438,9 +467,106 @@ private:
     dsp::Limiter lim;
 };
 
+#if JM_HAVE_RNNOISE
+/**
+ * RNNoise (Xiph, BSD) works on 10 ms frames of 480 samples at 48 kHz and outputs each frame two frames
+ * later (its window overlap plus one frame of look-ahead), so with our frame buffering the effect is
+ * 30 ms late; that's reported as latency. Mono sources (L == R, like a mic) run one denoiser; true stereo
+ * runs one per side. The voice gate uses RNNoise's own voice-activity estimate to pull non-voice down
+ * a further 20 dB. Strength blends the cleaned signal with the (time-aligned) original.
+ */
+class DenoiseProcessor final : public BuiltinProcessor {
+public:
+    static constexpr int kN = 480, kDelay = 2 * kN, kLatency = kDelay + kN;
+    DenoiseProcessor() : BuiltinProcessor(*find("builtin:denoise")) {
+        st[0] = rnnoise_create(nullptr);
+        st[1] = rnnoise_create(nullptr);
+        setLatencySamples(kLatency);
+    }
+    ~DenoiseProcessor() override {
+        for (auto* d : st)
+            if (d) rnnoise_destroy(d);
+    }
+
+protected:
+    void prepare(double fs) override {
+        active = std::abs(fs - 48000.0) < 1 && st[0] && st[1];
+        inPos = 0;
+        outRead = 0;
+        outFill = kN; // the first frame's worth of output is silence while the first frame fills
+        for (auto& b : outQ) std::fill(b.begin(), b.end(), 0.0f);
+        for (auto& b : dryQ) std::fill(b.begin(), b.end(), 0.0f);
+        dryPos = 0;
+        vadGain = 1;
+        hold = 0;
+    }
+    void apply(const std::vector<float>& vals) override {
+        amount = v(vals, "amount") / 100.0f;
+        vadThresh = v(vals, "vad") / 100.0f;
+        outGain = float(dsp::dbToLin(v(vals, "output")));
+    }
+    void process(float* L, float* R, int n) override {
+        if (!active) return; // RNNoise is 48 kHz only; the engine always runs at 48 kHz
+        for (int i = 0; i < n; ++i) {
+            // dry path, delayed to line up with the denoised path
+            const float dl = dryQ[0][size_t(dryPos)], dr = dryQ[1][size_t(dryPos)];
+            dryQ[0][size_t(dryPos)] = L[i];
+            dryQ[1][size_t(dryPos)] = R[i];
+            dryPos = (dryPos + 1) % kLatency;
+
+            inQ[0][size_t(inPos)] = L[i] * 32768.0f; // RNNoise works in 16-bit sample units
+            inQ[1][size_t(inPos)] = R[i] * 32768.0f;
+            if (++inPos == kN) {
+                inPos = 0;
+                runFrame();
+            }
+            const float wl = outQ[0][size_t(outRead)], wr = outQ[1][size_t(outRead)];
+            outRead = (outRead + 1) % (2 * kN);
+            // voice gate: fast open, 150 ms hold, ~120 ms release
+            const float target = vadThresh <= 0 || frameVad >= vadThresh ? 1.0f : 0.1f;
+            if (target >= vadGain) { vadGain += (target - vadGain) * 0.02f; hold = 7200; }
+            else if (hold > 0) --hold;
+            else vadGain += (target - vadGain) * 0.0004f;
+            const float g = vadGain * outGain;
+            L[i] = (dl + (wl - dl) * amount) * g;
+            R[i] = (dr + (wr - dr) * amount) * g;
+        }
+    }
+    double gateGain() const override { return frameVad; }
+    double reductionDb() const override { return vadGain < 0.999f ? -20.0 * std::log10(std::max(1e-3f, vadGain)) : 0.0; }
+
+private:
+    void runFrame() {
+        float* dst[2] = {&outQ[0][size_t(outFill % (2 * kN))], &outQ[1][size_t(outFill % (2 * kN))]};
+        // outFill always lands on a frame boundary (0 or kN), so each frame is one contiguous run
+        bool mono = true;
+        for (int i = 0; i < kN && mono; ++i) mono = inQ[0][size_t(i)] == inQ[1][size_t(i)];
+        float v0 = rnnoise_process_frame(st[0], dst[0], inQ[0].data());
+        float v1 = v0;
+        if (mono) std::copy(dst[0], dst[0] + kN, dst[1]);
+        else v1 = rnnoise_process_frame(st[1], dst[1], inQ[1].data());
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < kN; ++i) dst[c][i] *= 1.0f / 32768.0f;
+        frameVad = std::max(v0, v1);
+        outFill = (outFill + kN) % (2 * kN);
+    }
+
+    DenoiseState* st[2] = {nullptr, nullptr};
+    bool active = false;
+    std::array<std::array<float, kN>, 2> inQ{};
+    std::array<std::array<float, 2 * kN>, 2> outQ{};
+    std::array<std::array<float, kLatency>, 2> dryQ{};
+    int inPos = 0, outRead = 0, outFill = kN, dryPos = 0, hold = 0;
+    float amount = 1, vadThresh = 0, outGain = 1, vadGain = 1, frameVad = 0;
+};
+#endif
+
 } // namespace
 
 std::unique_ptr<BuiltinProcessor> create(const juce::String& pluginId) {
+#if JM_HAVE_RNNOISE
+    if (pluginId == "builtin:denoise") return std::make_unique<DenoiseProcessor>();
+#endif
     if (pluginId == "builtin:eq") return std::make_unique<EqProcessor>();
     if (pluginId == "builtin:gate") return std::make_unique<GateProcessor>();
     if (pluginId == "builtin:comp") return std::make_unique<CompProcessor>();

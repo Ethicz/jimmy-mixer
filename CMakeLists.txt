@@ -21,6 +21,38 @@ else()
   FetchContent_MakeAvailable(JUCE)
 endif()
 
+# ---- RNNoise (Xiph, BSD) for the built-in Noise removal effect --------------------------------
+# Source pinned to the v0.2 commit; the model (generated weights) pinned by SHA-256. The model hash
+# matches the one nixpkgs pins independently. A changed download fails the build.
+option(JM_WITH_RNNOISE "Build the Noise removal effect (fetches xiph/rnnoise v0.2 and its model)" ON)
+if(JM_WITH_RNNOISE)
+  include(FetchContent)
+  FetchContent_Declare(rnnoise
+    GIT_REPOSITORY https://github.com/xiph/rnnoise.git
+    GIT_TAG 904a876dce1f9ab8860c0a5000ed151f9f6eef58 # v0.2
+    GIT_SHALLOW FALSE
+    SOURCE_SUBDIR no-cmake)
+  FetchContent_Declare(rnnoise_model
+    URL https://media.xiph.org/rnnoise/models/rnnoise_data-0b50c45.tar.gz
+    URL_HASH SHA256=4ac81c5c0884ec4bd5907026aaae16209b7b76cd9d7f71af582094a2f98f4b43
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SOURCE_SUBDIR no-cmake)
+  FetchContent_MakeAvailable(rnnoise rnnoise_model)
+  add_library(jm_rnnoise STATIC
+    ${rnnoise_SOURCE_DIR}/src/denoise.c ${rnnoise_SOURCE_DIR}/src/rnn.c ${rnnoise_SOURCE_DIR}/src/pitch.c
+    ${rnnoise_SOURCE_DIR}/src/kiss_fft.c ${rnnoise_SOURCE_DIR}/src/celt_lpc.c ${rnnoise_SOURCE_DIR}/src/nnet.c
+    ${rnnoise_SOURCE_DIR}/src/nnet_default.c ${rnnoise_SOURCE_DIR}/src/parse_lpcnet_weights.c
+    ${rnnoise_SOURCE_DIR}/src/rnnoise_tables.c ${rnnoise_model_SOURCE_DIR}/src/rnnoise_data.c)
+  target_include_directories(jm_rnnoise PUBLIC ${rnnoise_SOURCE_DIR}/include PRIVATE ${rnnoise_SOURCE_DIR}/src ${rnnoise_model_SOURCE_DIR}/src)
+  target_compile_definitions(jm_rnnoise PRIVATE RNNOISE_BUILD _USE_MATH_DEFINES)
+  set_target_properties(jm_rnnoise PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  if(MSVC)
+    target_compile_options(jm_rnnoise PRIVATE /W0)
+  else()
+    target_compile_options(jm_rnnoise PRIVATE -O2 -w)
+  endif()
+endif()
+
 # ---- UI files compiled into the .exe -------------------------------------------------------
 juce_add_binary_data(JimmyMixerUi
   HEADER_NAME BinaryData.h
@@ -57,6 +89,10 @@ else()
   target_sources(JimmyMixer PRIVATE engine/src/win/WinAudioStub.cpp)
 endif()
 target_include_directories(JimmyMixer PRIVATE engine/src)
+if(JM_WITH_RNNOISE)
+  target_link_libraries(JimmyMixer PRIVATE jm_rnnoise)
+  target_compile_definitions(JimmyMixer PRIVATE JM_HAVE_RNNOISE=1)
+endif()
 
 target_compile_definitions(JimmyMixer PRIVATE
   JUCE_WEB_BROWSER=1
@@ -98,6 +134,10 @@ if(NOT WIN32 AND JM_TESTS)
     engine/src/PluginHost.cpp engine/src/Sandbox.cpp engine/src/fx/Builtins.cpp engine/src/ipc/Shm.cpp engine/src/Engine.cpp
     engine/src/win/WinAudioStub.cpp engine/src/win/PipeServer.cpp engine/src/win/Cable.cpp)
   target_include_directories(EngineTest PRIVATE engine/src)
+  if(JM_WITH_RNNOISE)
+    target_link_libraries(EngineTest PRIVATE jm_rnnoise)
+    target_compile_definitions(EngineTest PRIVATE JM_HAVE_RNNOISE=1)
+  endif()
   target_compile_definitions(EngineTest PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_LV2=0 JUCE_PLUGINHOST_LADSPA=0)
   target_link_libraries(EngineTest PRIVATE juce::juce_gui_extra juce::juce_audio_processors juce::juce_audio_utils PUBLIC juce::juce_recommended_config_flags)
 
