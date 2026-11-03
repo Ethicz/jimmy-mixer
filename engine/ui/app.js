@@ -4,6 +4,7 @@
 import "./fluent.js";
 import { ICON_PATHS } from "./icons.js";
 import { createEditor } from "./fxui.js";
+import { knob } from "./controls.js";
 
 // ============================================================================ bridge
 const backend = window.__JUCE__ && window.__JUCE__.backend;
@@ -116,6 +117,14 @@ function posToDb(p) {
   }
   return MAX_DB;
 }
+function posToDbExact(p) {
+  p = Math.min(1, Math.max(0, p));
+  for (let i = 1; i < TAPER.length; i++) {
+    const [p0, d0] = TAPER[i - 1], [p1, d1] = TAPER[i];
+    if (p <= p1) return d0 + ((p - p0) / (p1 - p0)) * (d1 - d0);
+  }
+  return MAX_DB;
+}
 function dbToPos(db) {
   db = Math.min(MAX_DB, Math.max(MIN_DB, db));
   for (let i = 1; i < TAPER.length; i++) {
@@ -140,7 +149,13 @@ let chainClip = null;
 let fxOpen = null;                     // uid of the built-in effect whose editor is expanded
 const editors = new Map();             // uid -> editor (kept alive across re-renders so drags survive)
 let watched = "";                      // channel whose effect meters the engine is streaming
-const fxUi = () => ({ h, dropdown, button, iconButton, fswitch, toast, send: (uid, params) => jm("fx.set", { uid, params }) });
+/** Trim knob for a channel (sends throttled while turning, exact value on release). */
+function trimKnob(c, size) {
+  let last = 0;
+  return knob({ label: "Trim", min: -24, max: 24, step: 0.5, def: 0, value: c.trim, size, color: c.color, format: (v) => (v > 0 ? "+" : "") + v.toFixed(1),
+    onChange: (v, final) => { const now = performance.now(); if (final || now - last > 60) { last = now; call({ cmd: "channel.update", id: c.id, trim: v }); } } }).el;
+}
+const fxUi = () => ({ h, dropdown, button, iconButton, fswitch, toast, knob, send: (uid, params) => jm("fx.set", { uid, params }) });
 function builtinSpec(pluginId) { return (S.builtins || []).find((b) => b.id === pluginId); }
 function editorFor(p) {
   let ed = editors.get(p.uid);
@@ -156,10 +171,13 @@ const faders = new Map();
 
 // ============================================================================ meters
 const meters = new Map(); // key -> Set of { el, horiz, target, shown }
+/** LED level meter with peak hold. Ballistics: instant rise, 20 dB per 1.7 s fall (peak programme meter), 1.5 s hold. */
+const METER_FALL = (20 / 1.7) / 60; // meter spans 60 dB -> position units per second
 function meterEl(key, horiz) {
-  const el = h("div", { class: "lvl" });
+  const lvl = h("i", { class: "lvl" }), pk = h("i", { class: "pk" });
+  const el = h("div", { class: "leds" + (horiz ? " h" : "") }, h("i", { class: "unlit" }), lvl, pk);
   if (!meters.has(key)) meters.set(key, new Set());
-  meters.get(key).add({ el, horiz, target: 0, shown: 0 });
+  meters.get(key).add({ el, lvl, pk, horiz, target: 0, shown: 0, peak: 0, hold: 0 });
   return el;
 }
 function setMeter(key, peak) {
@@ -173,10 +191,16 @@ function animate(t) {
   for (const [key, set] of meters) {
     for (const m of set) {
       if (!m.el.isConnected) { set.delete(m); continue; }
-      m.shown = m.target > m.shown ? m.target : Math.max(m.target, m.shown - dt * 0.42);
+      m.shown = m.target > m.shown ? m.target : Math.max(m.target, m.shown - dt * METER_FALL);
       m.target = 0;
+      if (m.shown >= m.peak) { m.peak = m.shown; m.hold = t + 1500; }
+      else if (t > m.hold) m.peak = Math.max(m.shown, m.peak - dt * METER_FALL);
       const rest = ((1 - m.shown) * 100).toFixed(1) + "%";
-      m.el.style.clipPath = m.horiz ? `inset(0 ${rest} 0 0)` : `inset(${rest} 0 0 0)`;
+      m.lvl.style.clipPath = m.horiz ? `inset(0 ${rest} 0 0)` : `inset(${rest} 0 0 0)`;
+      const pp = (m.peak * 100).toFixed(1) + "%";
+      if (m.horiz) m.pk.style.left = `calc(${pp} - 2px)`; else m.pk.style.bottom = `calc(${pp} - 2px)`;
+      m.pk.classList.toggle("on", m.peak > 0.02);
+      m.pk.classList.toggle("hot", m.peak > 0.985);
     }
     if (!set.size) meters.delete(key);
   }
@@ -185,25 +209,29 @@ function animate(t) {
 requestAnimationFrame(animate);
 
 // ============================================================================ faders
-function makeFader({ key, label, horizontal, onSet }) {
-  const fill = h("div", { class: "fill" });
-  const rail = h("div", { class: "rail" }, fill);
-  const tick = h("div", { class: "tick" });
-  const knob = h("div", { class: "knob" });
-  const el = h("div", { class: horizontal ? "hf" : "vf", tabindex: 0, role: "slider", "aria-label": label, "aria-orientation": horizontal ? "horizontal" : "vertical", "aria-valuemin": MIN_DB, "aria-valuemax": MAX_DB },
-    rail, tick, h("div", { class: "meter" }, meterEl(key, horizontal)), knob);
+const SCALE_MARKS = [12, 6, 0, -6, -12, -20, -30, -40, -60];
+/**
+ * Hardware-style fader: recessed slot, dB scale, metal cap with a colored stripe, LED meter alongside.
+ * Grab the cap to move it from where it is (no jump); click the slot to jump. Shift: fine. Double-click: 0 dB.
+ */
+function makeFader({ key, label, horizontal, onSet, scale }) {
+  const glow = h("i", { class: "glow" });
+  const groove = h("div", { class: "groove" }, glow, h("i", { class: "unity" }));
+  const cap = h("div", { class: "fcap" }, h("i", { class: "stripe" }));
+  const parts = [groove];
+  if (!horizontal && scale) parts.unshift(h("div", { class: "scale", "aria-hidden": "true" },
+    ...SCALE_MARKS.map((d) => h("span", { class: d === 0 ? "u" : "", style: { "--p": dbToPos(d).toFixed(4) }, text: d === -60 ? "\u221E" : d > 0 ? "+" + d : String(d) }))));
+  parts.push(h("div", { class: "meter" }, meterEl(key, horizontal)), cap);
+  const el = h("div", { class: horizontal ? "hf" : "vf", tabindex: 0, role: "slider", "aria-label": label, "aria-orientation": horizontal ? "horizontal" : "vertical", "aria-valuemin": MIN_DB, "aria-valuemax": MAX_DB, title: `${label}. Drag the cap. Shift: fine. Double-click: 0 dB.` }, ...parts);
   const readout = h("div", { class: "val" });
-  let value = 0, dragging = false, lastSent = 0, timer = null;
-  const vpos = (p) => `calc(6px + ${(p * 100).toFixed(2)}% - ${(p * 12).toFixed(2)}px)`;
+  let value = 0, drag = null, lastSent = 0, timer = null;
   function show(db) {
     const p = dbToPos(db);
-    if (horizontal) { fill.style.width = (p * 100).toFixed(2) + "%"; knob.style.left = (p * 100).toFixed(2) + "%"; }
-    else { fill.style.height = (p * 100).toFixed(2) + "%"; knob.style.bottom = vpos(p); }
+    el.style.setProperty("--p", p.toFixed(4));
     readout.textContent = fmtVal(db);
     el.setAttribute("aria-valuenow", db);
     el.setAttribute("aria-valuetext", fmtDb(db));
   }
-  if (horizontal) tick.style.left = (dbToPos(0) * 100).toFixed(2) + "%"; else tick.style.bottom = vpos(dbToPos(0));
   function send(db, final) {
     const prev = value;
     value = db;
@@ -213,14 +241,27 @@ function makeFader({ key, label, horizontal, onSet }) {
     if (final || now - lastSent > 45) { lastSent = now; onSet(db, prev); }
     else timer = setTimeout(() => { lastSent = performance.now(); onSet(value, prev); }, 50);
   }
-  function fromEvent(e) {
-    const r = rail.getBoundingClientRect();
-    return posToDb(horizontal ? (e.clientX - r.left) / r.width : 1 - (e.clientY - r.top) / r.height);
-  }
-  el.addEventListener("pointerdown", (e) => { if (e.button !== 0) return; el.setPointerCapture(e.pointerId); dragging = true; el.focus(); send(fromEvent(e), false); });
-  el.addEventListener("pointermove", (e) => { if (dragging) send(fromEvent(e), false); });
-  el.addEventListener("pointerup", (e) => { if (!dragging) return; dragging = false; send(fromEvent(e), true); });
-  el.addEventListener("pointercancel", () => { dragging = false; });
+  const travel = () => { const r = groove.getBoundingClientRect(); return horizontal ? { a: r.left, len: r.width } : { a: r.bottom, len: r.height }; };
+  const posAt = (e) => { const t = travel(); return horizontal ? (e.clientX - t.a) / t.len : (t.a - e.clientY) / t.len; };
+  el.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    el.setPointerCapture(e.pointerId);
+    el.focus();
+    const onCap = !!e.target.closest(".fcap");
+    drag = { start: horizontal ? e.clientX : e.clientY, p0: onCap ? dbToPos(value) : posAt(e), shift: e.shiftKey };
+    el.classList.add("drag");
+    if (!onCap) send(posToDb(drag.p0), false);
+  });
+  el.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    const cur = horizontal ? e.clientX : e.clientY;
+    if (e.shiftKey !== drag.shift) { drag = { start: cur, p0: dbToPos(value), shift: e.shiftKey }; return; }
+    const d = (horizontal ? cur - drag.start : drag.start - cur) / travel().len * (e.shiftKey ? 0.2 : 1);
+    send(e.shiftKey ? clampDb(Math.round(posToDbExact(drag.p0 + d) * 10) / 10) : posToDb(drag.p0 + d), false);
+  });
+  const end = () => { if (!drag) return; drag = null; el.classList.remove("drag"); send(value, true); };
+  el.addEventListener("pointerup", end);
+  el.addEventListener("pointercancel", end);
   el.addEventListener("dblclick", () => send(0, true));
   el.addEventListener("wheel", (e) => { e.preventDefault(); const up = (horizontal ? -e.deltaY - e.deltaX : -e.deltaY) > 0; send(clampDb(value + (up ? 0.5 : -0.5)), true); }, { passive: false });
   el.addEventListener("keydown", (e) => {
@@ -230,7 +271,7 @@ function makeFader({ key, label, horizontal, onSet }) {
     else if (e.key === "End") send(MAX_DB, true);
     else if (e.key === "0") send(0, true);
   });
-  const ctl = { el, readout, get value() { return value; }, set(db) { if (!dragging) { value = db; show(db); } } };
+  const ctl = { el, readout, get value() { return value; }, set(db) { if (!drag) { value = db; show(db); } } };
   faders.set(key, ctl);
   return ctl;
 }
@@ -504,11 +545,11 @@ function consoleView() {
     const sel = panel && (panel.kind === "fx" || panel.kind === "channel") && panel.id === c.id;
     const strip = h("div", { class: "strip" + (sel ? " sel" : ""), style: { "--ch": c.color } },
       h("div", { class: "strip-head" }, h("i", { class: "dot" }), h("button", { class: "nm", text: c.name, title: `${c.name}: channel settings`, onclick: () => togglePanel({ kind: "channel", id: c.id }) }), channelBadge(c)),
-      h("div", { class: "strip-tools" }, fxButton(c), iconButton("dots", `${c.name} options`, (e) => channelMenu(e, c))));
+      h("div", { class: "strip-tools" }, trimKnob(c, 34), h("div", { class: "stack" }, fxButton(c), iconButton("dots", `${c.name} options`, (e) => channelMenu(e, c)))));
     acceptApps(strip, c);
     const pair = h("div", { class: "vpair" });
     for (const mx of MIXES) {
-      const f = makeFader({ key: c.id + ":" + mx.id, label: `${c.name}, ${mx.name} level`, horizontal: false, onSet: (db, prev) => channelLevel(c, mx.id, db, prev) });
+      const f = makeFader({ key: c.id + ":" + mx.id, label: `${c.name}, ${mx.name} level`, horizontal: false, scale: true, onSet: (db, prev) => channelLevel(c, mx.id, db, prev) });
       pair.append(h("div", { class: "vcol" + (c[mx.id].mute ? " off" : ""), "data-cell": c.id + ":" + mx.id },
         h("span", { class: "cap", text: mx.short }), f.el, f.readout,
         muteButton(c.id + ":" + mx.id, `Mute ${c.name} in ${mx.name}`, () => jm("channel.mute", { id: c.id, mix: mx.id }), c[mx.id].mute)));
@@ -519,7 +560,7 @@ function consoleView() {
   box.append(h("button", { class: "strip add", onclick: openAddChannel, title: "Add channel", "aria-label": "Add channel" }, icon("plus")), h("div", { class: "spacer" }));
   for (const mx of MIXES) {
     const L = S.model[mx.id];
-    const f = makeFader({ key: "master:" + mx.id, label: `${mx.name} output level`, horizontal: false, onSet: (db) => call({ cmd: "master.level", mix: mx.id, db }) });
+    const f = makeFader({ key: "master:" + mx.id, label: `${mx.name} output level`, horizontal: false, scale: true, onSet: (db) => call({ cmd: "master.level", mix: mx.id, db }) });
     const out = outputLabel(mx);
     box.append(h("div", { class: "strip master", "data-mix": mx.id },
       h("div", { class: "strip-head" }, h("span", { class: "nm", text: mx.name })),
@@ -656,17 +697,12 @@ function renderChannelPanel(box) {
   const body = h("div", { class: "pbody" });
 
   // Input
-  const trimOut = h("b", { class: "val", text: fmtTrim(c.trim) });
-  const trim = h("input", { type: "range", min: -24, max: 24, step: 0.5, value: c.trim, "aria-label": "Input trim",
-    oninput: (e) => { trimOut.textContent = fmtTrim(Number(e.target.value)); },
-    onchange: (e) => jm("channel.update", { id: c.id, trim: Number(e.target.value) }) });
-  trim.addEventListener("dblclick", () => { trim.value = 0; trimOut.textContent = fmtTrim(0); jm("channel.update", { id: c.id, trim: 0 }); });
   const device = c.kind === "input" ? devicePicker("capture", c.device, { noneLabel: "No device" }, (v) => jm("channel.update", { id: c.id, device: v || "" }))
     : c.kind === "loopback" ? devicePicker("render", c.device, { noneLabel: "No device", exclude: [S.model.sink, S.status.monitorDevice, S.model.streamDevice] }, (v) => jm("channel.update", { id: c.id, device: v || "" })) : null;
   body.append(sec("Input",
     device ? field("Device", c.status && c.status !== "ok" ? c.status : "", device) : null,
     h("div", { class: "inputline flat" }, h("span", { class: "k", text: "Level" }), h("div", { class: "meter" }, meterEl(c.id + ":in", true))),
-    field("Trim", "Boost or cut before the effects. Double-click the slider to reset.", h("div", { class: "row-flex" }, trim, trimOut)),
+    h("div", { class: "field trimrow" }, trimKnob(c, 52), h("div", { class: "hint", text: "Trim boosts or cuts the signal before the effects. Drag, scroll, or double-click to reset." })),
     field("Channels", c.kind === "input" ? "Left only or Right only fixes a mic that only comes out of one side." : "Mono helps when one side is much louder than the other.", dropdown(MODES, c.channels || "stereo", (v) => jm("channel.update", { id: c.id, channels: v }), { label: "Channels", cls: "wide" })),
     h("div", { class: "field" }, h("div", { class: "row-flex spread" }, h("label", { text: "Invert phase" }),
       fswitch(!!c.invert, (on) => jm("channel.update", { id: c.id, invert: on }), "Invert phase")),

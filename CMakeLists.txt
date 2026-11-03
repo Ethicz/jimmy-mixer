@@ -25,7 +25,7 @@ endif()
 juce_add_binary_data(JimmyMixerUi
   HEADER_NAME BinaryData.h
   NAMESPACE BinaryData
-  SOURCES engine/ui/index.html engine/ui/app.js engine/ui/app.css engine/ui/fluent.js engine/ui/icons.js engine/ui/dsp.js engine/ui/fxui.js)
+  SOURCES engine/ui/index.html engine/ui/app.js engine/ui/app.css engine/ui/fluent.js engine/ui/icons.js engine/ui/dsp.js engine/ui/fxui.js engine/ui/controls.js)
 
 # ---- the app --------------------------------------------------------------------------------
 juce_add_gui_app(JimmyMixer

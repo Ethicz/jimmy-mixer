@@ -39,4 +39,4 @@ Status key: Done, Next, Planned, Changed (why).
 ## 5. UI direction
 
 References: per-app rows with inline meters and an expandable 10-band EQ; Bitwig-style FX columns with mini visualizations of each effect; a hardware-style control panel with knobs; a console-style parametric EQ with draggable band nodes over an RTA.
-Plan: keep the Fluent structure, add expandable channel rows, inline mini-visualizations in effect slots, and the parametric EQ graph for built-in effects.
+Done: "studio glass" look. Deep blue-black chassis, smoked-glass panels for floating layers only (with a solid fallback when transparency is reduced), hardware fader caps with dB scales, machined knobs with lit value arcs (FabFilter-style handling), segmented LED meters with peak-meter ballistics and peak hold, inline effect editors with curves and meters.

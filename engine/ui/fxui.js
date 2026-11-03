@@ -57,42 +57,38 @@ export function createEditor(spec, plugin, ui) {
     if (p.unit === "dB") return (v > 0 ? "+" : "") + v.toFixed(1) + " dB";
     return v.toFixed(2);
   }
-  /** Slider / switch / dropdown for one parameter. `id` may be computed (e.g. selected EQ band). */
-  function control(idOrFn, label) {
+  /** Knob / switch / dropdown for one parameter. `id` may be computed (e.g. the selected EQ band). */
+  function control(idOrFn, label, colorFn) {
     const getId = typeof idOrFn === "function" ? idOrFn : () => idOrFn;
-    const row = h("div", { class: "fxc" });
+    const cell = h("div", { class: "fxc" });
     let built = null;
     const build = () => {
       const id = getId(), p = byId[id];
-      row.replaceChildren();
+      cell.replaceChildren();
       built = id;
       if (!p) return;
-      const name = h("span", { class: "k", text: label || p.name });
       if (p.choices && p.choices.length === 2 && p.choices[0] === "Off") {
-        const sw = ui.fswitch(P[id] > 0.5, (on) => set({ [id]: on ? 1 : 0 }), p.name);
-        row.append(name, h("span", { class: "grow" }), sw);
-        row._sync = () => { sw.checked = P[id] > 0.5; };
+        cell.className = "fxc fsw";
+        const sw = ui.fswitch(P[id] > 0.5, (on) => set({ [id]: on ? 1 : 0 }), label || p.name);
+        cell.append(h("span", { class: "k", text: label || p.name }), sw);
+        cell._sync = () => { sw.checked = P[id] > 0.5; };
       } else if (p.choices && p.choices.length) {
+        cell.className = "fxc fdd";
         const dd = ui.dropdown(p.choices.map((t, i) => ({ value: String(i), text: t })), String(Math.round(P[id])), (v) => set({ [id]: Number(v) }), { label: p.name, cls: "fxdd" });
-        row.append(name, dd);
-        row._sync = () => { if (dd.value !== String(Math.round(P[id]))) dd.value = String(Math.round(P[id])); };
+        cell.append(h("span", { class: "k", text: label || p.name }), dd);
+        cell._sync = () => { if (dd.value !== String(Math.round(P[id]))) dd.value = String(Math.round(P[id])); };
       } else {
-        const r = h("input", { type: "range", min: 0, max: 1000, step: 1, "aria-label": p.name });
-        const out = h("b", { class: "v" });
-        r.addEventListener("input", () => set({ [id]: fromPos(p, Number(r.value) / 1000) }));
-        r.addEventListener("dblclick", () => set({ [id]: p.def }));
-        r.title = "Double-click to reset";
-        row.append(name, r, out);
-        row._sync = () => {
-          if (document.activeElement !== r || performance.now() - lastEdit > 400) r.value = String(Math.round(toPos(p, P[id]) * 1000));
-          out.textContent = fmt(p, P[id]);
-        };
+        cell.className = "fxc fkn";
+        const k = ui.knob({ label: label || p.name, min: p.min, max: p.max, log: p.log, step: p.step, def: p.def, value: P[id], size: 44,
+          color: colorFn ? colorFn() : undefined, format: (v) => fmt(p, v), onChange: (v) => set({ [id]: v }) });
+        cell.append(k.el);
+        cell._sync = () => k.set(P[id]);
       }
-      row._sync();
+      cell._sync();
     };
-    controls.push({ sync: () => { if (getId() !== built) build(); else if (row._sync) row._sync(); } });
+    controls.push({ sync: () => { if (getId() !== built) build(); else if (cell._sync) cell._sync(); } });
     build();
-    return row;
+    return cell;
   }
 
   // ---- header: presets ----------------------------------------------------------------------
@@ -332,19 +328,21 @@ export function createEditor(spec, plugin, ui) {
     redrawers.push(drawChips);
     drawChips();
     const bandId = (k) => () => `b${sel}${k}`;
+    const bandColor = () => BAND_COLORS[sel - 1];
     const slopeRow = control(bandId("slope"), "Slope");
-    const qRow = control(bandId("q"), "Q");
-    const gainRow = control(bandId("gain"), "Gain");
+    const qRow = control(bandId("q"), "Q", bandColor);
+    const gainRow = control(bandId("gain"), "Gain", bandColor);
     redrawers.push(() => {
       const t = Math.round(P[`b${sel}type`]);
       slopeRow.classList.toggle("hidden", !(t === 3 || t === 4));
-      gainRow.classList.toggle("hidden", !hasGain(t));
-      qRow.classList.toggle("hidden", (t === 3 || t === 4) && Math.round(P[`b${sel}slope`]) !== 0);
+      gainRow.classList.toggle("off", !hasGain(t));
+      qRow.classList.toggle("off", (t === 3 || t === 4) && Math.round(P[`b${sel}slope`]) !== 0);
     });
-    const bandBox = h("div", { class: "fxgrid" },
-      control(bandId("on"), "On"), control(bandId("type"), "Type"), control(bandId("freq"), "Frequency"), gainRow, qRow, slopeRow);
+    const bandBox = h("div", { class: "fxband" },
+      h("div", { class: "fxopts" }, control(bandId("on"), "On"), control(bandId("type"), "Type"), slopeRow),
+      h("div", { class: "fxknobs" }, control(bandId("freq"), "Frequency", bandColor), gainRow, qRow, h("i", { class: "kdiv" }), control("output", "Output")));
     const hint = h("p", { class: "fxhint", text: "Drag a point: frequency and gain. Scroll: width (Q). Double-click: add or remove a band. Shift: fine." });
-    el = h("div", { class: "fxed eq" }, header(), graph.box, chips, bandBox, h("div", { class: "fxgrid" }, control("output", "Output")), hint);
+    el = h("div", { class: "fxed eq" }, header(), graph.box, chips, bandBox, hint);
     // analyzer smoothing
     let shown = null;
     var onMeters = (m) => {
@@ -411,11 +409,12 @@ export function createEditor(spec, plugin, ui) {
     });
     const meters = h("div", { class: "fxmeters" }, meterBar("In", "in"), meterBar("GR", "gr"), meterBar("Out", "out"));
     const ids = comp ? ["thresh", "ratio", "knee", "attack", "release", "auto", "makeup", "mix", "schpf"] : ["thresh", "hyst", "range", "attack", "hold", "release", "schpf"];
-    const grid = h("div", { class: "fxgrid" }, ...ids.map((id) => control(id)));
-    if (comp) redrawers.push(() => grid.children[6].classList.toggle("dim", P.auto > 0.5));
+    const cells = Object.fromEntries(ids.map((id) => [id, control(id)]));
+    const grid = h("div", { class: "fxknobs" }, ...ids.filter((id) => id !== "auto").map((id) => cells[id]));
+    if (comp) redrawers.push(() => cells.makeup.classList.toggle("off", P.auto > 0.5));
     const state = !comp ? h("span", { class: "gatestate" }) : null;
     if (state) meterBars.push(() => { state.textContent = M.gate > 0.5 ? "Open" : "Closed"; state.classList.toggle("open", M.gate > 0.5); });
-    el = h("div", { class: "fxed dyn" }, header(state), h("div", { class: "dynrow" }, curve.box, meters), grid,
+    el = h("div", { class: "fxed dyn" }, header(state), h("div", { class: "dynrow" }, curve.box, meters), grid, comp ? h("div", { class: "fxopts" }, cells.auto) : null,
       h("p", { class: "fxhint", text: comp ? "The dot shows your input level on the curve. Auto make-up keeps a -18 dB voice at -18 dB." : "Opens above the threshold, closes below the dotted line. Range is how quiet it gets when closed." }));
     var onMeters = () => curve.paint();
   }
@@ -423,13 +422,14 @@ export function createEditor(spec, plugin, ui) {
   // ============================================================================ Limiter
   else {
     const meters = h("div", { class: "fxmeters" }, meterBar("In", "in"), meterBar("GR", "gr"), meterBar("Out", "out"));
-    const grid = h("div", { class: "fxgrid" }, ...spec.params.map((p) => control(p.id)));
+    const grid = h("div", { class: "fxknobs" }, ...spec.params.map((p) => control(p.id)));
     el = h("div", { class: "fxed lim" }, header(h("span", { class: "fxnote", text: "2 ms look-ahead" })), h("div", { class: "dynrow" }, meters, grid),
       h("p", { class: "fxhint", text: "Nothing gets past the ceiling. -1 dB leaves room for streaming encoders." }));
     var onMeters = () => {};
   }
 
   syncControls();
+  redraw(); // dims / hides controls that don't apply, draws the band chips
   return {
     el,
     update(pl) {
