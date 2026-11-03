@@ -799,3 +799,70 @@ fluent-button[appearance="primary"]:hover { background: linear-gradient(180deg, 
 .wiz-sum b { font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 760px) { .wiz-side { display: none; } .wiz-body { padding: 24px 20px; } }
 .wiz h1:focus { outline: none; }
+
+/* ---- mixer view (channel strips) ----------------------------------------------------------
+   Each channel is a column: who it is, two faders (what you hear, what the stream hears), effects.
+   The fader track is the volume (dim fill) and the live level (bright bar inside it), so there's one
+   thing to look at per mix instead of a fader plus a separate meter. */
+.mixer { display: flex; height: 100%; min-height: 480px; }
+.mstrips { flex: 1; min-width: 0; display: flex; gap: 10px; padding: 14px; overflow-x: auto; align-items: stretch; }
+.mstrip { width: 164px; flex: none; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--r-win); background: linear-gradient(180deg, #26272b, #212226 220px); }
+.mstrip:hover { border-color: var(--line-2); }
+.mstrip.sel { border-color: var(--accent); }
+.mstrip.drop { border-color: var(--accent); background: linear-gradient(180deg, #2b3a4d, #212226 220px); }
+.mhead { display: flex; align-items: center; gap: 10px; padding: 12px 12px 10px; border: 0; background: transparent; text-align: left; color: var(--text); border-bottom: 1px solid var(--line); min-width: 0; }
+.mhead:hover .mtext b { text-decoration: underline; text-decoration-color: var(--text-3); text-underline-offset: 2px; }
+.mtile { width: 34px; height: 34px; flex: none; border-radius: var(--r); display: grid; place-items: center; color: var(--ch); background: linear-gradient(180deg, color-mix(in srgb, var(--ch) 22%, #2d2e33), color-mix(in srgb, var(--ch) 14%, #25262a)); border: 1px solid color-mix(in srgb, var(--ch) 30%, transparent); }
+.mtile svg { width: 18px; height: 18px; }
+.mtext { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.mtext b { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mtext small { font-size: 11.5px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mtext small.bad { color: var(--warn); }
+.lpair { flex: 1; min-height: 0; display: flex; justify-content: center; align-items: stretch; gap: 6px; padding: 12px 10px 10px; position: relative; }
+.lcol { display: flex; flex-direction: column; align-items: center; gap: 8px; min-height: 0; width: 52px; }
+.lcol .val { width: auto; font-size: 12px; color: var(--text); font-weight: 400; }
+.lcol.off .val { color: var(--text-3); }
+.llink { align-self: center; width: 22px; height: 22px; margin-top: -40px; padding: 0; border: 1px solid transparent; border-radius: var(--r); background: transparent; color: var(--text-3); display: grid; place-items: center; }
+.llink svg { width: 14px; height: 14px; }
+.llink:hover { background: var(--s3); color: var(--text); }
+.llink.on { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.lmute { width: 40px; height: 28px; padding: 0; border: 1px solid var(--line-2); border-radius: var(--r); background: var(--g-btn); color: var(--text-2); display: grid; place-items: center; }
+.lmute:hover { background: var(--g-btn-hover); color: var(--text); }
+.lmute.on { background: linear-gradient(180deg, #c8454a, #a32f34); border-color: #c43c41; color: #fff; }
+.lmute svg { width: 15px; height: 15px; }
+.lname { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--text-3); }
+.lname svg { width: 13px; height: 13px; }
+/* the level track */
+.lf { position: relative; flex: 1; width: 100%; min-height: 200px; touch-action: none; outline: 0; --c: var(--ch, var(--accent)); cursor: ns-resize; }
+.lf .groove { position: absolute; left: 50%; transform: translateX(-50%); width: 30px; top: 6px; bottom: 6px; border-radius: var(--r); background: linear-gradient(90deg, #121316, #18191c 50%, #121316); border: 1px solid #0b0b0d; overflow: hidden; }
+.lf .glow { position: absolute; left: 0; right: 0; bottom: 0; height: calc(var(--p) * 100%); background: linear-gradient(0deg, color-mix(in srgb, var(--c) 16%, transparent), color-mix(in srgb, var(--c) 30%, transparent)); opacity: 1; }
+.lf .unity { position: absolute; left: 0; right: 0; bottom: 78%; height: 1px; background: rgba(255, 255, 255, .18); width: auto; top: auto; }
+.lf .meter { position: absolute; left: 50%; transform: translateX(-50%); width: 8px; top: 7px; bottom: 7px; background: transparent; border-radius: 2px; pointer-events: none; }
+.lf .leds > .unlit { opacity: .06; background: var(--c); }
+.lf .leds > .lvl { background: linear-gradient(0deg, color-mix(in srgb, var(--c) 70%, #fff 0%), var(--c) 70%, color-mix(in srgb, var(--c) 60%, #fff) 100%); border-radius: 2px; }
+.lf .leds > .pk { background: rgba(255, 255, 255, .85); height: 2px; }
+.lf .leds > .pk.hot { background: var(--m-red); }
+.lf .fcap { left: 50%; width: 44px; height: 12px; margin-left: -22px; bottom: calc(6px + var(--p) * (100% - 12px) - 6px + 0px); border-radius: 2px; background: linear-gradient(180deg, #e9ebef, #b9bec6); border: 1px solid #15161a; box-shadow: 0 2px 4px rgba(0, 0, 0, .55); cursor: grab; }
+.lf .fcap .stripe { left: 4px; right: 4px; top: 5px; height: 1px; background: var(--c); }
+.lf.drag .fcap { cursor: grabbing; background: linear-gradient(180deg, #ffffff, #c9ced5); }
+.lf:focus-visible .fcap { outline: 1px solid var(--accent); outline-offset: 2px; }
+.off .lf .glow { background: rgba(255, 255, 255, .05); }
+.off .lf .leds > .lvl { background: #5a5d64; }
+.mfoot { display: flex; align-items: center; gap: 4px; padding: 8px 8px 10px; border-top: 1px solid var(--line); }
+.mfx { flex: 1; min-width: 0; height: 28px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border: 1px solid var(--line-2); border-radius: var(--r); background: var(--g-btn); color: var(--text-2); font-size: 12px; }
+.mfx:hover { background: var(--g-btn-hover); color: var(--text); }
+.mfx.on { color: var(--text); border-color: color-mix(in srgb, var(--accent) 55%, var(--line-2)); }
+.mfx.on svg { color: var(--accent); }
+.mfx.err { color: #ff9aa0; border-color: #7a3034; }
+.mfx svg { width: 15px; height: 15px; }
+.madd { width: 96px; flex: none; border: 1px solid var(--line); border-radius: var(--r-win); background: transparent; color: var(--text-3); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; font-size: 12px; }
+.madd:hover { color: var(--text); background: var(--s1); border-color: var(--line-2); }
+.madd svg { width: 20px; height: 20px; }
+.mouts { width: 278px; flex: none; display: flex; gap: 10px; padding: 14px; border-left: 1px solid var(--line); background: linear-gradient(180deg, #202125, #1c1d20); flex-wrap: wrap; align-content: stretch; position: relative; }
+.mouts-h { display: none; }
+.mout { flex: 1; min-width: 100px; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 12px 8px 10px; border: 1px solid var(--line); border-radius: var(--r-win); background: linear-gradient(180deg, #2a2b30, #232428 220px); --ch: #9aa3b5; }
+.mout-h { display: flex; align-items: center; gap: 6px; font-size: 13px; align-self: flex-start; padding-left: 4px; }
+.mout-h svg { width: 16px; height: 16px; color: var(--text-2); }
+.mout .dev { max-width: 100%; align-self: stretch; justify-content: space-between; border: 1px solid var(--line-2); background: var(--g-btn); height: 26px; font-size: 11.5px; }
+.mout .lcol { flex: 1; }
+.mout.off .lf .glow, .mout .lcol.off .lf .glow { background: rgba(255, 255, 255, .05); }
