@@ -1,0 +1,16 @@
+{
+  "name": "jimmy-mixer-ui",
+  "private": true,
+  "description": "Builds the vendored UI bundle (Fluent UI web components + icons) that is compiled into JimmyMixer.exe",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@fluentui/svg-icons": "1.1.345",
+    "@fluentui/tokens": "1.0.0-alpha.24",
+    "@fluentui/web-components": "3.1.3"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.10"
+  }
+}

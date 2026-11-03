@@ -47,6 +47,9 @@ Use Companion's "System: Run shell path" action with `%LOCALAPPDATA%\Programs\Ji
 
 ## Build
 
+UI: `engine/ui` is plain HTML/CSS/JS. `fluent.js` and `icons.js` are generated from Microsoft Fluent UI (MIT) by `cd ui-src && npm ci && npm run build`; the generated files are committed so the app build needs no Node.
+
+
 Windows: Visual Studio 2022, CMake 3.22+, and the WebView2 SDK NuGet package (see `.github/workflows/build.yml`).
 Linux (engine tests with fake devices): `cmake -S . -B build -G Ninja -DJM_TESTS=ON && cmake --build build --target EngineTest && xvfb-run build/EngineTest_artefacts/Debug/EngineTest`
 

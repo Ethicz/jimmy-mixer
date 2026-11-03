@@ -62,6 +62,7 @@ foreach ($f in $files) {
     Unblock-File (Join-Path $dest $f)   # checksum verified above, so clear the "downloaded from the internet" flag
 }
 Copy-Item $MyInvocation.MyCommand.Path (Join-Path $dest 'Install-JimmyMixer.ps1') -Force   # kept for -Uninstall
+if (Test-Path (Join-Path $here 'THIRD-PARTY-NOTICES.txt')) { Copy-Item (Join-Path $here 'THIRD-PARTY-NOTICES.txt') $dest -Force }
 
 Step 3 'Adding shortcuts'
 $exe = Join-Path $dest 'JimmyMixer.exe'

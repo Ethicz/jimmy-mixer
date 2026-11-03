@@ -1,24 +1,25 @@
 :root {
-  --bg: #141416;
-  --panel: #1a1a1d;
-  --raised: #212125;
-  --hover: #27272c;
-  --line: #2b2b30;
-  --line-2: #38383e;
-  --text: #ececef;
-  --text-2: #a1a1a9;
-  --text-3: #6c6c74;
-  --accent: #4c8dff;
-  --danger: #ef4f5b;
-  --warn: #e3ae3c;
-  --ok: #3fb950;
+  /* Fluent UI dark theme tokens (set by fluent.js) with fallbacks */
+  --bg: var(--colorNeutralBackground3, #141414);
+  --panel: var(--colorNeutralBackground2, #1f1f1f);
+  --raised: var(--colorNeutralBackground1, #292929);
+  --hover: var(--colorNeutralBackground1Hover, #3d3d3d);
+  --line: #2a2a2a;
+  --line-2: var(--colorNeutralStroke3, #3d3d3d);
+  --text: var(--colorNeutralForeground1, #ffffff);
+  --text-2: var(--colorNeutralForeground3, #adadad);
+  --text-3: #7c7c7c;
+  --accent: var(--colorBrandForeground1, #479ef5);
+  --danger: var(--colorPaletteRedForeground1, #e37d80);
+  --warn: var(--colorStatusWarningForeground1, #faa06b);
+  --ok: var(--colorPaletteGreenForeground1, #54b054);
   --m-green: #3fb950;
   --m-yellow: #d6b52a;
   --m-red: #e5484d;
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 400 12.5px/1.4 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; overflow: hidden; user-select: none; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 400 12.5px/1.4 "Segoe UI Variable Text", var(--fontFamilyBase, "Segoe UI", system-ui, sans-serif); font-variant-numeric: tabular-nums; overflow: hidden; user-select: none; }
 body { display: flex; }
 button, input, select { font: inherit; color: inherit; }
 button { cursor: default; }
@@ -173,7 +174,7 @@ svg.i { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-widt
 .strip.add:hover { color: var(--text); background: var(--panel); }
 
 /* ---- effects panel ----------------------------------------------------------------------- */
-.inspector { width: 360px; flex: none; border-left: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+.inspector { width: 384px; flex: none; border-left: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
 .ph { display: flex; align-items: center; gap: 8px; padding: 0 6px 0 12px; height: 40px; border-bottom: 1px solid var(--line); }
 .ph .t { font-weight: 600; font-size: 13px; }
 .ph .s { color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -278,3 +279,56 @@ input[type="range"] { flex: 1; accent-color: var(--accent); }
 .toasts { position: fixed; left: 50%; bottom: 36px; transform: translateX(-50%); display: flex; flex-direction: column; gap: 6px; z-index: 60; align-items: center; }
 .toast { padding: 7px 12px; border-radius: 6px; background: var(--raised); border: 1px solid var(--line-2); box-shadow: 0 8px 24px rgba(0, 0, 0, .45); max-width: 70vw; }
 .toast.err { border-color: #7a2f37; color: #ffb3b9; }
+
+/* ---- Fluent integration + apps panel (v4) ------------------------------------------------ */
+fluent-button svg.i, fluent-toggle-button svg.i { width: 16px; height: 16px; }
+fluent-button.pressed { color: var(--accent); }
+fluent-divider.vdiv { height: 20px; min-height: 0; max-height: 20px; align-self: center; margin: 0 4px; flex: none; }
+.preset-dd { min-width: 180px; }
+.cat-dd { min-width: 140px; }
+.wide { width: 100%; }
+.field fluent-dropdown, .field fluent-text-input { width: 100%; }
+.row-flex > fluent-dropdown, .row-flex > fluent-text-input { flex: 1; min-width: 0; }
+.banner { padding: 0; border: 0; background: none; display: block; }
+.banner fluent-message-bar { width: 100%; }
+.dim { color: var(--text-3); }
+.in .nm { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.in .nm[contenteditable="true"] { outline: 1px solid var(--accent); padding: 0 3px; user-select: text; text-overflow: clip; }
+.in .grow { flex: 1; }
+.in { height: 48px; }
+.count { min-width: 20px; height: 18px; padding: 0 6px; border-radius: 9px; border: 0; background: var(--raised); color: var(--text-2); font-size: 11px; display: inline-grid; place-items: center; flex: none; }
+.count:hover { background: var(--hover); color: var(--text); }
+.warn { color: var(--warn); display: inline-grid; place-items: center; flex: none; }
+.fxbtn { display: inline-flex; align-items: center; gap: 5px; height: 24px; border-radius: 4px; }
+.fxbtn .n { min-width: 14px; height: 14px; padding: 0 3px; border-radius: 7px; background: var(--accent); color: #0b1a2b; font-size: 10px; line-height: 14px; }
+.fxbtn.sel { border-color: var(--accent); color: var(--text); }
+.strip-tools { display: flex; align-items: center; gap: 2px; }
+.strip-tools .fxbtn { flex: 1; justify-content: center; }
+.strip-head .count, .strip-head .warn { margin-left: auto; }
+.noi { width: 15px; flex: none; }
+.psearch { padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.psearch fluent-text-input { width: 100%; }
+.psec { padding: 10px 12px 4px; color: var(--text-3); font-size: 11.5px; }
+.pempty { padding: 8px 12px 12px; color: var(--text-3); }
+.pfoot { padding: 12px; color: var(--text-3); font-size: 11.5px; border-top: 1px solid var(--line); margin-top: 8px; line-height: 1.45; }
+.app-row { display: flex; align-items: center; gap: 10px; padding: 6px 10px 6px 12px; min-height: 44px; cursor: grab; }
+.app-row:hover { background: var(--raised); }
+.app-row.idle .app-nm b { color: var(--text-2); }
+.app-row .st { width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); flex: none; }
+.app-row .st.on { background: var(--ok); }
+.app-nm { flex: 1; min-width: 0; }
+.app-nm b { display: block; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.app-nm small { display: block; color: var(--text-3); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+fluent-dropdown.app-dd { width: 160px; flex: none; } /* Fluent dropdowns have a 160px minimum */
+.ins fluent-switch { flex: none; }
+.menu { border-radius: 8px; padding: 4px; }
+.menu button { height: 30px; gap: 10px; }
+.menu button svg.i { width: 16px; height: 16px; }
+.menu button:hover, .menu button:focus-visible { background: var(--hover); color: var(--text); }
+.menu button.danger:hover { background: #4a1f22; color: #ffb3b9; }
+.menu button.cur { color: var(--accent); }
+.modal { border-radius: 8px; padding: 20px 24px; }
+.modal h2 { font-size: 16px; }
+.modal .hint { color: var(--text-3); font-size: 11.5px; line-height: 1.45; margin: 0 0 8px; }
+.top-right { height: 100%; }
+.edited { color: var(--warn); font-size: 12px; margin: 0 2px; }
