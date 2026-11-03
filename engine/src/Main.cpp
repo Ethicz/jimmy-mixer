@@ -5,6 +5,7 @@
 
 #include <JuceHeader.h>
 
+#include <chrono>
 #include <future>
 
 #include "Engine.h"
