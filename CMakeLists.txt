@@ -47,6 +47,8 @@ if(JM_WITH_RNNOISE)
   target_compile_definitions(jm_rnnoise PRIVATE RNNOISE_BUILD _USE_MATH_DEFINES)
   set_target_properties(jm_rnnoise PROPERTIES POSITION_INDEPENDENT_CODE ON)
   if(MSVC)
+    # x64 always has SSE2; MSVC doesn't define __SSE2__, so tell RNNoise so it uses its SSE code path.
+    target_compile_definitions(jm_rnnoise PRIVATE OPUS_X86_MAY_HAVE_SSE OPUS_X86_MAY_HAVE_SSE2)
     target_compile_options(jm_rnnoise PRIVATE /W0)
   else()
     target_compile_options(jm_rnnoise PRIVATE -O2 -w)

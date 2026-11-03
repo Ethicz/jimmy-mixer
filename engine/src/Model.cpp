@@ -8,8 +8,37 @@ using juce::var;
 int mixFromName(const String& s) {
     if (s == "monitor") return Monitor;
     if (s == "stream") return Stream;
-    if (s == "both" || s.isEmpty()) return 2;
+    if (s == "both" || s == "all" || s.isEmpty()) return kAllMixes;
     return -1;
+}
+
+bool ChannelModel::muted(int mixCount) const {
+    for (int m = 0; m < mixCount && m < kMaxMixes; ++m)
+        if (!mix[m].mute) return false;
+    return true;
+}
+
+int Model::mixIndex(const String& s) const {
+    const int basic = mixFromName(s);
+    if (basic >= 0) return basic;
+    for (int m = 2; m < mixCount; ++m)
+        if (mixes[m].id == s || mixes[m].name.equalsIgnoreCase(s)) return m;
+    return -1;
+}
+
+juce::StringArray Model::mixIds() const {
+    juce::StringArray ids;
+    for (int m = 0; m < mixCount; ++m) ids.add(mixes[m].id);
+    return ids;
+}
+
+juce::StringArray Model::allOutputs() const {
+    juce::StringArray out;
+    if (monitor.isNotEmpty()) out.add(monitor);
+    if (stream.isNotEmpty()) out.addIfNotAlreadyThere(stream);
+    for (int m = 0; m < mixCount; ++m)
+        for (auto& d : mixes[m].outputs) out.addIfNotAlreadyThere(d);
+    return out;
 }
 
 String kindName(Kind k) {
@@ -73,7 +102,7 @@ static bool validDeviceId(const String& s) {
 }
 
 static bool validIcon(const String& s) {
-    static const juce::StringArray icons{"mic", "app", "game", "music", "chat", "browser", "system", "video", "speaker", "fx"};
+    static const juce::StringArray icons{"mic", "app", "game", "music", "chat", "browser", "system", "video", "speaker", "fx", "headphones", "broadcast"};
     return icons.contains(s);
 }
 
@@ -116,7 +145,7 @@ static Level levelFrom(const var& v, Level def = {}) {
     return l;
 }
 
-var toVar(const ChannelModel& c, bool withState) {
+var toVar(const ChannelModel& c, bool withState, const juce::StringArray& mixIds) {
     auto* o = new juce::DynamicObject();
     o->setProperty("id", c.id);
     o->setProperty("name", c.name);
@@ -133,6 +162,11 @@ var toVar(const ChannelModel& c, bool withState) {
     o->setProperty("apps", apps);
     o->setProperty("monitor", levelVar(c.mix[Monitor]));
     o->setProperty("stream", levelVar(c.mix[Stream]));
+    if (mixIds.size() > 2) { // extra mixes, keyed by mix id
+        auto* lv = new juce::DynamicObject();
+        for (int m = 2; m < mixIds.size() && m < kMaxMixes; ++m) lv->setProperty(juce::Identifier(mixIds[m]), levelVar(c.mix[m]));
+        o->setProperty("levels", var(lv));
+    }
     juce::Array<var> plugins;
     for (auto& p : c.plugins) {
         auto* po = new juce::DynamicObject();
@@ -147,7 +181,7 @@ var toVar(const ChannelModel& c, bool withState) {
     return var(o);
 }
 
-bool channelFromVar(const var& v, ChannelModel& c) {
+bool channelFromVar(const var& v, ChannelModel& c, const juce::StringArray& mixIds) {
     if (!v.isObject()) return false;
     c.id = v["id"].toString();
     if (!validId(c.id)) return false;
@@ -174,6 +208,9 @@ bool channelFromVar(const var& v, ChannelModel& c) {
         }
     c.mix[Monitor] = levelFrom(v["monitor"]);
     c.mix[Stream] = levelFrom(v["stream"]);
+    for (int m = 2; m < kMaxMixes; ++m) c.mix[m] = c.mix[Stream]; // a mix this channel hasn't seen starts like Stream
+    for (int m = 2; m < mixIds.size() && m < kMaxMixes; ++m)
+        if (v["levels"].hasProperty(juce::Identifier(mixIds[m]))) c.mix[m] = levelFrom(v["levels"][juce::Identifier(mixIds[m])]);
     c.plugins.clear();
     if (auto* arr = v["plugins"].getArray())
         for (auto& p : *arr) {
@@ -199,6 +236,20 @@ var toVar(const Model& m, bool withState) {
     o->setProperty("streamDevice", m.stream);
     o->setProperty("monitor", levelVar(m.master[Monitor]));
     o->setProperty("stream", levelVar(m.master[Stream]));
+    juce::Array<var> mixes;
+    for (int k = 0; k < m.mixCount; ++k) {
+        auto* mo = new juce::DynamicObject();
+        mo->setProperty("id", m.mixes[k].id);
+        mo->setProperty("name", m.mixes[k].name);
+        mo->setProperty("icon", m.mixes[k].icon);
+        juce::Array<var> outs;
+        for (auto& d : m.mixes[k].outputs) outs.add(d);
+        mo->setProperty("outputs", outs);
+        mo->setProperty("level", levelVar(m.master[k]));
+        mixes.add(var(mo));
+    }
+    o->setProperty("mixes", mixes);
+    o->setProperty("monitorAlt", m.monitorAlt);
     o->setProperty("clipGuard", m.clipGuard);
     o->setProperty("latency", m.latency);
     o->setProperty("activePreset", m.activePreset);
@@ -211,13 +262,24 @@ var toVar(const Model& m, bool withState) {
     for (auto& f : m.pluginFolders) folders.add(f);
     o->setProperty("pluginFolders", folders);
     juce::Array<var> chans;
-    for (auto& c : m.channels) chans.add(toVar(c, withState));
+    const juce::StringArray ids = m.mixIds();
+    for (auto& c : m.channels) chans.add(toVar(c, withState, ids));
     o->setProperty("channels", chans);
     return var(o);
 }
 
+static void initMixes(Model& m) {
+    m.mixes[0].id = "monitor";
+    m.mixes[0].name = "Me";
+    m.mixes[0].icon = "headphones";
+    m.mixes[1].id = "stream";
+    m.mixes[1].name = "Stream";
+    m.mixes[1].icon = "broadcast";
+}
+
 Model defaultModel() {
     Model m;
+    initMixes(m);
     auto add = [&](const char* id, const char* name, Kind k, const char* color, const char* icon, juce::StringArray apps = {}) {
         ChannelModel c;
         c.id = id;
@@ -242,12 +304,42 @@ Model defaultModel() {
 Model modelFromVar(const var& v) {
     if (!v.isObject()) return defaultModel();
     Model m;
+    initMixes(m);
     auto dev = [](const var& x) { const String s = x.toString(); return validDeviceId(s) ? s : String(); };
     m.sink = dev(v["sink"]);
     m.monitor = dev(v["monitorDevice"]);
     m.stream = dev(v["streamDevice"]);
+    m.monitorAlt = dev(v["monitorAlt"]);
     m.master[Monitor] = levelFrom(v["monitor"]);
     m.master[Stream] = levelFrom(v["stream"]);
+    if (auto* arr = v["mixes"].getArray()) {
+        juce::StringArray used{m.sink, m.monitor, m.stream};
+        for (int k = 0; k < arr->size() && k < kMaxMixes; ++k) {
+            const var& mv = (*arr)[k];
+            MixDef d;
+            d.id = mv["id"].toString();
+            if (k >= 2) {
+                if (!validId(d.id) || !d.id.startsWith("mix-") || m.mixIndex(d.id) >= 0) continue;
+                d.name = cleanName(mv["name"].toString());
+                if (d.name.isEmpty() || m.mixIndex(d.name) >= 0) d.name = "Mix " + String(m.mixCount + 1);
+                const String icon = mv["icon"].toString();
+                if (validIcon(icon)) d.icon = icon;
+            } else {
+                d = m.mixes[k]; // the first two keep their ids, names and icons
+            }
+            if (auto* outs = mv["outputs"].getArray())
+                for (auto& o : *outs) {
+                    const String id = dev(o);
+                    if (id.isNotEmpty() && !used.contains(id) && d.outputs.size() < kMaxOutputsPerMix) { d.outputs.add(id); used.add(id); }
+                }
+            if (k >= 2) {
+                m.master[m.mixCount] = levelFrom(mv["level"]);
+                m.mixes[m.mixCount++] = d;
+            } else {
+                m.mixes[k].outputs = d.outputs;
+            }
+        }
+    }
     m.clipGuard = v.hasProperty("clipGuard") ? bool(v["clipGuard"]) : true;
     m.latency = juce::jlimit(0, 2, int(v["latency"]));
     m.activePreset = validId(v["activePreset"].toString()) ? v["activePreset"].toString() : String();
@@ -262,10 +354,11 @@ Model modelFromVar(const var& v) {
         for (auto& f : *arr)
             if (juce::File::isAbsolutePath(f.toString()) && m.pluginFolders.size() < 16) m.pluginFolders.addIfNotAlreadyThere(f.toString());
     juce::StringArray seenApps;
+    const juce::StringArray ids = m.mixIds();
     if (auto* arr = v["channels"].getArray())
         for (auto& cv : *arr) {
             ChannelModel c;
-            if (!channelFromVar(cv, c) || m.find(c.id) || int(m.channels.size()) >= limits::maxChannels) continue;
+            if (!channelFromVar(cv, c, ids) || m.find(c.id) || int(m.channels.size()) >= limits::maxChannels) continue;
             if (c.kind == Kind::System && m.system()) continue; // only one
             for (int i = c.apps.size(); --i >= 0;) // an app belongs to one channel
                 if (seenApps.contains(c.apps[i])) c.apps.remove(i);
@@ -285,30 +378,38 @@ Model modelFromVar(const var& v) {
     return m;
 }
 
-var toVar(const Preset& p, bool withState) {
+var toVar(const Preset& p, bool withState, const juce::StringArray& mixIds) {
     auto* o = new juce::DynamicObject();
     o->setProperty("id", p.id);
     o->setProperty("name", p.name);
     o->setProperty("monitor", levelVar(p.master[Monitor]));
     o->setProperty("stream", levelVar(p.master[Stream]));
+    if (mixIds.size() > 2) {
+        auto* lv = new juce::DynamicObject();
+        for (int m = 2; m < mixIds.size() && m < kMaxMixes; ++m) lv->setProperty(juce::Identifier(mixIds[m]), levelVar(p.master[m]));
+        o->setProperty("levels", var(lv));
+    }
     juce::Array<var> chans;
-    for (auto& c : p.channels) chans.add(toVar(c, withState));
+    for (auto& c : p.channels) chans.add(toVar(c, withState, mixIds));
     o->setProperty("channels", chans);
     return var(o);
 }
 
-bool presetFromVar(const var& v, Preset& p) {
+bool presetFromVar(const var& v, Preset& p, const juce::StringArray& mixIds) {
     if (!v.isObject() || !validId(v["id"].toString())) return false;
     p.id = v["id"].toString();
     p.name = cleanName(v["name"].toString());
     if (p.name.isEmpty()) return false;
     p.master[Monitor] = levelFrom(v["monitor"]);
     p.master[Stream] = levelFrom(v["stream"]);
+    for (int m = 2; m < kMaxMixes; ++m) p.master[m] = {};
+    for (int m = 2; m < mixIds.size() && m < kMaxMixes; ++m)
+        if (v["levels"].hasProperty(juce::Identifier(mixIds[m]))) p.master[m] = levelFrom(v["levels"][juce::Identifier(mixIds[m])]);
     p.channels.clear();
     if (auto* arr = v["channels"].getArray())
         for (auto& cv : *arr) {
             ChannelModel c;
-            if (channelFromVar(cv, c) && int(p.channels.size()) < limits::maxChannels) p.channels.push_back(std::move(c));
+            if (channelFromVar(cv, c, mixIds) && int(p.channels.size()) < limits::maxChannels) p.channels.push_back(std::move(c));
         }
     return !p.channels.empty();
 }

@@ -6,7 +6,7 @@
 #include "Sandbox.h"
 
 namespace jm::win {
-extern std::atomic<float> stubMonitorPeak, stubStreamPeak;
+extern std::atomic<float> stubMonitorPeak, stubStreamPeak, stubSpeakersPeak;
 }
 
 using juce::var;
@@ -420,6 +420,76 @@ int main(int argc, char** argv) {
             CHECK(result == "missing", "and reports that VB-CABLE isn't bundled");
             e.emit = nullptr;
         }
+        std::puts("extra mixes and outputs");
+        {
+            const juce::String speakers = "{0.0.0.00000000}.{eeee}";
+            // remember every channel's levels so the later tests see the same mixer
+            std::vector<std::tuple<juce::String, var, var>> saved;
+            const var before = e.view(); // keep the view alive while we walk it
+            for (auto& c : *before["model"]["channels"].getArray()) saved.emplace_back(c["id"].toString(), c["monitor"].clone(), c["stream"].clone());
+
+            auto added = cmd(obj({{"cmd", "mix.add"}, {"name", "Chat mix"}, {"icon", "chat"}}));
+            CHECK(bool(added["ok"]), "add a third mix");
+            const juce::String chatMix = added["id"].toString();
+            auto mixes = e.view()["model"]["mixes"];
+            CHECK(mixes.size() == 3 && mixes[2]["name"] == "Chat mix", "it shows up in the view");
+            bool copied = true;
+            const var afterAdd = e.view();
+            for (auto& c : *afterAdd["model"]["channels"].getArray())
+                copied = copied && juce::JSON::toString(c["levels"][juce::Identifier(chatMix)]) == juce::JSON::toString(c["stream"]);
+            CHECK(copied, "every channel starts the new mix at its Stream level");
+            CHECK(!bool(cmd(obj({{"cmd", "mix.add"}, {"name", "chat MIX"}}))["ok"]), "mix names are unique");
+
+            CHECK(bool(cmd(obj({{"cmd", "output.add"}, {"mix", chatMix}, {"id", speakers}}))["ok"]), "send the new mix to a device");
+            CHECK(!bool(cmd(obj({{"cmd", "output.add"}, {"mix", chatMix}, {"id", sink}}))["ok"]), "never to the device apps play into");
+            CHECK(!bool(cmd(obj({{"cmd", "output.add"}, {"mix", chatMix}, {"id", phones}}))["ok"]), "never to Me's device");
+            CHECK(!bool(cmd(obj({{"cmd", "output.add"}, {"mix", chatMix}, {"id", "{nope}"}}))["ok"]), "never to a device that isn't there");
+
+            for (auto& [id, mon, str] : saved) cmd(obj({{"cmd", "channel.mute"}, {"id", id}, {"mix", "all"}, {"mute", true}}));
+            cmd(obj({{"cmd", "channel.mute"}, {"id", "music"}, {"mix", chatMix}, {"mute", false}}));
+            cmd(obj({{"cmd", "channel.level"}, {"id", "music"}, {"mix", chatMix}, {"db", 0}}));
+            pump(400);
+            const float spk = peakOver(jm::win::stubSpeakersPeak, 400), strm = peakOver(jm::win::stubStreamPeak, 400), me = peakOver(jm::win::stubMonitorPeak, 400);
+            std::printf("       music only in the new mix: speakers %.3f, stream %.4f, me %.4f\n", spk, strm, me);
+            CHECK(spk > 0.05f && strm < 0.001f && me < 0.001f, "the new mix plays on its device with its own levels");
+            auto lb = cmd(obj({{"cmd", "channel.mute"}, {"id", "music"}, {"mix", "all"}}), jm::Engine::Origin::Pipe);
+            CHECK(lb["label"] == "MUTED", "mute everywhere (from Stream Deck) mutes every mix");
+            pump(300);
+            CHECK(peakOver(jm::win::stubSpeakersPeak, 300) < 0.001f, "including the new one");
+            lb = cmd(obj({{"cmd", "status"}, {"what", "mute"}, {"id", "music"}, {"mix", "all"}}), jm::Engine::Origin::Pipe);
+            CHECK(lb["label"] == "MUTED", "status reports it");
+            cmd(obj({{"cmd", "channel.mute"}, {"id", "music"}, {"mix", "monitor"}, {"mute", false}}));
+            lb = cmd(obj({{"cmd", "status"}, {"what", "mute"}, {"id", "music"}, {"mix", "all"}}), jm::Engine::Origin::Pipe);
+            CHECK(lb["label"] == "PART", "partly muted shows PART");
+
+            CHECK(bool(cmd(obj({{"cmd", "output.add"}, {"mix", "stream"}, {"id", speakers}}))["ok"]), "a device moves to another mix");
+            mixes = e.view()["model"]["mixes"];
+            CHECK(mixes[2]["outputs"].size() == 0 && mixes[1]["outputs"].size() == 1, "and leaves the old one (one mix per device)");
+            cmd(obj({{"cmd", "output.remove"}, {"mix", "stream"}, {"id", speakers}}));
+
+            CHECK(!bool(cmd(obj({{"cmd", "monitor.switch"}}), jm::Engine::Origin::Pipe)["ok"]), "the output switch needs a second device first");
+            CHECK(bool(cmd(obj({{"cmd", "device.set"}, {"role", "monitorAlt"}, {"id", speakers}}))["ok"]), "pick a second Me device");
+            pump(300);
+            auto sw = cmd(obj({{"cmd", "monitor.switch"}}), jm::Engine::Origin::Pipe);
+            pump(400);
+            CHECK(bool(sw["ok"]) && e.view()["model"]["monitorDevice"] == speakers && e.view()["model"]["monitorAlt"] == phones, "the switch flips Me to the other device");
+            CHECK(peakOver(jm::win::stubSpeakersPeak, 400) > 0.05f, "and Me plays there");
+            cmd(obj({{"cmd", "monitor.switch"}}), jm::Engine::Origin::Pipe);
+            pump(300);
+            CHECK(e.view()["model"]["monitorDevice"] == phones, "and back");
+            CHECK(!bool(cmd(obj({{"cmd", "mix.add"}}), jm::Engine::Origin::Pipe)["ok"]), "the pipe can't add mixes");
+
+            CHECK(!bool(cmd(obj({{"cmd", "mix.remove"}, {"mix", "stream"}}))["ok"]), "Stream can't be removed");
+            CHECK(bool(cmd(obj({{"cmd", "mix.remove"}, {"mix", chatMix}}))["ok"]), "an added mix can");
+            CHECK(e.view()["model"]["mixes"].size() == 2, "and it's gone");
+            auto vod = cmd(obj({{"cmd", "mix.add"}, {"name", "VOD"}, {"icon", "video"}}));
+            cmd(obj({{"cmd", "channel.level"}, {"id", "music"}, {"mix", "VOD"}, {"db", -9}}));
+            for (auto& [id, mon, str] : saved) { // put every channel back
+                cmd(obj({{"cmd", "channel.mute"}, {"id", id}, {"mix", "monitor"}, {"mute", bool(mon["mute"])}}));
+                cmd(obj({{"cmd", "channel.mute"}, {"id", id}, {"mix", "stream"}, {"mute", bool(str["mute"])}}));
+            }
+            pump(300);
+        }
         e.shutdown();
     }
     std::puts("persistence");
@@ -429,6 +499,13 @@ int main(int argc, char** argv) {
         pump(300);
         auto m = e2.view()["model"];
         CHECK(m["sink"] == "{0.0.0.00000000}.{cccc}", "settings survive a restart");
+        {
+            juce::String musicVod;
+            const juce::String vodId = m["mixes"].size() == 3 ? m["mixes"][2]["id"].toString() : juce::String();
+            for (auto& c : *m["channels"].getArray())
+                if (c["id"] == "music" && vodId.isNotEmpty()) musicVod = c["levels"][juce::Identifier(vodId)]["db"].toString();
+            CHECK(m["mixes"].size() == 3 && m["mixes"][2]["name"] == "VOD" && musicVod == "-9.0", "extra mixes and their levels survive a restart");
+        }
         juce::String gameApps;
         for (auto& c : *m["channels"].getArray())
             if (c["id"] == "chat") gameApps = juce::JSON::toString(c["apps"], true);

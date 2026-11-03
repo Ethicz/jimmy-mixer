@@ -56,7 +56,7 @@ struct ChannelRt {
     std::atomic<float> trim{1.0f};
     std::atomic<bool> invert{false};
     std::atomic<int> chanMode{0}; // see ChannelModel::chanMode
-    std::atomic<float> gain[MixCount] = {{1.0f}, {1.0f}};
+    std::atomic<float> gain[MixCount] = {{1.0f}, {1.0f}, {0.0f}, {0.0f}, {0.0f}};
     PeakMeter peakIn, peakOut[MixCount];
     // audio-thread-only state
     juce::SmoothedValue<float> smooth[MixCount];
@@ -79,6 +79,14 @@ struct Graph {
     std::vector<std::shared_ptr<sandbox::Chain>> keepFx;
 };
 
+/** One extra output device: the audio thread writes its mix here, the device's render thread reads. */
+struct OutputTap {
+    StereoRing ring{24000};
+    DriftReader reader{ring, 960};
+    std::atomic<int> mix{-1}; // -1 = unused
+};
+constexpr int kMaxTaps = 12;
+
 class AudioCore {
 public:
     AudioCore();
@@ -89,20 +97,19 @@ public:
     void collectGarbage();               // call regularly (timer)
     void setMaster(int mix, float gain); // linear, 0 = muted
     void setClipGuard(bool on) { clipGuard = on; }
-    void setStreamEnabled(bool on) { streamOn = on; }
+    void setMixCount(int n) { mixCount.store(juce::jlimit(1, kMaxMixes, n)); }
+    int liveMixes() const { return mixCount.load(); }
     float takeMasterPeak(int mix) { return masterPeak[mix].take(); }
-    uint32_t streamTarget() const { return streamTargetFrames; }
+    /** Claim a tap for `mix` (message thread). Returns null when all are in use. */
+    OutputTap* claimTap(int mix, uint32_t targetFrames);
+    void releaseTap(OutputTap* t);
+    void releaseAllTaps();
     /** A short two-note chime on the Monitor output only (setup guide: "can you hear this?"). */
     void playTestTone() { toneStart.store(true, std::memory_order_relaxed); }
 
     // ---- audio thread (monitor output) ----
-    /** Fill `frames` interleaved stereo frames of the monitor mix; the stream mix goes to streamRing. */
+    /** Fill `frames` interleaved stereo frames of mix 0 (Me); every other mix goes to its output taps. */
     void render(float* out, uint32_t frames);
-
-    /** Stream mix output (the stream device's render thread reads this). */
-    StereoRing streamRing{24000};
-    DriftReader streamReader{streamRing, 960};
-    uint32_t streamTargetFrames = 960;
 
     std::atomic<uint64_t> blocksRendered{0};
 
@@ -116,19 +123,21 @@ private:
     std::atomic<uint64_t> seenGen{0};
     std::atomic<bool> rendering{false};
 
-    std::atomic<float> master[MixCount] = {{1.0f}, {1.0f}};
+    std::atomic<float> master[MixCount] = {{1.0f}, {1.0f}, {1.0f}, {1.0f}, {1.0f}};
     juce::SmoothedValue<float> masterSmooth[MixCount];
     PeakMeter masterPeak[MixCount];
-    std::atomic<bool> clipGuard{true}, streamOn{false};
+    std::atomic<bool> clipGuard{true};
+    std::atomic<int> mixCount{2};
+    std::array<OutputTap, kMaxTaps> taps;
     std::atomic<bool> toneStart{false};
     int tonePos = -1; // audio thread only: sample index into the chime, -1 = silent
     void addTestTone(float* interleaved);
 
     // audio-thread scratch (allocated up front)
-    juce::AudioBuffer<float> mixBuf[MixCount] = {{2, kBlock}, {2, kBlock}};
+    juce::AudioBuffer<float> mixBuf[MixCount] = {{2, kBlock}, {2, kBlock}, {2, kBlock}, {2, kBlock}, {2, kBlock}};
     float pullBuf[kBlock * 2] = {};
-    float outBlock[kBlock * 2] = {};
-    float streamBlock[kBlock * 2] = {};
+    float mixOut[MixCount][kBlock * 2] = {};
+    float* outBlock = mixOut[0];
     uint32_t outPos = kBlock; // frames of outBlock already handed out
 };
 

@@ -89,6 +89,7 @@ private:
 
     void changed(bool structural);
     juce::String labelMute(const ChannelModel& c, int mix) const;
+    juce::var cmdMix(const juce::String& cmd, const juce::var& r);
 
     // commands
     juce::var cmdChannelAdd(const juce::var& r);
@@ -128,8 +129,18 @@ private:
     std::vector<AppInfo> apps;
     bool perAppSupported = true;
 
-    std::unique_ptr<win::RenderStream> monitorOut, streamOut;
-    juce::String monitorErr, streamErr, monitorDevUsed;
+    std::unique_ptr<win::RenderStream> monitorOut;
+    /** Every output except Me's main device (which is the clock): Stream, extra mixes, extra outputs. */
+    struct OutDev {
+        int mix = 0;
+        juce::String id;
+        OutputTap* tap = nullptr;
+        std::unique_ptr<win::RenderStream> stream;
+        juce::String error;
+    };
+    std::vector<OutDev> outs;
+    juce::String monitorErr, monitorDevUsed;
+    juce::String outputError(int mix, const juce::String& id) const;
     std::unique_ptr<std::thread> nullClock;
     std::atomic<bool> nullClockQuit{false};
     uint32_t outputsRetryAt = 0;

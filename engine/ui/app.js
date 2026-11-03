@@ -105,7 +105,15 @@ function textInput({ value = "", placeholder, label, maxlength, oninput, onenter
 
 const CH_ICONS = ["mic", "app", "game", "music", "chat", "browser", "system", "video", "speaker", "fx"];
 const COLORS = ["#e3707a", "#8e86f0", "#3fc1b0", "#e8a23c", "#479ef5", "#c780e8", "#62c46b", "#ee8a4a", "#a8a8b0"];
-const MIXES = [{ id: "monitor", name: "Monitor", short: "Mon" }, { id: "stream", name: "Stream", short: "Str" }];
+/** The mixes, in order: Me (what you hear), Stream, then any added ones (Chat, VOD...). */
+function mixList() {
+  const ms = S && S.model && S.model.mixes && S.model.mixes.length ? S.model.mixes : [{ id: "monitor", name: "Me", icon: "headphones" }, { id: "stream", name: "Stream", icon: "broadcast" }];
+  return ms.map((m, i) => ({ ...m, idx: i, short: m.name.split(/\s+/)[0].slice(0, 7) }));
+}
+/** A channel's level in a mix. */
+const lv = (c, id) => (id === "monitor" ? c.monitor : id === "stream" ? c.stream : (c.levels && c.levels[id]) || { db: 0, mute: true });
+/** A mix's master level. */
+const masterLv = (id) => (id === "monitor" ? S.model.monitor : id === "stream" ? S.model.stream : ((S.model.mixes || []).find((m) => m.id === id) || {}).level || { db: 0, mute: false });
 
 // ============================================================================ dB / fader math
 const MIN_DB = -60, MAX_DB = 12;
@@ -281,11 +289,13 @@ function makeFader({ key, label, horizontal, onSet, scale, variant }) {
 function channelLevel(c, mix, db, prev) {
   call({ cmd: "channel.level", id: c.id, mix, db });
   if (!links.has(c.id)) return;
-  const other = mix === "monitor" ? "stream" : "monitor";
-  const f = faders.get(c.id + ":" + other);
-  const next = clampDb((f ? f.value : c[other].db) + (db - prev));
-  if (f) f.set(next);
-  call({ cmd: "channel.level", id: c.id, mix: other, db: next });
+  for (const mx of mixList()) { // linked: every other mix moves by the same amount
+    if (mx.id === mix) continue;
+    const f = faders.get(c.id + ":" + mx.id);
+    const next = clampDb((f ? f.value : lv(c, mx.id).db) + (db - prev));
+    if (f) f.set(next);
+    call({ cmd: "channel.level", id: c.id, mix: mx.id, db: next });
+  }
 }
 function toggleLink(id) {
   if (links.has(id)) links.delete(id); else links.add(id);
@@ -434,7 +444,7 @@ function renderStatus() {
 const appCount = (c) => (c.kind === "apps" || c.kind === "system" ? S.apps.filter((a) => a.channel === c.id).length : 0);
 function mixerSignature() {
   const m = S.model;
-  return JSON.stringify([page, view, panel, [...links], m.monitorDevice, m.streamDevice, S.status.monitorDevice, S.status.monitor, S.status.stream,
+  return JSON.stringify([page, view, panel, [...links], m.monitorDevice, m.streamDevice, m.monitorAlt, (m.mixes || []).map((x) => [x.id, x.name, x.icon, x.outputs]), S.status.outputs, S.status.monitorDevice, S.status.monitor, S.status.stream,
     m.channels.map((c) => [c.id, c.name, c.kind, c.color, c.icon, c.device, c.status, c.plugins.map((p) => [p.uid, p.bypass, !!p.error]), !!c.fxCrashed, appCount(c), channelSub(c)]),
     S.devices.render.map((d) => d.id + d.name)]);
 }
@@ -446,14 +456,18 @@ function renderMixer() {
     $("page").replaceChildren(view === "rows" ? rowsView() : mixerView());
   }
   for (const c of S.model.channels)
-    for (const mx of MIXES) {
+    for (const mx of mixList()) {
       const f = faders.get(c.id + ":" + mx.id);
-      if (f) f.set(c[mx.id].db);
-      for (const cell of document.querySelectorAll(`[data-cell="${CSS.escape(c.id + ":" + mx.id)}"]`)) cell.classList.toggle("off", c[mx.id].mute);
-      for (const b of document.querySelectorAll(`[data-mute="${CSS.escape(c.id + ":" + mx.id)}"]`)) setMuteBtn(b, c[mx.id].mute);
+      if (f) f.set(lv(c, mx.id).db);
+      for (const cell of document.querySelectorAll(`[data-cell="${CSS.escape(c.id + ":" + mx.id)}"]`)) cell.classList.toggle("off", lv(c, mx.id).mute);
+      for (const b of document.querySelectorAll(`[data-mute="${CSS.escape(c.id + ":" + mx.id)}"]`)) setMuteBtn(b, lv(c, mx.id).mute);
     }
-  for (const mx of MIXES) {
-    const L = S.model[mx.id];
+  for (const c of S.model.channels) {
+    const all = mixList().every((mx) => lv(c, mx.id).mute);
+    for (const b of document.querySelectorAll(`[data-muteall="${CSS.escape(c.id)}"]`)) setMuteBtn(b, all);
+  }
+  for (const mx of mixList()) {
+    const L = masterLv(mx.id);
     const f = faders.get("master:" + mx.id);
     if (f) f.set(L.db);
     for (const b of document.querySelectorAll(`[data-mute="master:${mx.id}"]`)) setMuteBtn(b, L.mute);
@@ -465,11 +479,17 @@ function outputLabel(mx) {
   if (!S.model.streamDevice) return { text: "Not routed", bad: false };
   return { text: deviceName("render", S.model.streamDevice) || "Disconnected", bad: S.status.stream !== "ok" };
 }
-function outputMenu(e, mx) {
-  const cur = mx.id === "monitor" ? S.model.monitorDevice : S.model.streamDevice;
-  const items = [[null, mx.id === "monitor" ? "Windows default" : "None", () => jm("device.set", { role: mx.id, id: "" }), cur === "" ? "cur" : ""]];
-  for (const d of S.devices.render) if (d.id !== S.model.sink) items.push([null, d.name, () => jm("device.set", { role: mx.id, id: d.id }), d.id === cur ? "cur" : ""]);
-  menu(e, [{ header: `${mx.name} output` }, ...items]);
+function outputMenu(e, mx, d) {
+  const role = mx.idx === 0 ? "monitor" : mx.idx === 1 ? "stream" : null;
+  if (d && !d.main && !d.empty) { // an extra device: swap it or take it off this mix
+    menu(e, [{ header: d.text }, ["trash", `Stop playing ${mx.name} here`, () => jm("output.remove", { mix: mx.id, id: d.id }), "danger"]]);
+    return;
+  }
+  if (!role) { addOutputMenu(e, mx); return; }
+  const cur = role === "monitor" ? S.model.monitorDevice : S.model.streamDevice;
+  const items = [[null, role === "monitor" ? "Windows default" : "None", () => jm("device.set", { role, id: "" }), cur === "" ? "cur" : ""]];
+  for (const dv of S.devices.render) if (dv.id !== S.model.sink) items.push([null, dv.name, () => jm("device.set", { role, id: dv.id }), dv.id === cur ? "cur" : ""]);
+  menu(e, [{ header: `${mx.name} plays on` }, ...items]);
 }
 function outputButton(mx) {
   const out = outputLabel(mx);
@@ -498,12 +518,12 @@ function channelBadge(c) {
 }
 
 function rowsView() {
-  const table = h("div", { class: "table" });
+  const table = h("div", { class: "table", style: { "--n": String(mixList().length) } });
   const head = h("div", { class: "tr thead" },
     h("div", { class: "th first" }, h("div", { class: "th-top" }, h("span", { class: "dim", text: `${S.model.channels.length} channels` }), h("span", { class: "grow" }),
       button("Add channel", openAddChannel, { appearance: "subtle", ic: "plus" }))));
-  for (const mx of MIXES) {
-    const L = S.model[mx.id];
+  for (const mx of mixList()) {
+    const L = masterLv(mx.id);
     const f = makeFader({ key: "master:" + mx.id, label: `${mx.name} output level`, horizontal: true, onSet: (db) => call({ cmd: "master.level", mix: mx.id, db }) });
     head.append(h("div", { class: "th" + (L.mute ? " off" : ""), "data-mix": mx.id },
       h("div", { class: "th-top" }, h("span", { class: "name", text: mx.name }), h("span", { class: "grow" }), outputButton(mx)),
@@ -537,10 +557,10 @@ function rowsView() {
       const from = S.model.channels.findIndex((x) => x.id === id);
       jm("channel.move", { id, index: from < index ? index - 1 : index });
     });
-    for (const mx of MIXES) {
+    for (const mx of mixList()) {
       const f = makeFader({ key: c.id + ":" + mx.id, label: `${c.name}, ${mx.name} level`, horizontal: true, onSet: (db, prev) => channelLevel(c, mx.id, db, prev) });
-      row.append(h("div", { class: "mx" + (c[mx.id].mute ? " off" : ""), "data-cell": c.id + ":" + mx.id },
-        muteButton(c.id + ":" + mx.id, `Mute ${c.name} in ${mx.name}`, () => jm("channel.mute", { id: c.id, mix: mx.id }), c[mx.id].mute), f.el, f.readout));
+      row.append(h("div", { class: "mx" + (lv(c, mx.id).mute ? " off" : ""), "data-cell": c.id + ":" + mx.id },
+        muteButton(c.id + ":" + mx.id, `Mute ${c.name} in ${mx.name}`, () => jm("channel.mute", { id: c.id, mix: mx.id }), lv(c, mx.id).mute), f.el, f.readout));
     }
     table.append(row);
   });
@@ -563,45 +583,108 @@ function levelCol(key, label, mx, value, muted, onSet, onMute) {
   return h("div", { class: "lcol" + (muted ? " off" : ""), "data-cell": key },
     f.readout, f.el,
     h("button", { class: "lmute", "data-mute": key, title: `Mute: ${label}`, "aria-label": `Mute ${label}`, onclick: onMute }, icon(muted ? "muted" : "speaker")),
-    h("span", { class: "lname", title: mx.id === "monitor" ? "Monitor: what you hear" : "Stream: what OBS, Discord or Zoom get" }, icon(mx.id === "monitor" ? "headphones" : "broadcast"), mx.id === "monitor" ? "Me" : "Stream"));
+    h("span", { class: "lname", title: mx.idx === 0 ? "Me: what you hear" : mx.idx === 1 ? "Stream: what OBS, Discord or Zoom get" : `${mx.name} mix` }, icon(mx.icon || "broadcast"), mx.short));
 }
 function mixerView() {
   const wrap = h("div", { class: "mixer" });
   const strips = h("div", { class: "mstrips" });
+  const mxs = mixList();
   for (const c of S.model.channels) {
     const sel = panel && (panel.kind === "fx" || panel.kind === "channel") && panel.id === c.id;
     const fxOn = c.plugins.filter((p) => !p.bypass).length, fxErr = c.fxCrashed || c.plugins.some((p) => p.error);
-    const head = h("button", { class: "mhead", title: `${c.name}: settings`, onclick: () => togglePanel({ kind: "channel", id: c.id }) },
-      h("span", { class: "mtile" }, icon(c.icon)),
-      h("span", { class: "mtext" }, h("b", { text: c.name }), h("small", { class: c.status !== "ok" && (c.kind === "input" || c.kind === "loopback") ? "bad" : "", text: channelSub(c) })));
+    const allMuted = mxs.every((mx) => lv(c, mx.id).mute);
+    const head = h("div", { class: "mhead" },
+      h("button", { class: "mwho", title: `${c.name}: settings`, onclick: () => togglePanel({ kind: "channel", id: c.id }) },
+        h("span", { class: "mtile" }, icon(c.icon)),
+        h("span", { class: "mtext" }, h("b", { text: c.name }), h("small", { class: c.status !== "ok" && (c.kind === "input" || c.kind === "loopback") ? "bad" : "", text: channelSub(c) }))),
+      h("button", { class: "mall" + (allMuted ? " on" : ""), "data-muteall": c.id, title: allMuted ? `Unmute ${c.name} everywhere` : `Mute ${c.name} everywhere`, "aria-label": `Mute ${c.name} everywhere`, "aria-pressed": String(allMuted),
+        onclick: () => jm("channel.mute", { id: c.id, mix: "all", mute: !mxs.every((mx) => lv(S.model.channels.find((x) => x.id === c.id) || c, mx.id).mute) }) }, icon(allMuted ? "muted" : "speaker")));
     const linked = links.has(c.id);
-    const pair = h("div", { class: "lpair" },
-      levelCol(c.id + ":monitor", `${c.name} in your mix`, MIXES[0], c.monitor.db, c.monitor.mute, (db, prev) => channelLevel(c, "monitor", db, prev), () => jm("channel.mute", { id: c.id, mix: "monitor" })),
-      h("button", { class: "llink" + (linked ? " on" : ""), title: linked ? "Linked: both move together. Click to unlink." : "Link both faders", "aria-label": linked ? `Unlink ${c.name} faders` : `Link ${c.name} faders`, "aria-pressed": String(linked), onclick: () => toggleLink(c.id) }, icon("link")),
-      levelCol(c.id + ":stream", `${c.name} on stream`, MIXES[1], c.stream.db, c.stream.mute, (db, prev) => channelLevel(c, "stream", db, prev), () => jm("channel.mute", { id: c.id, mix: "stream" })));
+    const pair = h("div", { class: "lpair" }, ...mxs.map((mx) => {
+      const L = lv(c, mx.id);
+      return levelCol(c.id + ":" + mx.id, `${c.name} in ${mx.name}`, mx, L.db, L.mute, (db, prev) => channelLevel(c, mx.id, db, prev), () => jm("channel.mute", { id: c.id, mix: mx.id }));
+    }));
     const foot = h("div", { class: "mfoot" },
       h("button", { class: "mfx" + (fxOn ? " on" : "") + (fxErr ? " err" : ""), title: fxErr ? "Effects stopped: click to reload" : c.plugins.length ? `${fxOn} of ${c.plugins.length} effects on` : "Add effects", "aria-label": `Effects for ${c.name}`, onclick: () => togglePanel({ kind: "fx", id: c.id }) },
-        icon("fx"), h("span", { text: fxErr ? "Stopped" : fxOn ? `${fxOn} effect${fxOn === 1 ? "" : "s"}` : "Effects" })),
+        icon("fx"), h("span", { text: fxErr ? "Stopped" : "Effects" }), fxOn && !fxErr ? h("span", { class: "mfxn", text: String(fxOn) }) : null),
+      h("button", { class: "llink" + (linked ? " on" : ""), title: linked ? "Linked: all faders move together. Click to unlink." : "Link the faders so they move together", "aria-label": linked ? `Unlink ${c.name} faders` : `Link ${c.name} faders`, "aria-pressed": String(linked), onclick: () => toggleLink(c.id) }, icon("link")),
       iconButton("dots", `${c.name} options`, (e) => channelMenu(e, c)));
-    const strip = h("div", { class: "mstrip" + (sel ? " sel" : ""), style: { "--ch": c.color } }, head, pair, foot);
+    const strip = h("div", { class: "mstrip" + (sel ? " sel" : ""), style: { "--ch": c.color, "--n": String(mxs.length) } }, head, pair, foot);
     acceptApps(strip, c);
     strips.append(strip);
   }
   strips.append(h("button", { class: "madd", onclick: openAddChannel, title: "Add a channel" }, icon("plus"), h("span", { text: "Add channel" })));
-  const outs = h("div", { class: "mouts" }, h("div", { class: "mouts-h", text: "Outputs" }));
-  for (const mx of MIXES) {
-    const L = S.model[mx.id];
-    const out = outputLabel(mx);
+  const outs = h("div", { class: "mouts" });
+  for (const mx of mxs) {
+    const L = masterLv(mx.id);
     const key = "master:" + mx.id;
     const f = makeFader({ key, label: `${mx.name} output level`, onSet: (db) => call({ cmd: "master.level", mix: mx.id, db }), variant: "track" });
-    outs.append(h("div", { class: "mout" + (L.mute ? " off" : ""), "data-mix": mx.id, style: { "--ch": mx.id === "monitor" ? "#8d96a8" : "#8d96a8" } },
-      h("div", { class: "mout-h" }, icon(mx.id === "monitor" ? "headphones" : "broadcast"), h("b", { text: mx.id === "monitor" ? "Me" : "Stream" })),
-      h("button", { class: "dev" + (out.bad ? " bad" : ""), title: `${mx.name} goes to: ${out.text}`, onclick: (e) => outputMenu(e, mx) }, h("span", { text: out.text }), icon("chev")),
+    const devs = mixDevices(mx);
+    outs.append(h("div", { class: "mout" + (L.mute ? " off" : ""), "data-mix": mx.id },
+      h("div", { class: "mout-h" }, icon(mx.icon || "broadcast"), h("b", { text: mx.name }), h("span", { class: "grow" }),
+        iconButton("dots", `${mx.name} options`, (e) => mixMenu(e, mx))),
+      h("div", { class: "mdevs" }, ...devs.map((d) => h("button", { class: "dev" + (d.bad ? " bad" : ""), title: d.title, onclick: (e) => outputMenu(e, mx, d) }, h("span", { text: d.text }), icon("chev"))),
+        devs.length < 4 ? h("button", { class: "devadd", title: `Also play ${mx.name} on another device`, onclick: (e) => addOutputMenu(e, mx) }, icon("plus"), "Add output") : null),
       h("div", { class: "lcol" + (L.mute ? " off" : "") }, f.readout, f.el,
         h("button", { class: "lmute", "data-mute": key, title: `Mute ${mx.name} output`, "aria-label": `Mute ${mx.name} output`, onclick: () => jm("master.mute", { mix: mx.id }) }, icon(L.mute ? "muted" : "speaker")))));
   }
+  if (mxs.length < 5) outs.append(h("button", { class: "maddmix", onclick: addMixDialog, title: "Add a mix, like one for Discord without music, or a VOD track" }, icon("plus"), h("span", { text: "Add mix" })));
   wrap.append(strips, outs);
   return wrap;
+}
+/** The devices a mix plays on, for its output card. */
+function mixDevices(mx) {
+  const outs = (S.status.outputs || []);
+  const status = (id) => { const o = outs.find((x) => x.mix === mx.id && x.id === id); return o ? o.status : "ok"; };
+  const list = [];
+  if (mx.idx === 0) list.push({ id: S.model.monitorDevice || "", main: true, text: deviceName("render", S.status.monitorDevice) || "No output", bad: S.status.monitor !== "ok", title: S.status.monitor !== "ok" ? S.status.monitor : "Me plays here" });
+  if (mx.idx === 1) list.push({ id: S.model.streamDevice || "", main: true, text: S.model.streamDevice ? deviceName("render", S.model.streamDevice) || "Disconnected" : "Not routed", bad: S.status.stream !== "ok" && S.status.stream !== "off", title: S.status.stream !== "ok" && S.status.stream !== "off" ? S.status.stream : "Stream plays here" });
+  for (const id of mx.outputs || []) {
+    const st = status(id);
+    list.push({ id, main: false, text: deviceName("render", id) || "Disconnected", bad: st !== "ok", title: st !== "ok" ? st : `${mx.name} also plays here` });
+  }
+  if (mx.idx >= 2 && !list.length) list.push({ id: "", main: false, empty: true, text: "Pick a device", bad: false, title: "Where this mix plays" });
+  return list;
+}
+/** Devices free to take another mix: not the app output, not already playing something. */
+function freeDevices() {
+  const used = new Set([S.model.sink, S.status.monitorDevice, S.model.monitorDevice, S.model.streamDevice, ...mixList().flatMap((m) => m.outputs || [])].filter(Boolean));
+  return S.devices.render.filter((d) => !used.has(d.id));
+}
+function addOutputMenu(e, mx) {
+  const free = freeDevices();
+  menu(e, [{ header: `Also play ${mx.name} on` }, ...(free.length ? free.map((d) => [null, d.name, () => jm("output.add", { mix: mx.id, id: d.id })]) : [[null, "No free devices", null]])]);
+}
+function addMixDialog() {
+  const name = textInput({ placeholder: "Chat, VOD, Recording...", label: "Name", maxlength: 32, onenter: () => submit() });
+  let ic = "chat";
+  const icons = h("div", { class: "icons" });
+  const drawIcons = () => icons.replaceChildren(...["chat", "video", "broadcast", "headphones", "speaker", "game", "music"].map((n) => h("button", { class: n === ic ? "on" : "", title: n, "aria-label": n, onclick: () => { ic = n; drawIcons(); } }, icon(n))));
+  drawIcons();
+  const submit = async () => {
+    const r = await jm("mix.add", { name: String(name.value || "").trim(), icon: ic });
+    if (r.ok) { closeModal(); toast("Mix added. Pick a device for it in Outputs."); }
+  };
+  modal(h("h2", { text: "Add a mix" }),
+    h("p", { class: "lead", text: "A separate mix with its own level for every channel. For example a Chat mix for Discord without your music, or a VOD mix that leaves out copyrighted songs. It starts as a copy of your Stream mix." }),
+    field("Name", "", name), field("Icon", "", icons),
+    actions(button("Cancel", closeModal), button("Add mix", submit, { appearance: "primary" })));
+  setTimeout(() => name.focus(), 50);
+}
+function mixMenu(e, mx) {
+  const items = [];
+  if (mx.idx === 0) {
+    const alt = S.model.monitorAlt;
+    items.push({ header: "Output switch (Stream Deck: monitor.switch)" });
+    items.push(["refresh", alt ? `Switch to ${deviceName("render", alt) || "other device"}` : "Switch to...", alt ? () => jm("monitor.switch") : null]);
+    items.push(["headphones", alt ? "Change the other device..." : "Pick the other device...", (ev) => menu(e, [{ header: "Switch Me between this and" }, ...freeDevices().map((d) => [null, d.name, () => jm("device.set", { role: "monitorAlt", id: d.id }), d.id === alt ? "cur" : ""])])]);
+  }
+  if (mx.idx >= 2) {
+    items.push(["edit", "Rename...", () => askName(`Rename ${mx.name}`, "", mx.name, (n) => jm("mix.rename", { mix: mx.id, name: n }))]);
+    items.push(null, ["trash", "Remove mix", () => confirmBox(`Remove ${mx.name}?`, "Its levels are forgotten. Its devices stop playing.", "Remove", () => jm("mix.remove", { mix: mx.id })), "danger"]);
+  }
+  if (!items.length) items.push([null, "Nothing to change here", null]);
+  menu(e, items);
 }
 
 function inlineRename(el, current, save) {
@@ -743,10 +826,10 @@ function renderChannelPanel(box) {
 
   // Sends
   body.append(sec("Sends to",
-    ...MIXES.map((mx) => h("div", { class: "send" + (c[mx.id].mute ? " off" : "") },
-      fswitch(!c[mx.id].mute, (on) => jm("channel.mute", { id: c.id, mix: mx.id, mute: !on }), `Send ${c.name} to ${mx.name}`),
+    ...mixList().map((mx) => h("div", { class: "send" + (lv(c, mx.id).mute ? " off" : "") },
+      fswitch(!lv(c, mx.id).mute, (on) => jm("channel.mute", { id: c.id, mix: mx.id, mute: !on }), `Send ${c.name} to ${mx.name}`),
       h("span", { class: "nm", text: mx.name }), h("span", { class: "grow" }),
-      h("b", { text: c[mx.id].mute ? "Off" : fmtDb(c[mx.id].db) })))));
+      h("b", { text: lv(c, mx.id).mute ? "Off" : fmtDb(lv(c, mx.id).db) })))));
 
   // Effects
   const on = c.plugins.filter((p) => !p.bypass);
@@ -827,7 +910,7 @@ function renderFxPanel(box) {
     button("Add effect", () => { picking = !picking || insertAt !== null; insertAt = null; panelSig = ""; renderPanel(); }, { appearance: "subtle", ic: "plus" })));
   body.append(list);
   if (picking) body.append(pickerEl(c));
-  body.append(h("div", { class: "sends" }, ...MIXES.flatMap((mx) => [h("span", { text: `To ${mx.name}` }), h("b", { text: c[mx.id].mute ? "Muted" : fmtDb(c[mx.id].db) })])));
+  body.append(h("div", { class: "sends" }, ...mixList().flatMap((mx) => [h("span", { text: `To ${mx.name}` }), h("b", { text: lv(c, mx.id).mute ? "Muted" : fmtDb(lv(c, mx.id).db) })])));
   keepFocus(box, () => box.replaceChildren(head, tools, body));
 }
 function pickerEl(c) {
@@ -1403,7 +1486,8 @@ const mock = (() => {
   const lvl = (db = 0, mute = false) => ({ db, mute });
   const ch = (id, name, kind, color, icon_, extra = {}) => ({ id, name, kind, device: "", color, icon: icon_, trim: 0, channels: "stereo", invert: false, sources: 1, sourcesLive: 1, apps: [], monitor: lvl(), stream: lvl(), plugins: [], status: "ok", ...extra });
   const model = {
-    sink: ren[1].id, monitorDevice: ren[0].id, streamDevice: ren[2].id, monitor: lvl(), stream: lvl(-2), clipGuard: true, latency: 1, activePreset: "p-2", setupDone: true, pluginFolders: [],
+    sink: ren[1].id, monitorDevice: ren[0].id, streamDevice: ren[2].id, monitorAlt: "", monitor: lvl(), stream: lvl(-2), clipGuard: true,
+    mixes: [{ id: "monitor", name: "Me", icon: "headphones", outputs: [], level: lvl() }, { id: "stream", name: "Stream", icon: "broadcast", outputs: [], level: lvl(-2) }], latency: 1, activePreset: "p-2", setupDone: true, pluginFolders: [],
     channels: [
       ch("mic", "Mic", "input", "#e3707a", "mic", { device: cap[0].id, monitor: lvl(-6, true), plugins: [{ uid: "fx-1", pluginId: "a", name: "RNNoise", bypass: false, mono: true }, { uid: "fx-2", pluginId: "b", name: "TDR Nova", bypass: false, latencyMs: 0 }, { uid: "fx-3", pluginId: "c", name: "Leveler", bypass: true, latencyMs: 1.5 }] }),
       ch("system", "System", "system", "#8e86f0", "system", { monitor: lvl(-6), stream: lvl(-12) }),
@@ -1439,15 +1523,17 @@ const mock = (() => {
     st.newApps = [];
   }
   const find = (id) => model.channels.find((c) => c.id === id);
+  const lvOf = (c, id) => (id === "monitor" ? c.monitor : id === "stream" ? c.stream : (c.levels = c.levels || {})[id] || (c.levels[id] = { db: 0, mute: false }));
+  const masterOf = (id) => (id === "monitor" ? model.monitor : id === "stream" ? model.stream : model.mixes.find((x) => x.id === id).level);
   const findFx = (uid) => { for (const c of model.channels) { const i = c.plugins.findIndex((p) => p.uid === uid); if (i >= 0) return [c, i]; } return [null, -1]; };
   setInterval(() => {
     const out = {};
     for (const c of model.channels) {
       const base = c.kind === "input" ? 0.55 : st.apps.some((a) => a.channel === c.id && a.active) ? 0.4 : 0;
       const v = base * (0.35 + Math.random() * 0.65);
-      out[c.id] = [v, c.monitor.mute ? 0 : v * Math.pow(10, c.monitor.db / 20), c.stream.mute ? 0 : v * Math.pow(10, c.stream.db / 20)];
+      out[c.id] = [v, ...model.mixes.map((x) => { const L = lvOf(c, x.id); return L.mute ? 0 : v * Math.pow(10, L.db / 20); })];
     }
-    emit("meters", { ch: out, master: [0.35 + Math.random() * 0.2, 0.45 + Math.random() * 0.2] });
+    emit("meters", { ch: out, master: model.mixes.map(() => 0.35 + Math.random() * 0.25) });
     // built-in effect meters for the watched channel: a voice-like spectrum and some gain reduction
     const wc = model.channels.find((x) => x.id === fxWatch);
     if (wc) {
@@ -1490,10 +1576,16 @@ const mock = (() => {
       switch (r.cmd) {
         case "state": return { ok: true, ...st };
         case "meters": return { ok: true };
-        case "channel.level": for (const m of mix === "both" ? ["monitor", "stream"] : [mix]) c[m].db = r.db; st.presetModified = true; break;
-        case "channel.mute": for (const m of mix === "both" ? ["monitor", "stream"] : [mix]) c[m].mute = r.mute ?? !c[m].mute; break;
-        case "master.level": model[mix].db = r.db; break;
-        case "master.mute": model[mix].mute = !model[mix].mute; break;
+        case "channel.level": for (const m of mix === "both" || mix === "all" ? model.mixes.map((x) => x.id) : [mix]) lvOf(c, m).db = r.db; st.presetModified = true; break;
+        case "channel.mute": { const ms = mix === "both" || mix === "all" ? model.mixes.map((x) => x.id) : [mix]; const target = r.mute ?? !ms.every((m) => lvOf(c, m).mute); for (const m of ms) lvOf(c, m).mute = target; break; }
+        case "master.level": masterOf(mix).db = r.db; break;
+        case "master.mute": masterOf(mix).mute = !masterOf(mix).mute; break;
+        case "mix.add": { if (model.mixes.length >= 5) return { ok: false, error: "That's the maximum of 5 mixes." }; const id = "mix-" + Math.random().toString(16).slice(2, 10); model.mixes.push({ id, name: r.name || "Mix " + (model.mixes.length + 1), icon: r.icon || "broadcast", outputs: [], level: lvl() }); for (const x of model.channels) { x.levels = x.levels || {}; x.levels[id] = { ...x.stream }; } break; }
+        case "mix.remove": model.mixes = model.mixes.filter((x) => x.id !== r.mix); break;
+        case "mix.rename": { const x = model.mixes.find((y) => y.id === r.mix); if (x) x.name = r.name; break; }
+        case "output.add": { for (const x of model.mixes) x.outputs = x.outputs.filter((o) => o !== r.id); model.mixes.find((y) => y.id === r.mix).outputs.push(r.id); break; }
+        case "output.remove": { const x = model.mixes.find((y) => y.id === r.mix); x.outputs = x.outputs.filter((o) => o !== r.id); break; }
+        case "monitor.switch": { if (!model.monitorAlt) return { ok: false, error: "Pick a second Me device first." }; const a = model.monitorDevice; model.monitorDevice = model.monitorAlt; model.monitorAlt = a; st.status.monitorDevice = model.monitorDevice; break; }
         case "app.dismiss": st.newApps = st.newApps.filter((x) => x.exe !== r.exe); break;
         case "app.assign": { st.newApps = st.newApps.filter((x) => x.exe !== r.exe); const a = st.apps.find((x) => x.exe === r.exe); if (a) a.channel = r.channel; for (const x of model.channels) x.apps = x.apps.filter((e) => e !== r.exe); const t = find(r.channel); if (t.kind === "apps") t.apps.push(r.exe); break; }
         case "plugin.bypass": { const [cc, i] = findFx(r.uid); if (cc) cc.plugins[i].bypass = r.bypass ?? !cc.plugins[i].bypass; break; }
@@ -1509,7 +1601,7 @@ const mock = (() => {
         case "plugin.editor": return { ok: false, error: "Plugin windows only open in the app." };
         case "fx.watch": fxWatch = r.channel; return { ok: true };
         case "fx.set": { const [cc, i] = findFx(r.uid); if (cc) Object.assign(cc.plugins[i].params, r.params); break; }
-        case "device.set": { const k = { sink: "sink", monitor: "monitorDevice", stream: "streamDevice" }[r.role]; model[k] = r.id; if (r.role === "monitor") st.status.monitorDevice = r.id || ren[0].id; break; }
+        case "device.set": { const k = { sink: "sink", monitor: "monitorDevice", stream: "streamDevice", monitorAlt: "monitorAlt" }[r.role]; model[k] = r.id; if (r.role === "monitor") st.status.monitorDevice = r.id || ren[0].id; break; }
         case "setup.done": model.setupDone = true; break;
         case "cable.install": st.cableBusy = true; emit("state", st); setTimeout(() => { st.cableBusy = false; cap.push(cableDevs[0]); ren.push(cableDevs[1]); emit("cable", { result: "installed", detail: "" }); emit("state", st); }, 1500); return { ok: true };
         case "chain.reload": { const c = model.channels.find((x) => x.id === r.channel); c.plugins.forEach((p) => { if (p.uid === c.fxCulprit) { p.bypass = true; p.error = "Switched off after it crashed. Turn it on to try it again."; } else delete p.error; }); delete c.fxCrashed; delete c.fxCulprit; break; }
@@ -1535,12 +1627,12 @@ on("profile", (d) => {
 on("cable", wizCable);
 on("fxCrash", (d) => toast(d.plugin ? `${d.plugin} crashed on ${d.channelName}. Audio is still playing. Open its effects to reload.` : `Effects on ${d.channelName} stopped. Audio is still playing.`, true));
 on("meters", (m) => {
+  const ids = mixList().map((mx) => mx.id);
   for (const [id, arr] of Object.entries(m.ch || {})) {
     setMeter(id + ":in", arr[0]);
-    setMeter(id + ":monitor", arr[1]);
-    setMeter(id + ":stream", arr[2]);
+    ids.forEach((mid, i) => setMeter(id + ":" + mid, arr[i + 1]));
   }
-  if (m.master) { setMeter("master:monitor", m.master[0]); setMeter("master:stream", m.master[1]); }
+  if (m.master) ids.forEach((mid, i) => setMeter("master:" + mid, m.master[i]));
   wizMeters(m);
 });
 document.addEventListener("visibilitychange", () => call({ cmd: "meters", on: !document.hidden }));

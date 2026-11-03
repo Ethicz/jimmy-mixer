@@ -339,7 +339,7 @@ inline void runAll(int& failures) {
         };
         // 4 s of input: a voice-like buzz (110 Hz harmonics, syllable envelope) for 2 s, then plain noise.
         const int total = 48000 * 4;
-        std::vector<float> in(size_t(total));
+        std::vector<float> src(static_cast<size_t>(total));
         std::mt19937 rng(5);
         std::normal_distribution<float> nd(0.0f, 1.0f);
         for (int i = 0; i < total; ++i) {
@@ -350,7 +350,7 @@ inline void runAll(int& failures) {
                 for (int hN = 1; hN <= 20; ++hN) voice += std::sin(2 * kPi * 110 * hN * t) / hN;
                 voice *= 0.12 * env;
             }
-            in[size_t(i)] = float(voice + 0.02 * nd(rng)); // noise about -34 dBFS
+            src[size_t(i)] = float(voice + 0.02 * nd(rng)); // noise about -34 dBFS
         }
         auto runAll2 = [&](jm::fx::BuiltinProcessor& p, std::vector<float>& out, double& msPerSecond) {
             out.assign(size_t(total), 0.0f);
@@ -358,7 +358,7 @@ inline void runAll(int& failures) {
             juce::MidiBuffer midi;
             const double t0 = juce::Time::getMillisecondCounterHiRes();
             for (int pos = 0; pos < total; pos += 240) {
-                for (int c = 0; c < 2; ++c) buf.copyFrom(c, 0, in.data() + pos, 240);
+                for (int c = 0; c < 2; ++c) buf.copyFrom(c, 0, src.data() + pos, 240);
                 p.processBlock(buf, midi);
                 std::copy(buf.getReadPointer(0), buf.getReadPointer(0) + 240, out.data() + pos);
             }
@@ -372,7 +372,7 @@ inline void runAll(int& failures) {
         runAll2(*dry, out, ms);
         const int lat = dry->getLatencySamples();
         bool aligned = true;
-        for (int i = lat; i < total; ++i) aligned = aligned && out[size_t(i)] == in[size_t(i - lat)];
+        for (int i = lat; i < total; ++i) aligned = aligned && out[size_t(i)] == src[size_t(i - lat)];
         std::printf("       latency %d samples (%.1f ms)\n", lat, lat / 48.0);
         CHECK(aligned, "at 0 percent strength the output is the input, exactly, delayed by the reported latency");
 
@@ -382,11 +382,11 @@ inline void runAll(int& failures) {
         int best = 0; double bestC = -1;
         for (int lag = 0; lag < 3000; lag += 1) {
             double c = 0;
-            for (int i = 24000; i < 72000; i += 2) c += double(in[size_t(i)]) * out[size_t(i + lag)];
+            for (int i = 24000; i < 72000; i += 2) c += double(src[size_t(i)]) * out[size_t(i + lag)];
             if (c > bestC) { bestC = c; best = lag; }
         }
-        const double noiseIn = rms(in, 48000 * 3, total), noiseOut = rms(out, 48000 * 3 + lat, total);
-        const double voiceIn = rms(in, 24000, 72000), voiceOut = rms(out, 24000 + lat, 72000 + lat);
+        const double noiseIn = rms(src, 48000 * 3, total), noiseOut = rms(out, 48000 * 3 + lat, total);
+        const double voiceIn = rms(src, 24000, 72000), voiceOut = rms(out, 24000 + lat, 72000 + lat);
         std::printf("       measured delay %d, noise %.1f -> %.1f dB, voice %.1f -> %.1f dB, CPU %.1f ms per second of audio\n",
                     best, noiseIn, noiseOut, voiceIn, voiceOut, ms);
         CHECK(std::abs(best - lat) <= 2, "the reported latency matches the measured delay");

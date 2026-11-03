@@ -866,3 +866,34 @@ fluent-button[appearance="primary"]:hover { background: linear-gradient(180deg, 
 .mout .dev { max-width: 100%; align-self: stretch; justify-content: space-between; border: 1px solid var(--line-2); background: var(--g-btn); height: 26px; font-size: 11.5px; }
 .mout .lcol { flex: 1; }
 .mout.off .lf .glow, .mout .lcol.off .lf .glow { background: rgba(255, 255, 255, .05); }
+
+/* ---- mixer: N mixes, mute everywhere, outputs ---------------------------------------------- */
+.mstrip { width: calc(56px * var(--n, 2) + 44px); min-width: 164px; }
+.mhead { padding: 0; gap: 0; align-items: stretch; }
+.mwho { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 12px 4px 10px 12px; border: 0; background: transparent; text-align: left; color: var(--text); }
+.mwho:hover .mtext b { text-decoration: underline; text-decoration-color: var(--text-3); text-underline-offset: 2px; }
+.mhead:hover .mtext b { text-decoration: none; }
+.mall { align-self: center; width: 28px; height: 28px; margin-right: 8px; padding: 0; flex: none; border: 1px solid transparent; border-radius: var(--r); background: transparent; color: var(--text-3); display: grid; place-items: center; }
+.mall:hover { border-color: var(--line-2); background: var(--g-btn); color: var(--text); }
+.mall.on { background: linear-gradient(180deg, #c8454a, #a32f34); border-color: #c43c41; color: #fff; }
+.mall svg { width: 15px; height: 15px; }
+.lpair { gap: 4px; }
+.mfoot .llink { margin-top: 0; width: 28px; height: 28px; border-color: var(--line-2); background: var(--g-btn); }
+.mfoot .llink.on { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 55%, var(--line-2)); }
+.mouts { width: auto; flex-wrap: nowrap; overflow-x: auto; }
+.mout { width: 132px; flex: none; }
+.mout-h { align-self: stretch; padding-left: 2px; }
+.mout-h .grow { flex: 1; }
+.mout-h b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mdevs { align-self: stretch; display: flex; flex-direction: column; gap: 4px; }
+.mdevs .dev { max-width: 100%; justify-content: space-between; border: 1px solid var(--line-2); background: var(--g-btn); height: 26px; font-size: 11.5px; }
+.devadd { height: 22px; display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; border: 0; background: transparent; color: var(--text-3); font-size: 11px; border-radius: var(--r); }
+.devadd:hover { color: var(--text); background: var(--s2); }
+.devadd svg { width: 12px; height: 12px; }
+.maddmix { width: 72px; flex: none; border: 1px solid var(--line); border-radius: var(--r-win); background: transparent; color: var(--text-3); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; font-size: 11.5px; text-align: center; padding: 0 6px; }
+.maddmix:hover { color: var(--text); background: var(--s1); border-color: var(--line-2); }
+.maddmix svg { width: 18px; height: 18px; }
+.lname { white-space: nowrap; max-width: 56px; overflow: hidden; }
+.mfx span:not(.mfxn) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mfxn { margin-left: auto; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 2px; background: var(--g-accent); color: #fff; font-size: 11px; line-height: 16px; text-align: center; }
+.tr { grid-template-columns: minmax(280px, 360px) repeat(var(--n, 2), minmax(220px, 1fr)); }

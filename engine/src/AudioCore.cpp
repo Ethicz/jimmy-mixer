@@ -33,6 +33,24 @@ void AudioCore::collectGarbage() {
                   retired.end());
 }
 
+OutputTap* AudioCore::claimTap(int mix, uint32_t targetFrames) {
+    for (auto& t : taps)
+        if (t.mix.load() < 0) {
+            t.reader.setTarget(targetFrames);
+            t.mix.store(mix);
+            return &t;
+        }
+    return nullptr;
+}
+
+void AudioCore::releaseTap(OutputTap* t) {
+    if (t) t->mix.store(-1);
+}
+
+void AudioCore::releaseAllTaps() {
+    for (auto& t : taps) t.mix.store(-1);
+}
+
 void AudioCore::setMaster(int mix, float gain) {
     if (mix >= 0 && mix < MixCount) master[mix].store(gain);
 }
@@ -46,11 +64,12 @@ void AudioCore::render(float* out, uint32_t frames) {
     while (done < frames) {
         if (outPos >= uint32_t(kBlock)) {
             if (g) processBlock(*g);
-            else {
-                std::fill(std::begin(outBlock), std::end(outBlock), 0.0f);
-                std::fill(std::begin(streamBlock), std::end(streamBlock), 0.0f);
+            else
+                for (auto& b : mixOut) std::fill(std::begin(b), std::end(b), 0.0f);
+            for (auto& t : taps) {
+                const int m = t.mix.load(std::memory_order_relaxed);
+                if (m >= 0 && m < MixCount) t.ring.write(mixOut[m], kBlock);
             }
-            if (streamOn.load(std::memory_order_relaxed)) streamRing.write(streamBlock, kBlock);
             outPos = 0;
             blocksRendered.fetch_add(1, std::memory_order_relaxed);
         }
@@ -74,7 +93,8 @@ static inline float softClip(float x) {
 
 void AudioCore::processBlock(const Graph& g) {
     juce::ScopedNoDenormals noDenormals;
-    for (auto& b : mixBuf) b.clear();
+    const int live = mixCount.load(std::memory_order_relaxed);
+    for (int m = 0; m < live; ++m) mixBuf[m].clear();
 
     // Pass 1: sum each channel's sources and hand the block to its effects host. Hosts for different
     // channels then work in parallel (one process each) while we carry on.
@@ -123,8 +143,8 @@ void AudioCore::processBlock(const Graph& g) {
         const float* L = rt.buf.getReadPointer(0);
         const float* R = rt.buf.getReadPointer(1);
 
-        // 3. Send to both mixes with smoothed per-mix levels.
-        for (int m = 0; m < MixCount; ++m) {
+        // 3. Send to every mix with smoothed per-mix levels.
+        for (int m = 0; m < live; ++m) {
             auto& sm = rt.smooth[m];
             sm.setTargetValue(rt.gain[m].load(std::memory_order_relaxed));
             float* dl = mixBuf[m].getWritePointer(0);
@@ -157,13 +177,16 @@ void AudioCore::processBlock(const Graph& g) {
 
     // 4. Master level, clip guard, interleave.
     const bool guard = clipGuard.load(std::memory_order_relaxed);
-    float* outs[MixCount] = {outBlock, streamBlock};
     for (int m = 0; m < MixCount; ++m) {
+        if (m >= live) {
+            std::fill(std::begin(mixOut[m]), std::end(mixOut[m]), 0.0f);
+            continue;
+        }
         auto& sm = masterSmooth[m];
         sm.setTargetValue(master[m].load(std::memory_order_relaxed));
         const float* l = mixBuf[m].getReadPointer(0);
         const float* r = mixBuf[m].getReadPointer(1);
-        float* o = outs[m];
+        float* o = mixOut[m];
         float peak = 0.0f;
         for (int i = 0; i < kBlock; ++i) {
             const float gv = sm.getNextValue();

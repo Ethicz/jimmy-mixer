@@ -13,8 +13,9 @@ static const std::wstring kMic = L"{0.0.1.00000000}.{aaaa}";
 static const std::wstring kPhones = L"{0.0.0.00000000}.{bbbb}";
 static const std::wstring kSink = L"{0.0.0.00000000}.{cccc}";
 static const std::wstring kCable = L"{0.0.0.00000000}.{dddd}";
+static const std::wstring kSpeakers = L"{0.0.0.00000000}.{eeee}";
 
-std::atomic<float> stubMonitorPeak{0}, stubStreamPeak{0};
+std::atomic<float> stubMonitorPeak{0}, stubStreamPeak{0}, stubSpeakersPeak{0};
 
 ComScope::ComScope() { ok = true; }
 ComScope::~ComScope() {}
@@ -23,7 +24,7 @@ std::wstring widen(const std::string& s) { return std::wstring(s.begin(), s.end(
 
 std::vector<DeviceInfo> listDevices(bool capture) {
     if (capture) return {{kMic, L"Test Mic", true}};
-    return {{kPhones, L"Test Headphones", true}, {kSink, L"Test Sink", false}, {kCable, L"Test Cable", false}};
+    return {{kPhones, L"Test Headphones", true}, {kSink, L"Test Sink", false}, {kCable, L"Test Cable", false}, {kSpeakers, L"Test Speakers", false}};
 }
 std::wstring defaultDevice(bool capture) { return capture ? kMic : kPhones; }
 std::wstring deviceName(const std::wstring& id) {
@@ -94,7 +95,7 @@ void RenderStream::run() {
         source(buf, 480);
         float pk = 0;
         for (float v : buf) pk = std::max(pk, std::abs(v));
-        (id == kPhones ? stubMonitorPeak : stubStreamPeak).store(pk);
+        (id == kPhones ? stubMonitorPeak : id == kSpeakers ? stubSpeakersPeak : stubStreamPeak).store(pk);
         next += std::chrono::milliseconds(10);
         std::this_thread::sleep_until(next);
     }
