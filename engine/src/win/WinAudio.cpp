@@ -102,6 +102,23 @@ std::wstring friendlyName(IMMDevice* d) {
     return out;
 }
 
+/** The device's own format, as Windows' Sound settings shows it ("20 channels, 32 bit, 48000 Hz").
+    Read from the property store, so it works even where activating an audio client doesn't. 0 if unknown. */
+int deviceFormatChannels(IMMDevice* d) {
+    // PKEY_AudioEngine_DeviceFormat {f19f064d-082c-4e27-bc73-6882a1bb8e4c}, 0 (defined here so no INITGUID is needed)
+    static const PROPERTYKEY kDeviceFormat{{0xf19f064d, 0x082c, 0x4e27, {0xbc, 0x73, 0x68, 0x82, 0xa1, 0xbb, 0x8e, 0x4c}}, 0};
+    int out = 0;
+    Com<IPropertyStore> ps;
+    if (SUCCEEDED(d->OpenPropertyStore(STGM_READ, ps.put()))) {
+        PROPVARIANT v;
+        PropVariantInit(&v);
+        if (SUCCEEDED(ps->GetValue(kDeviceFormat, &v)) && v.vt == VT_BLOB && v.blob.pBlobData && v.blob.cbSize >= sizeof(WAVEFORMATEX))
+            out = reinterpret_cast<const WAVEFORMATEX*>(v.blob.pBlobData)->nChannels;
+        PropVariantClear(&v);
+    }
+    return out;
+}
+
 std::wstring idOf(IMMDevice* d) {
     std::wstring out;
     LPWSTR s = nullptr;
@@ -289,10 +306,14 @@ std::vector<DeviceInfo> listDevices(bool capture) {
         if (capture) {
             Com<IAudioClient> ac;
             WAVEFORMATEX* mf = nullptr;
+            int mix = 0;
             if (SUCCEEDED(d->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, ac.putVoid())) && SUCCEEDED(ac->GetMixFormat(&mf)) && mf) {
-                info.channels = std::clamp<int>(mf->nChannels, 1, 32);
+                mix = mf->nChannels;
                 CoTaskMemFree(mf);
             }
+            // Some multitrack interfaces (the RODECaster Duo's Main Multitrack) report 20 channels in Sound settings
+            // while the client query above comes back short, so trust whichever says more.
+            info.channels = std::clamp<int>(std::max(mix, deviceFormatChannels(d.p)), 1, 32);
         }
         out.push_back(std::move(info));
     }
