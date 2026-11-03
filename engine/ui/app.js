@@ -939,6 +939,11 @@ function openSettings() {
     h("div", { class: "section", text: "General" }),
     switchRow("Start with Windows", "Opens in the tray when you sign in.", st.autostart, (v) => jm("autostart", { on: v })),
     switchRow("Ask where new apps go", "When an app plays sound for the first time, offer to send it to a channel.", m.askNewApps !== false, (v) => jm("settings", { askNewApps: v })),
+    h("div", { class: "section", text: "Backup" }),
+    h("p", { class: "hint", text: "Save your whole setup (channels, apps, levels, effects and their settings, presets) as one file. Put it in OneDrive or Google Drive to keep it safe or move it to another PC." }),
+    h("div", { class: "row-flex" },
+      button("Export profile...", () => jm("profile.export"), { ic: "save" }),
+      button("Import profile...", () => confirmBox("Import a profile?", "It replaces your channels, effects and presets. Your current setup is backed up first.", "Choose file", () => jm("profile.import")), { ic: "output" })),
     h("div", { class: "section", text: "Plugin folders" }),
     h("p", { class: "hint", text: "C:\\Program Files\\Common Files\\VST3 is always scanned. Only add folders you trust." }),
     folders,
@@ -1098,6 +1103,11 @@ const mock = (() => {
 
 // ============================================================================ boot
 on("state", (v) => { S = v; render(); });
+on("profile", (d) => {
+  if (!d.ok) return toast(d.error || "That didn't work.", true);
+  toast(d.action === "export" ? `Saved ${d.file}` : `Imported ${d.file}`);
+  if (d.action === "import") closeModal();
+});
 on("fxCrash", (d) => toast(d.plugin ? `${d.plugin} crashed on ${d.channelName}. Audio is still playing. Open its effects to reload.` : `Effects on ${d.channelName} stopped. Audio is still playing.`, true));
 on("meters", (m) => {
   for (const [id, arr] of Object.entries(m.ch || {})) {

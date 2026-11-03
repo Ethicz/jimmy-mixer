@@ -297,6 +297,30 @@ int main(int argc, char** argv) {
             CHECK(wet > 0.1f && wet < 0.15f, "Test Gain is processing again");
             CHECK(bool(cmd(obj({{"cmd", "plugin.remove"}, {"uid", bad}}))["ok"]), "remove the bad plugin");
         }
+
+        std::puts("profile export / import");
+        auto musicLevel = [&] {
+            const var v = e.view();
+            for (auto& c : *v["model"]["channels"].getArray())
+                if (c["id"] == "music") return double(c["monitor"]["db"]);
+            return -999.0;
+        };
+        const double savedDb = musicLevel();
+        const var prof = e.exportProfile();
+        CHECK(prof["format"] == "jimmymixer-profile" && prof["model"].isObject(), "export makes a profile");
+        CHECK(juce::JSON::toString(prof).contains("\"state\""), "the profile carries effect settings");
+        CHECK(!bool(cmd(obj({{"cmd", "profile.export"}}), jm::Engine::Origin::Pipe)["ok"]), "pipe can't export or import");
+        cmd(obj({{"cmd", "channel.level"}, {"id", "music"}, {"mix", "monitor"}, {"db", -20}}));
+        juce::String perr;
+        CHECK(!e.importProfile(obj({{"format", "something-else"}}), perr) && perr.isNotEmpty(), "a non-profile is refused");
+        CHECK(e.importProfile(prof, perr), "import the profile");
+        CHECK(std::abs(musicLevel() - savedDb) < 0.01, "import restores levels");
+        CHECK(e.dataDir().getChildFile("backups").findChildFiles(juce::File::findFiles, false, "before-import-*.jimmymix").size() == 1, "the replaced setup was backed up first");
+        pump(400);
+        const float afterImport = typicalPeak(jm::win::stubMonitorPeak, 500);
+        CHECK(afterImport > 0.1f && afterImport < 0.15f, "effects come back from the profile and process audio");
+        const juce::File pf = e.dataDir().getChildFile("test.jimmymix");
+        CHECK(e.writeProfile(pf, perr) && e.readProfile(pf, perr), "profile round-trips through a file");
         e.shutdown();
     }
     std::puts("persistence");

@@ -543,6 +543,89 @@ void Engine::changed(bool structural) {
     stateQueued = true;
 }
 
+// ---- profiles (export / import) ---------------------------------------------------------------
+juce::var Engine::exportProfile() {
+    auto* o = new juce::DynamicObject();
+    o->setProperty("format", "jimmymixer-profile");
+    o->setProperty("version", 1);
+    o->setProperty("exported", juce::Time::getCurrentTime().toISO8601(true));
+    o->setProperty("model", toVar(withPluginStates(), true));
+    juce::Array<var> arr;
+    for (auto& p : presets) arr.add(toVar(p, true));
+    o->setProperty("presets", arr);
+    return var(o);
+}
+
+bool Engine::writeProfile(const juce::File& f, String& error) {
+    if (!f.replaceWithText(juce::JSON::toString(exportProfile(), false), false, false, "\n")) {
+        error = "Couldn't write " + f.getFileName();
+        return false;
+    }
+    return true;
+}
+
+bool Engine::readProfile(const juce::File& f, String& error) {
+    if (!f.existsAsFile() || f.getSize() > 256 * 1024 * 1024) {
+        error = "That file is missing or too large.";
+        return false;
+    }
+    return importProfile(juce::JSON::parse(f), error);
+}
+
+bool Engine::importProfile(const juce::var& v, String& error) {
+    if (!v.isObject() || v["format"].toString() != "jimmymixer-profile" || !v["model"].isObject()) {
+        error = "That isn't a Jimmy Mixer profile.";
+        return false;
+    }
+    if (int(v["version"]) > 1) {
+        error = "That profile is from a newer version of Jimmy Mixer.";
+        return false;
+    }
+    Model next = modelFromVar(v["model"]);
+    std::vector<Preset> nextPresets;
+    if (auto* arr = v["presets"].getArray())
+        for (auto& pv : *arr) {
+            Preset p;
+            if (presetFromVar(pv, p) && int(nextPresets.size()) < limits::maxPresets) nextPresets.push_back(std::move(p));
+        }
+
+    // Safety net: keep a copy of what's being replaced (last 10).
+    const juce::File backups = dir.getChildFile("backups");
+    backups.createDirectory();
+    String ignored;
+    writeProfile(backups.getChildFile("before-import-" + juce::Time::getCurrentTime().formatted("%Y%m%d-%H%M%S") + ".jimmymix"), ignored);
+    auto old = backups.findChildFiles(juce::File::findFiles, false, "before-import-*.jimmymix");
+    std::sort(old.begin(), old.end(), [](const juce::File& a, const juce::File& b) { return a.getFileName() > b.getFileName(); });
+    for (int i = 10; i < old.size(); ++i) old.getReference(i).deleteFile();
+
+    // A profile from another PC names devices this one doesn't have: keep yours for those.
+    auto connected = [](const String& id, bool capture) {
+        if (id.isEmpty()) return true;
+        for (auto& d : win::listDevices(capture))
+            if (s(d.id) == id) return true;
+        return false;
+    };
+    if (!connected(next.sink, false)) next.sink = model.sink;
+    if (!connected(next.monitor, false)) next.monitor = model.monitor;
+    if (!connected(next.stream, false)) next.stream = model.stream;
+    for (auto& c : next.channels)
+        if ((c.kind == Kind::Input || c.kind == Kind::Loopback) && !connected(c.device, c.kind == Kind::Input))
+            if (const ChannelModel* cur = model.find(c.id); cur && cur->kind == c.kind) c.device = cur->device;
+    next.setupDone = true;
+
+    const bool outputsChanged = next.sink != model.sink || next.monitor != model.monitor || next.stream != model.stream;
+    model = std::move(next);
+    presets = std::move(nextPresets);
+    fx.clear(); // fresh effects hosts, loaded with the profile's settings
+    quarantine.clear();
+    for (auto& a : apps) a.channel = model.channelForApp(a.exe);
+    if (outputsChanged) openOutputs();
+    savePresets();
+    changed(true);
+    saveNow();
+    return true;
+}
+
 // ---- persistence -----------------------------------------------------------------------------
 void Engine::load() {
     const juce::File f = dir.getChildFile("state.json");
@@ -748,6 +831,32 @@ juce::var Engine::command(const juce::var& r, Origin origin) {
         if (model.sink.isEmpty()) return fail("Pick the device apps play into first.");
         if (!win::setDefaultDevice(w(model.sink))) return fail("Windows refused to change the default device.");
         stateQueued = true;
+        return ok();
+    }
+    if (cmd == "profile.export" || cmd == "profile.import") { // native file dialogs; result arrives as a "profile" event
+        if (chooser) return fail("A file window is already open.");
+        const bool exporting = cmd == "profile.export";
+        const juce::File docs = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
+        const juce::File start = exporting ? docs.getChildFile("Jimmy Mixer profile " + juce::Time::getCurrentTime().formatted("%Y-%m-%d") + ".jimmymix") : docs;
+        chooser = std::make_unique<juce::FileChooser>(exporting ? "Save your Jimmy Mixer profile" : "Open a Jimmy Mixer profile", start, "*.jimmymix");
+        const int flags = (exporting ? juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting : juce::FileBrowserComponent::openMode) |
+                          juce::FileBrowserComponent::canSelectFiles;
+        chooser->launchAsync(flags, [this, exporting](const juce::FileChooser& fc) {
+            juce::File f = fc.getResult();
+            juce::MessageManager::callAsync([this] { chooser.reset(); });
+            if (f == juce::File()) return; // cancelled
+            if (exporting && !f.hasFileExtension("jimmymix")) f = f.withFileExtension("jimmymix");
+            String err;
+            const bool good = exporting ? writeProfile(f, err) : readProfile(f, err);
+            if (emit) {
+                auto* o = new juce::DynamicObject();
+                o->setProperty("ok", good);
+                o->setProperty("action", exporting ? "export" : "import");
+                o->setProperty("file", f.getFileName());
+                o->setProperty("error", err);
+                emit("profile", var(o));
+            }
+        });
         return ok();
     }
     if (cmd == "setup.done") {

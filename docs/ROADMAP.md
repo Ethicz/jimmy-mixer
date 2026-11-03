@@ -34,7 +34,7 @@ Status key: Done, Next, Planned, Changed (why).
 |---|---|---|
 | Hardware agnostic | Done | Any mic, interface, headset, capture card, virtual cable. |
 | Unlimited channels and submixes | Planned | Today: 16 channels, 2 mixes (Monitor, Stream). Moving to any number of mixes, each with its own output device(s), levels, mutes and FX. Covers per-app submixes, e.g. game + music to stream, game only to Discord. |
-| Profile backup / restore | Planned | Everything already autosaves locally. Add one-click export/import of the whole studio (routing, levels, plugins and their settings) as a single file. Put that file in OneDrive/Google Drive for "cloud". No account or server, nothing leaves the PC unless you move the file. |
+| Profile backup / restore | Done | Settings, Backup: Export saves the whole studio (channels, apps, levels, effects with their settings, presets) as one .jimmymix file; Import loads one, keeping your own devices if the file came from another PC. The setup being replaced is backed up first (last 10 kept). For "cloud", save the file in OneDrive or Google Drive. No account or server. |
 
 ## 5. UI direction
 

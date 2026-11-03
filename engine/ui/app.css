@@ -367,3 +367,4 @@ body:has(#inspector:not(.hidden)) .discover { right: 400px; }
 .pfoot { padding: 12px; }
 .tr.ch .nm { cursor: pointer; }
 .strip-head button.nm { background: none; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+body:has(#modalBack:not(.hidden)) .discover { display: none; }

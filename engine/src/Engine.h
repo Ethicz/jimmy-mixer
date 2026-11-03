@@ -37,6 +37,13 @@ public:
     juce::var view();
     juce::File dataDir() const { return dir; }
 
+    /** Whole studio as one value: routing, levels, effects with their settings, presets. */
+    juce::var exportProfile();
+    /** Replaces everything with a profile (after backing up the current one). false + error if it isn't valid. */
+    bool importProfile(const juce::var& profile, juce::String& error);
+    bool writeProfile(const juce::File& f, juce::String& error);
+    bool readProfile(const juce::File& f, juce::String& error);
+
 private:
     struct AppInfo {
         uint32_t pid = 0;
@@ -133,6 +140,7 @@ private:
     bool stateQueued = false;
     uint32_t lastState = 0, lastPoll = 0, lastHealth = 0, lastFx = 0;
     bool metersWanted = false;
+    std::unique_ptr<juce::FileChooser> chooser;
     bool started = false;
 };
 
