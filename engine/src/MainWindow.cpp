@@ -52,11 +52,16 @@ public:
 
 MainWindow::MainWindow(Engine& e)
     : juce::DocumentWindow("Jimmy Mixer", juce::Colour(0xff0f0f13), juce::DocumentWindow::allButtons), engine(e) {
+    // Each build gets its own WebView2 profile, so an update never shows the previous build's cached page.
+    const juce::String build = juce::String(__DATE__ "-" __TIME__).retainCharacters("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-");
+    const juce::File webDir = engine.dataDir().getChildFile("webview-" + build);
+    for (auto& old : engine.dataDir().findChildFiles(juce::File::findDirectories, false, "webview*"))
+        if (old != webDir) old.deleteRecursively();
     using Options = juce::WebBrowserComponent::Options;
     auto opts = Options()
                     .withBackend(Options::Backend::webview2)
                     .withWinWebView2Options(Options::WinWebView2()
-                                                .withUserDataFolder(engine.dataDir().getChildFile("webview"))
+                                                .withUserDataFolder(webDir)
                                                 .withStatusBarDisabled()
                                                 .withBuiltInErrorPageDisabled()
                                                 .withBackgroundColour(juce::Colour(0xff0f0f13)))

@@ -15,10 +15,18 @@ $deskLnk  = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Jimmy Mixer.lnk
 
 function Step($n, $text) { Write-Host ""; Write-Host "[$n] $text" -ForegroundColor Cyan }
 function Stop-Mixer {
-    Get-Process JimmyMixer -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dest*" } | ForEach-Object {
-        $_.CloseMainWindow() | Out-Null; Start-Sleep -Milliseconds 800
-        if (-not $_.HasExited) { $_.Kill() }
+    # Closing the window only hides it to the tray, so stop the process and wait until Windows releases the file.
+    $procs = Get-Process JimmyMixer -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -like "$dest*" }
+    foreach ($p in $procs) {
+        try { Stop-Process -Id $p.Id -Force -ErrorAction Stop } catch { }
+        try { $p.WaitForExit(5000) | Out-Null } catch { }
     }
+}
+function Copy-WithRetry($from, $to) {
+    for ($i = 1; $i -le 10; $i++) {
+        try { Copy-Item $from $to -Force -ErrorAction Stop; return } catch { Start-Sleep -Milliseconds 500 }
+    }
+    throw "Couldn't replace $(Split-Path $from -Leaf). Quit Jimmy Mixer from its tray icon, then run INSTALL again."
 }
 
 if ($Uninstall) {
@@ -50,7 +58,7 @@ Step 2 "Copying to $dest"
 Stop-Mixer
 New-Item -ItemType Directory -Force -Path $dest | Out-Null
 foreach ($f in $files) {
-    Copy-Item (Join-Path $here $f) $dest -Force
+    Copy-WithRetry (Join-Path $here $f) $dest
     Unblock-File (Join-Path $dest $f)   # checksum verified above, so clear the "downloaded from the internet" flag
 }
 Copy-Item $MyInvocation.MyCommand.Path (Join-Path $dest 'Install-JimmyMixer.ps1') -Force   # kept for -Uninstall
