@@ -45,6 +45,28 @@ jobs:
         run: cmake -S . -B build -A x64 "-DJUCE_WEBVIEW2_PACKAGE_LOCATION=$env:GITHUB_WORKSPACE\pkgs"
       - name: Build
         run: cmake --build build --config Release --parallel
+      - name: Get VB-CABLE (VB-Audio, donationware, bundled with permission per vb-audio.com/Services/licensing.htm)
+        shell: pwsh
+        env:
+          # Pinned: the build fails if VB-Audio's download ever changes. Update deliberately after checking the new pack.
+          VBCABLE_URL: https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip
+          VBCABLE_SHA256: ""
+        run: |
+          $zip = "$env:RUNNER_TEMP\vbcable.zip"
+          Invoke-WebRequest -Uri $env:VBCABLE_URL -OutFile $zip -UseBasicParsing
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
+          Write-Host "VB-CABLE pack SHA256: $hash"
+          Expand-Archive $zip -DestinationPath vbcable -Force
+          Get-ChildItem vbcable -Recurse -File | ForEach-Object { Write-Host "  $($_.Name)  $($_.Length)" }
+          foreach ($f in Get-ChildItem vbcable -Recurse -Include *.exe, *.sys, *.cat) {
+            $sig = Get-AuthenticodeSignature $f.FullName
+            Write-Host "  signature $($f.Name): $($sig.Status) / $($sig.SignerCertificate.Subject)"
+          }
+          if (-not $env:VBCABLE_SHA256) { throw "Pin VBCABLE_SHA256 to $hash after checking the signatures above." }
+          if ($hash -ne $env:VBCABLE_SHA256) { throw "VB-CABLE download changed (got $hash). Not bundling it." }
+          $setup = Get-ChildItem vbcable -Recurse -Filter VBCABLE_Setup_x64.exe | Select-Object -First 1
+          $sig = Get-AuthenticodeSignature $setup.FullName
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Burel|VB-Audio') { throw "VB-CABLE setup isn't validly signed by VB-Audio." }
       - name: Package
         shell: pwsh
         run: |
@@ -52,7 +74,11 @@ jobs:
           Copy-Item build\JimmyMixer_artefacts\Release\JimmyMixer.exe dist\
           Copy-Item build\Release\jmctl.exe dist\
           Copy-Item installer\Install-JimmyMixer.ps1, installer\INSTALL.bat, engine\ui\THIRD-PARTY-NOTICES.txt dist\
-          Get-ChildItem dist -File | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Set-Content dist\SHA256SUMS.txt
+          New-Item -ItemType Directory dist\VB-CABLE | Out-Null
+          Copy-Item vbcable\* dist\VB-CABLE\ -Recurse
+          Copy-Item installer\VB-CABLE-README.txt dist\VB-CABLE\
+          $root = (Resolve-Path dist).Path
+          Get-ChildItem dist -File -Recurse | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  $($_.Path.Substring($root.Length + 1))" } | Set-Content dist\SHA256SUMS.txt
           Get-Content dist\SHA256SUMS.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
