@@ -36,8 +36,11 @@ static float peakOver(std::atomic<float>& p, int ms) {
     return best;
 }
 
-int main() {
+int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     juce::ScopedJuceInitialiser_GUI gui;
+    if (argc >= 3 && juce::String(argv[1]) == "--scan-plugin") return jm::PluginHost::runScanner(argv[2]); // child scanner
+
     const juce::File dir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("JimmyMixer");
     dir.deleteRecursively();
 
@@ -151,6 +154,42 @@ int main() {
         CHECK(!bool(cmd(obj({{"cmd", "channel.add"}, {"kind", "loopback"}, {"device", phones}}))["ok"]), "can't loop back the monitor output");
         CHECK(bool(cmd(obj({{"cmd", "channel.remove"}, {"id", ch["id"]}}))["ok"]), "remove channel");
 
+
+        std::puts("plugins (real VST3, scanned in a child process)");
+        CHECK(bool(cmd(obj({{"cmd", "plugin.folders"}, {"folders", juce::Array<var>{JM_TEST_PLUGIN_DIR}}}))["ok"]), "add plugin folder");
+        CHECK(bool(cmd(obj({{"cmd", "plugin.scan"}}))["ok"]), "start scan");
+        for (int i = 0; i < 300 && bool(e.view()["scanning"]); ++i) pump(50);
+        juce::String pluginId;
+        {
+            const var v = e.view();
+            for (auto& pl : *v["plugins"].getArray())
+                if (pl["name"] == "Test Gain") pluginId = pl["id"];
+        }
+        CHECK(pluginId.isNotEmpty(), "scan found Test Gain");
+        cmd(obj({{"cmd", "channel.mute"}, {"id", "music"}, {"mix", "monitor"}, {"mute", false}}));
+        cmd(obj({{"cmd", "channel.level"}, {"id", "music"}, {"mix", "monitor"}, {"db", 0}}));
+        for (const char* other : {"system", "chat", "game", "browser", "mic"}) cmd(obj({{"cmd", "channel.mute"}, {"id", other}, {"mix", "monitor"}, {"mute", true}}));
+        pump(300);
+        const float before = peakOver(jm::win::stubMonitorPeak, 500);
+        auto add = cmd(obj({{"cmd", "plugin.add"}, {"channel", "music"}, {"pluginId", pluginId}}));
+        CHECK(bool(add["ok"]), "add Test Gain to Music");
+        const juce::String fxUid = add["uid"];
+        pump(300);
+        const float after = peakOver(jm::win::stubMonitorPeak, 500);
+        std::printf("       music alone: %.3f, through Test Gain: %.3f\n", before, after);
+        CHECK(before > 0.2f && after > 0.1f && after < 0.15f, "plugin halves the audio");
+        auto bp = cmd(obj({{"cmd", "plugin.bypass"}, {"channel", "music"}, {"name", "Test Gain"}}), jm::Engine::Origin::Pipe);
+        CHECK(bp["label"] == "OFF", "Stream Deck bypass by name -> OFF");
+        pump(200);
+        CHECK(peakOver(jm::win::stubMonitorPeak, 400) > 0.2f, "bypassed plugin passes audio untouched");
+        cmd(obj({{"cmd", "plugin.bypass"}, {"uid", fxUid}, {"bypass", false}}));
+        CHECK(bool(cmd(obj({{"cmd", "plugin.rename"}, {"uid", fxUid}, {"newName", "Half <b>"}}))["ok"]), "rename effect");
+        CHECK(cmd(obj({{"cmd", "status"}, {"what", "plugin"}, {"id", "music"}, {"name", "Half b"}}), jm::Engine::Origin::Pipe)["label"] == "ON", "renamed effect answers to its new name");
+        auto cc = cmd(obj({{"cmd", "chain.copy"}, {"from", "music"}, {"to", "game"}}));
+        CHECK(cc["label"] == "1", "copy Music's chain onto Game");
+        CHECK(!bool(cmd(obj({{"cmd", "chain.copy"}, {"from", "music"}, {"to", "music"}}))["ok"]), "can't paste a chain onto itself");
+        auto cb = cmd(obj({{"cmd", "chain.bypass"}, {"channel", "game"}}));
+        CHECK(cb["label"] == "OFF", "bypass a whole chain");
         e.shutdown();
     }
     std::puts("persistence");
@@ -164,6 +203,13 @@ int main() {
         for (auto& c : *m["channels"].getArray())
             if (c["id"] == "chat") gameApps = juce::JSON::toString(c["apps"], true);
         CHECK(gameApps.contains("game.exe"), "app assignment survives a restart");
+        juce::String fxName;
+        for (auto& c : *m["channels"].getArray())
+            if (c["id"] == "music" && c["plugins"].size() == 1) fxName = c["plugins"][0]["name"];
+        CHECK(fxName == "Half b", "effects (and their names) survive a restart");
+        pump(300);
+        const float again = peakOver(jm::win::stubMonitorPeak, 500);
+        CHECK(again > 0.1f && again < 0.15f, "reloaded effect is processing again");
         e2.shutdown();
     }
     std::printf("\n%s (%d failure%s)\n", failures ? "FAILED" : "PASSED", failures, failures == 1 ? "" : "s");

@@ -65,7 +65,7 @@ bool flag(const var& r, const char* k, bool& out) {
 }
 
 const juce::StringArray kPipeAllowed{"channel.level", "channel.mute", "master.level", "master.mute", "app.assign", "app.cycle",
-                                     "plugin.bypass", "plugin.editor", "preset.apply", "window.show", "status"};
+                                     "plugin.bypass", "chain.bypass", "plugin.editor", "preset.apply", "window.show", "status"};
 
 struct DirtyListener final : juce::AudioProcessorListener {
     explicit DirtyListener(std::atomic<bool>& d) : dirty(d) {}
@@ -700,7 +700,7 @@ juce::var Engine::command(const juce::var& r, Origin origin) {
     }
     if (cmd == "app.assign") return cmdAppAssign(cleanExe(r["exe"].toString()), r["channel"].toString());
     if (cmd == "app.cycle") return cmdAppCycle(cleanExe(r["exe"].toString()));
-    if (cmd.startsWith("plugin.")) return cmdPlugin(cmd, r);
+    if (cmd.startsWith("plugin.") || cmd.startsWith("chain.")) return cmdPlugin(cmd, r);
     if (cmd.startsWith("preset.")) return cmdPreset(cmd, r);
     if (cmd == "status") return cmdStatus(r);
     return fail("Unknown command: " + cmd.substring(0, 40));
@@ -869,6 +869,36 @@ juce::var Engine::cmdPlugin(const String& cmd, const juce::var& r) {
         return ok();
     }
 
+    if (cmd == "chain.bypass") { // all effects on a channel on/off
+        ChannelModel* ch = model.find(r["channel"].toString());
+        if (!ch || ch->plugins.empty()) return fail("No effects on that channel");
+        bool b;
+        const bool allOff = std::all_of(ch->plugins.begin(), ch->plugins.end(), [](const PluginModel& x) { return x.bypass; });
+        const bool target = flag(r, "bypass", b) ? b : !allOff;
+        for (auto& pm : ch->plugins) pm.bypass = target;
+        changed(false);
+        return okLabel(target ? "OFF" : "ON");
+    }
+    if (cmd == "chain.copy") { // copy one channel's effects (with their settings) onto another
+        ChannelModel* from = model.find(r["from"].toString());
+        ChannelModel* to = model.find(r["to"].toString());
+        if (!from || !to) return fail("No such channel");
+        if (from == to) return fail("Pick a different channel to paste into.");
+        if (from->plugins.empty()) return fail("Nothing to copy: that channel has no effects.");
+        const bool replace = r["mode"].toString() == "replace";
+        std::vector<PluginModel> copies;
+        for (auto pm : from->plugins) {
+            if (auto it = slots.find(pm.uid); it != slots.end() && it->second->instance) pm.state = PluginHost::saveState(*it->second->instance);
+            pm.uid = newId("fx");
+            copies.push_back(std::move(pm));
+        }
+        if (replace) to->plugins.clear();
+        if (int(to->plugins.size() + copies.size()) > limits::maxPlugins) return fail("That would put more than " + String(limits::maxPlugins) + " effects on " + to->name + ".");
+        for (auto& pm : copies) to->plugins.push_back(std::move(pm));
+        changed(true);
+        return okLabel(String(int(copies.size())));
+    }
+
     // Find the slot by uid (and its channel), or by channel + plugin name for Stream Deck keys.
     ChannelModel* c = nullptr;
     PluginModel* p = nullptr;
@@ -928,6 +958,16 @@ juce::var Engine::cmdPlugin(const String& cmd, const juce::var& r) {
         p->bypass = flag(r, "bypass", b) ? b : !p->bypass;
         changed(false);
         return okLabel(p->bypass ? "OFF" : "ON");
+    }
+    if (cmd == "plugin.rename") { // custom names also work for Stream Deck keys (jmctl fx mic "De-noise")
+        const String n = cleanName(r["newName"].toString());
+        if (n.isEmpty()) return fail("Give the effect a name.");
+        for (auto& pm : c->plugins)
+            if (&pm != p && pm.name.equalsIgnoreCase(n)) return fail("This channel already has an effect called " + n);
+        p->name = n;
+        if (auto w = windows.find(p->uid); w != windows.end() && w->second) w->second->setName(n + "  |  " + c->name);
+        changed(false);
+        return ok();
     }
     if (cmd == "plugin.editor") {
         auto it = slots.find(p->uid);
