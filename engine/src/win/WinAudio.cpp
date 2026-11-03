@@ -11,6 +11,7 @@
 #include <audioclient.h>
 #include <audiopolicy.h>
 #include <avrt.h>
+#include <propkeydef.h> // DEFINE_PROPERTYKEY (not pulled in with WIN32_LEAN_AND_MEAN)
 #include <functiondiscoverykeys_devpkey.h>
 #include <mmdeviceapi.h>
 #include <mmreg.h>
