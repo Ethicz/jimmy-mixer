@@ -3,6 +3,9 @@
 #include "PluginHost.h"
 
 #ifdef _WIN32
+ #ifndef NOMINMAX
+  #define NOMINMAX // keep windows.h from defining min/max macros
+ #endif
  #include <windows.h>
  #include <avrt.h>
 #endif
