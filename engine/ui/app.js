@@ -697,9 +697,52 @@ function mixerView() {
         h("button", { class: "lmute", "data-mute": key, title: `Mute ${mx.name} output`, "aria-label": `Mute ${mx.name} output`, onclick: () => jm("master.mute", { mix: mx.id }) }, icon(L.mute ? "muted" : "speaker")))));
   }
   if (mxs.length < 5) outs.append(h("button", { class: "maddmix", onclick: addMixDialog, title: "Add a mix, like one for Discord without music, or a VOD track" }, icon("plus"), h("span", { text: "Add mix" })));
-  wrap.append(strips, outs);
+  // The mixes live in a drawer on the right. Closed, a slim bar keeps each mix's meter and mute in view.
+  const pinned = !!drawer.pinned;
+  const rail = h("div", { class: "mrail" },
+    h("button", { class: "mrail-open", title: `${pinned ? "Mixes are pinned open" : "Show mixes"}\nCtrl+M`, "aria-label": "Show mixes", "aria-expanded": String(pinned || drawer.open), "aria-controls": "mixdrawer", onclick: () => setDrawer({ open: !drawer.open }) }, icon("chevl")),
+    ...mxs.map((mx) => {
+      const L = masterLv(mx.id), key = "master:" + mx.id;
+      return h("div", { class: "mrail-mix" + (L.mute ? " off" : ""), "data-mix": mx.id, style: { "--ch": "#7c8cff" } },
+        h("button", { class: "mrail-who", title: `${mx.name}\nClick to show the mixes`, onclick: () => setDrawer({ open: true }) }, icon(mx.icon || "broadcast"), h("span", { text: mx.short || mx.name.slice(0, 2) })),
+        h("div", { class: "mrail-meter" }, meterEl(key, false, (pk) => (pk <= 0.000001 ? 0 : dbToPos(20 * Math.log10(pk))))),
+        h("button", { class: "lmute", "data-mute": key, title: `Mute ${mx.name} output`, "aria-label": `Mute ${mx.name} output`, onclick: () => jm("master.mute", { mix: mx.id }) }, icon(L.mute ? "muted" : "speaker")));
+    }));
+  const dhead = h("div", { class: "mdhead" }, h("b", { text: "Mixes" }), h("span", { class: "grow" }),
+    iconButton("pin", pinned ? "Unpin: slide the mixes away when you're done" : "Pin open: keep the mixes beside the channels", () => setDrawer({ pinned: !pinned, open: false }), { pressed: pinned }),
+    pinned ? null : iconButton("chevr", "Hide mixes (Esc)", () => setDrawer({ open: false })));
+  const panelEl = h("div", { class: "mdrawer", id: "mixdrawer", role: pinned ? "region" : "dialog", "aria-label": "Mixes" }, dhead, outs);
+  wrap.classList.toggle("pinned", pinned);
+  wrap.classList.toggle("dopen", !pinned && !!drawer.open);
+  wrap.append(...[strips, pinned ? null : rail, panelEl].filter(Boolean));
   return wrap;
 }
+// ---- the mixes drawer --------------------------------------------------------------------------------
+const drawer = { open: false, pinned: !!pref.get("mixPinned", false) };
+function setDrawer(ch) {
+  Object.assign(drawer, ch);
+  if ("pinned" in ch) { pref.set("mixPinned", drawer.pinned); boardSig = ""; render(); return; }
+  const w = document.querySelector(".mixer");
+  if (w) {
+    w.classList.toggle("dopen", !drawer.pinned && drawer.open);
+    const b = w.querySelector(".mrail-open");
+    if (b) b.setAttribute("aria-expanded", String(drawer.open));
+    if (drawer.open) setTimeout(() => { const f = w.querySelector(".mdrawer button, .mdrawer [tabindex]"); if (f) f.focus(); }, 180);
+  }
+}
+document.addEventListener("keydown", (e) => {
+  if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "m" && page === "mixer" && view === "mixer") { e.preventDefault(); if (drawer.pinned) setDrawer({ pinned: false, open: false }); else setDrawer({ open: !drawer.open }); return; }
+  if (e.key === "Escape" && drawer.open && !drawer.pinned && !openMenuEl && !appsPop && $("modalBack").classList.contains("hidden")) { e.stopPropagation(); setDrawer({ open: false }); const b = document.querySelector(".mrail-open"); if (b) b.focus(); }
+}, true);
+// A click outside the open drawer only closes it, so it never moves a fader by accident.
+document.addEventListener("pointerdown", (e) => {
+  if (!drawer.open || drawer.pinned || e.button !== 0) return;
+  const t = e.target;
+  if (!t.closest || t.closest(".mdrawer, .mrail, .menu, .modal-back, .apop, .toast, .tip")) return;
+  e.preventDefault();
+  e.stopPropagation();
+  setDrawer({ open: false });
+}, true);
 /** Puts a channel before position `before` (0 = first, channels.length = last). */
 function moveChannel(id, before) {
   const from = S.model.channels.findIndex((x) => x.id === id);

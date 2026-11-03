@@ -12,7 +12,7 @@ const ICONS = {
   alert: "alert-triangle", bars: "chart-bar", power: "power", link: "link", check: "check", copy: "copy", paste: "clipboard",
   rows: "list", console: "layout-columns", apps: "layout-grid", output: "arrow-bar-right", search: "search",
   library: "layout-list", info: "info-circle", sliders: "adjustments", plug: "plug-connected", move: "arrow-right",
-  done: "circle-check", learn: "hand-finger", fxwave: "wave-square", knobs: "adjustments-alt", knob: "brightness-half", button: "circle-dot", keys: "keyboard",
+  done: "circle-check", learn: "hand-finger", fxwave: "wave-square", knobs: "adjustments-alt", pin: "pin", knob: "brightness-half", button: "circle-dot", keys: "keyboard",
   // extra channel icons
   headset: "headset", playlist: "playlist", vinyl: "vinyl", movie: "movie", tv: "device-tv", radio: "radio",
   wave: "wave-sine", guitar: "guitar-pick", piano: "piano", bell: "bell", sparkles: "sparkles", ear: "ear",
