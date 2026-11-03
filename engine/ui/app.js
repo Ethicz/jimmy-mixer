@@ -144,8 +144,17 @@ function dbToPos(db) {
   return 1;
 }
 const clampDb = (d) => Math.min(MAX_DB, Math.max(MIN_DB, Math.round(d * 2) / 2));
-const fmtDb = (db) => (db <= MIN_DB ? "-inf" : (db > 0 ? "+" : "") + db.toFixed(1)) + " dB";
-const fmtVal = (db) => (db <= MIN_DB ? "-inf" : (db > 0 ? "+" : "") + db.toFixed(1));
+// Real minus signs and an infinity for "off", like a hardware mixer's display.
+const signed = (v) => (v > 0 ? "+" : v < 0 ? "\u2212" : "") + Math.abs(v).toFixed(1);
+const fmtDb = (db) => (db <= MIN_DB ? "\u2212\u221E" : signed(db)) + " dB";
+const fmtVal = (db) => (db <= MIN_DB ? "\u2212\u221E" : signed(db));
+/** Reads a level someone typed: "-6", "−6 dB", "+3", "inf". */
+function parseDb(t) {
+  const s = String(t).trim().toLowerCase().replace(/\u2212/g, "-").replace(/db$/, "").trim();
+  if (/^-?(inf|\u221e|off)$/.test(s)) return MIN_DB;
+  const v = Number(s);
+  return Number.isFinite(v) ? clampDb(Math.round(v * 10) / 10) : null;
+}
 const peakToPos = (pk) => (pk <= 0.000001 ? 0 : Math.min(1, Math.max(0, (20 * Math.log10(pk) + 60) / 60)));
 
 // ============================================================================ state
@@ -241,13 +250,33 @@ function makeFader({ key, label, horizontal, onSet, scale, variant }) {
   if (!horizontal && scale) parts.unshift(h("div", { class: "scale", "aria-hidden": "true" },
     ...SCALE_MARKS.map((d) => h("span", { class: d === 0 ? "u" : "", style: { "--p": dbToPos(d).toFixed(4) }, text: d === -60 ? "\u221E" : d > 0 ? "+" + d : String(d) }))));
   parts.push(h("div", { class: "meter" }, meterEl(key, horizontal, variant === "track" ? (pk) => (pk <= 0.000001 ? 0 : dbToPos(20 * Math.log10(pk))) : null)), cap);
-  const el = h("div", { class: variant === "track" ? "lf" : horizontal ? "hf" : "vf", tabindex: 0, role: "slider", "aria-label": label, "aria-orientation": horizontal ? "horizontal" : "vertical", "aria-valuemin": MIN_DB, "aria-valuemax": MAX_DB, title: `${label}. Drag the cap. Shift: fine. Double-click: 0 dB.` }, ...parts);
-  const readout = h("div", { class: "val" });
+  const el = h("div", { class: variant === "track" ? "lf" : horizontal ? "hf" : "vf", tabindex: 0, role: "slider", "aria-label": label, "aria-orientation": horizontal ? "horizontal" : "vertical", "aria-valuemin": MIN_DB, "aria-valuemax": MAX_DB, title: `${label}\nDrag, scroll or use the arrow keys. Shift for fine moves, double-click for 0 dB.` }, ...parts);
+  const readout = h("div", { class: "val", title: "Click to type a level", role: "button", tabindex: "0", "aria-label": `Type a level for ${label}` });
   let value = 0, drag = null, lastSent = 0, timer = null;
+  const typeLevel = () => {
+    if (readout.querySelector("input")) return;
+    const inp = h("input", { class: "valedit", value: value <= MIN_DB ? "-inf" : value.toFixed(1), "aria-label": `Level for ${label} in dB`, spellcheck: "false" });
+    let done = false;
+    const finish = (keep) => {
+      if (done) return;
+      done = true;
+      const v = keep ? parseDb(inp.value) : null;
+      readout.textContent = fmtVal(value); // the text box goes first, so the new value can show
+      if (v !== null) send(v, true);
+      else if (keep && inp.value.trim()) toast("Type a level like -6 or +3");
+    };
+    inp.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") { finish(true); readout.focus(); } if (e.key === "Escape") { finish(false); readout.focus(); } });
+    inp.addEventListener("blur", () => finish(true));
+    readout.replaceChildren(inp);
+    inp.focus();
+    inp.select();
+  };
+  readout.addEventListener("click", typeLevel);
+  readout.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); typeLevel(); } });
   function show(db) {
     const p = dbToPos(db);
     el.style.setProperty("--p", p.toFixed(4));
-    readout.textContent = fmtVal(db);
+    if (!readout.querySelector("input")) readout.textContent = fmtVal(db);
     el.setAttribute("aria-valuenow", db);
     el.setAttribute("aria-valuetext", fmtDb(db));
   }
@@ -374,12 +403,13 @@ function renderDiscover() {
 function renderNav() {
   if (!$("mark").firstChild) {
     $("mark").append(icon("bars"));
-    $("navMixer").append(icon("rows"));
-    $("navEffects").append(icon("fx"));
+    $("navMixer").append(icon("sliders"));
+    $("navEffects").append(icon("fxwave"));
     $("navSettings").append(icon("gear"));
     $("navMixer").onclick = () => go("mixer");
     $("navEffects").onclick = () => go("effects");
-    $("navSettings").onclick = openSettings;
+    $("navSettings").onclick = () => openSettings();
+    $("navSettings").title = "Settings (Ctrl+,)";
   }
   $("navMixer").classList.toggle("on", page === "mixer");
   $("navEffects").classList.toggle("on", page === "effects");
@@ -398,8 +428,8 @@ function renderTop() {
   $("presets").replaceChildren(...[
     h("span", { class: "lbl", text: "Preset" }),
     dropdown(opts, S.model.activePreset || "", (v) => v && jm("preset.apply", { id: v }), { label: "Preset", cls: "preset-dd" }),
-    S.presetModified && active ? h("span", { class: "edited", title: "Changed since the preset was saved", text: "Modified" }) : null,
-    active ? button("Save", () => jm("preset.save", { id: active.id }).then((r) => r.ok && toast(`Saved ${active.name}`)), { disabled: !S.presetModified }) : null,
+    S.presetModified && active ? h("span", { class: "edited", title: `Changed since ${active.name} was saved` }, h("i"), "Unsaved changes") : null,
+    active ? button("Save", savePreset, { disabled: !S.presetModified, appearance: S.presetModified ? "primary" : "secondary", title: "Save (Ctrl+S)" }) : null,
     button("Save as...", () => askName("Save as new preset", "Saves levels, mutes, effects with their settings, and app routing. Applying a preset never changes your mic mute.", "", (name) => jm("preset.save", { name }).then((r) => r.ok && toast(`Saved ${name}`)))),
     active ? iconButton("dots", "Rename or delete preset", (e) => presetMenu(e, active)) : null,
   ].filter(Boolean));
@@ -593,7 +623,13 @@ function channelSub(c) {
     return c.kind === "system" ? "Everything else" : "";
   }
   if (c.status !== "ok") return c.status;
-  return deviceName(c.kind === "input" ? "capture" : "render", c.device) || "No device";
+  return shortDevice(deviceName(c.kind === "input" ? "capture" : "render", c.device)) || "No device";
+}
+/** "Microphone (2- RODECaster Duo Main Multitrack)" -> "RODECaster Duo Main Multitrack": the part that says which device. */
+function shortDevice(name) {
+  if (!name) return "";
+  const m = /^(.*?)\s*\((.+)\)\s*$/.exec(name);
+  return (m ? m[2] : name).replace(/^\d+-\s*/, "").trim();
 }
 /** One mix's fader for a channel: the track is the volume, the bright bar inside it is the live level. */
 function levelCol(key, label, mx, value, muted, onSet, onMute) {
@@ -619,11 +655,11 @@ function mixerView() {
       h("div", { class: "mwho" },
         h("button", { class: "mtile", title: `${c.name}: settings`, "aria-label": `${c.name} settings`, onclick: settings }, icon(c.icon)),
         h("span", { class: "mtext" },
-          h("button", { class: "mname", title: `${c.name}: settings`, onclick: settings, text: c.name }),
+          h("button", { class: "mname", title: `${c.name}\nClick for channel settings`, onclick: settings, text: c.name }),
           hasApps
-            ? h("button", { class: "mapps", "aria-haspopup": "dialog", "aria-expanded": String(!!(appsPop && appsPop.id === c.id)), title: `Apps in ${c.name}`, "aria-label": `Show the apps in ${c.name}`, onclick: (e) => openAppsPop(e, c) },
+            ? h("button", { class: "mapps", "aria-haspopup": "dialog", "aria-expanded": String(!!(appsPop && appsPop.id === c.id)), title: playing.length ? `Playing: ${playing.map((a) => a.name).join(", ")}\nClick for all apps on ${c.name}` : `Apps on ${c.name}`, "aria-label": `Show the apps in ${c.name}`, onclick: (e) => openAppsPop(e, c) },
                 ...playing.slice(0, 3).map((a) => appIcon(a.exe)), h("span", { text: sub || "No apps" }), icon("chev"))
-            : h("small", { class: c.status !== "ok" && (c.kind === "input" || c.kind === "loopback") ? "bad" : "", text: sub }))),
+            : h("small", { class: c.status !== "ok" && (c.kind === "input" || c.kind === "loopback") ? "bad" : "", text: sub, title: c.status !== "ok" ? c.status : deviceName(c.kind === "input" ? "capture" : "render", c.device) || "" }))),
       h("button", { class: "mall" + (allMuted ? " on" : ""), "data-muteall": c.id, title: allMuted ? `Unmute ${c.name} everywhere` : `Mute ${c.name} everywhere`, "aria-label": `Mute ${c.name} everywhere`, "aria-pressed": String(allMuted),
         onclick: () => jm("channel.mute", { id: c.id, mix: "all", mute: !mxs.every((mx) => lv(S.model.channels.find((x) => x.id === c.id) || c, mx.id).mute) }) }, icon(allMuted ? "muted" : "speaker")));
     const linked = links.has(c.id);
@@ -1056,8 +1092,12 @@ function renderFxPanel(box) {
     list.append(insertRow(c, p, i));
     if (p.builtin && fxOpen === p.uid) { const ed = editorFor(p); if (ed) list.append(h("li", { class: "edrow" }, ed.el)); }
   });
-  list.append(h("li", { class: "ins empty" }, h("span", { class: "n", text: String(c.plugins.length + 1) }),
-    button("Add effect", () => { picking = !picking || insertAt !== null; insertAt = null; panelSig = ""; renderPanel(); }, { appearance: "subtle", ic: "plus" })));
+  const addFx = () => { picking = !picking || insertAt !== null; insertAt = null; panelSig = ""; renderPanel(); };
+  list.append(c.plugins.length
+    ? h("li", { class: "ins empty" }, h("span", { class: "n", text: String(c.plugins.length + 1) }), button("Add effect", addFx, { appearance: "subtle", ic: "plus" }))
+    : h("li", { class: "fxnone" }, icon("fxwave"), h("b", { text: `No effects on ${c.name} yet` }),
+        h("span", { text: c.kind === "input" ? "Start with Noise removal, then EQ and a Compressor." : "Add an EQ or a Limiter to shape and tame this channel." }),
+        button("Add effect", addFx, { appearance: "primary", ic: "plus" })));
   body.append(list);
   if (picking) body.append(pickerEl(c));
   body.append(h("div", { class: "sends" }, ...mixList().flatMap((mx) => [h("span", { text: `To ${mx.name}` }), h("b", { text: lv(c, mx.id).mute ? "Muted" : fmtDb(lv(c, mx.id).db) })])));
@@ -1168,7 +1208,7 @@ function renderEffectsPage() {
     tb.append(h("tr", {},
       h("td", { text: p.name }), h("td", { class: "dimc", text: p.vendor }), h("td", { class: "dimc", text: pluginType(p) }),
       h("td", { class: "users" }, ...users.map((c) => h("span", { class: "uchip", style: { "--ch": c.color } }, h("i", { class: "dot" }), c.name))),
-      h("td", {}, button("Add to...", (e) => menu(e, [{ header: `Add ${p.name} to` }, ...S.model.channels.map((c) => [null, c.name, () => jm("plugin.add", { channel: c.id, pluginId: p.id }).then((r) => r.ok && toast(`Added to ${c.name}`))])]), { appearance: "subtle" }))));
+      h("td", {}, button("Add to...", (e) => menu(e, [{ header: `Add ${p.name} to` }, ...S.model.channels.map((c) => [c.icon, c.name, () => jm("plugin.add", { channel: c.id, pluginId: p.id }).then((r) => r.ok && toast(`Added ${p.name} to ${c.name}`))])]), { appearance: "secondary", ic: "plus" }))));
   }
   table.append(tb);
   const pg = $("page");
@@ -1181,7 +1221,11 @@ function renderEffectsPage() {
 
 // ============================================================================ dialogs
 function modal(...content) {
-  $("modal").replaceChildren(...content.filter(Boolean));
+  const items = content.filter(Boolean);
+  // A dialog's title gets a close button beside it, like every Windows dialog.
+  if (items[0] && items[0].tagName === "H2") items[0] = h("div", { class: "mtitlebar" }, items[0], iconButton("x", "Close (Esc)", closeModal));
+  $("modal").replaceChildren(...items);
+  $("modal").setAttribute("aria-label", items[0] && items[0].textContent ? items[0].textContent : "Dialog");
   $("modalBack").classList.remove("hidden");
 }
 function closeModal() {
@@ -1198,6 +1242,77 @@ document.addEventListener("keydown", (e) => {
   if (!$("modalBack").classList.contains("hidden")) return closeModal();
   if (panel) closePanel();
 });
+// ---- desktop-app behaviour ---------------------------------------------------------------------
+// The window is a web view; these keep it feeling (and behaving) like a normal Windows app.
+function savePreset() {
+  const active = S.presets.find((p) => p.id === S.model.activePreset);
+  if (!active) return;
+  jm("preset.save", { id: active.id }).then((r) => r.ok && toast(`Saved ${active.name}`));
+}
+const editable = (t) => t && t.closest && t.closest("input, textarea, fluent-text-input, [contenteditable='true'], .midilog, .selectable");
+document.addEventListener("keydown", (e) => {
+  const k = e.key.toLowerCase();
+  // shortcuts
+  if (e.ctrlKey && !e.shiftKey && !e.altKey && k === "s") { e.preventDefault(); if (S && S.presetModified) savePreset(); return; }
+  if (e.ctrlKey && !e.shiftKey && !e.altKey && k === ",") { e.preventDefault(); if (!settingsOpen) openSettings(); return; }
+  // browser keys that make no sense here: reload, print, find, zoom, save page, view source, history
+  if (e.key === "F5" || e.key === "F7" || e.key === "F12" && !e.ctrlKey ||
+      e.ctrlKey && ["r", "p", "f", "g", "u", "h", "j", "=", "+", "-", "0"].includes(k) ||
+      e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight") && !e.target.closest(".mstrip") && !editable(e.target) ||
+      e.key === "BrowserBack" || e.key === "BrowserForward") e.preventDefault();
+}, true);
+// no browser menu (Back, Reload, Inspect...) on right-click; text fields keep cut/copy/paste
+document.addEventListener("contextmenu", (e) => { if (!editable(e.target)) e.preventDefault(); });
+// Ctrl+wheel would zoom the whole window
+addEventListener("wheel", (e) => { if (e.ctrlKey) e.preventDefault(); }, { passive: false });
+// Dropping a file or link on the window would navigate it away from the app: only our own drags are allowed.
+const ownDrag = (e) => [...(e.dataTransfer ? e.dataTransfer.types : [])].some((t) => t.startsWith("text/x-jm-"));
+document.addEventListener("dragover", (e) => { if (!ownDrag(e)) { e.preventDefault(); e.dataTransfer.dropEffect = "none"; } });
+document.addEventListener("drop", (e) => { if (!ownDrag(e)) e.preventDefault(); });
+
+// ---- tooltips ---------------------------------------------------------------------------------------
+// Quick, styled tooltips instead of the browser's slow plain ones. Anything with a title gets one; the title
+// moves to data-tip while the pointer is over it, so the browser's own tooltip never shows as well.
+const tip = { el: null, target: null, timer: 0, shownAt: 0 };
+function hideTip() {
+  clearTimeout(tip.timer);
+  if (tip.target && tip.target.dataset.tip && !tip.target.hasAttribute("title")) tip.target.setAttribute("title", tip.target.dataset.tip);
+  if (tip.target) delete tip.target.dataset.tip;
+  if (tip.el) tip.el.classList.remove("on");
+  tip.target = null;
+}
+function showTip(t) {
+  if (!t.isConnected || !t.dataset.tip) return;
+  if (!tip.el) { tip.el = h("div", { class: "tip", role: "tooltip" }); document.body.append(tip.el); }
+  const [first, ...rest] = t.dataset.tip.split("\n");
+  tip.el.replaceChildren(h("span", { text: first }), ...rest.map((line) => h("small", { text: line })));
+  tip.el.style.left = "0px"; tip.el.style.top = "0px";
+  tip.el.classList.add("on");
+  const r = t.getBoundingClientRect(), m = tip.el.getBoundingClientRect();
+  let y = r.bottom + 6;
+  if (y + m.height > innerHeight - 6) y = r.top - m.height - 6;
+  const x = Math.max(6, Math.min(r.left + r.width / 2 - m.width / 2, innerWidth - m.width - 6));
+  tip.el.style.left = x + "px"; tip.el.style.top = Math.max(6, y) + "px";
+  tip.shownAt = performance.now();
+}
+document.addEventListener("pointerover", (e) => {
+  if (e.pointerType === "touch") return;
+  const t = e.target.closest && e.target.closest("[title], [data-tip]");
+  if (t === tip.target) return;
+  hideTip();
+  if (!t || !t.getAttribute("title") && !t.dataset.tip) return;
+  if (t.matches(".wiz *, fluent-option, option")) return;
+  tip.target = t;
+  if (t.hasAttribute("title")) { t.dataset.tip = t.getAttribute("title"); t.removeAttribute("title"); }
+  const quick = tip.el && tip.el.classList.contains("on") || performance.now() - tip.shownAt < 400;
+  tip.timer = setTimeout(() => showTip(t), quick ? 60 : 450);
+});
+document.addEventListener("pointerout", (e) => { if (tip.target && !tip.target.contains(e.relatedTarget)) hideTip(); });
+document.addEventListener("pointerdown", hideTip, true);
+document.addEventListener("wheel", hideTip, { passive: true });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideTip(); });
+addEventListener("blur", hideTip);
+
 const actions = (...btns) => h("div", { class: "actions" }, ...btns);
 function field(label, hint, control) { return h("div", { class: "field" }, h("label", { text: label }), control, hint ? h("div", { class: "hint", text: hint }) : null); }
 function askName(title, lead, value, done) {
@@ -1270,7 +1385,7 @@ function openEditChannel(c) {
 const SETTINGS_PAGES = [
   { id: "devices", name: "Devices", ic: "speaker", lead: "Where sound comes from and where each mix goes." },
   { id: "audio", name: "Audio", ic: "wave", lead: "How the mixer processes sound." },
-  { id: "controls", name: "Hardware controls", ic: "sliders", lead: "Faders, buttons and knobs on your gear, mapped to the mixer." },
+  { id: "controls", name: "Hardware controls", ic: "knobs", lead: "Faders, buttons and knobs on your gear, mapped to the mixer." },
   { id: "streamdeck", name: "Stream Deck", ic: "apps", lead: "Jimmy Mixer's keys and dials in the Stream Deck app." },
   { id: "general", name: "General", ic: "gear", lead: "Startup and how new apps are handled." },
   { id: "backup", name: "Backup", ic: "save", lead: "Your whole setup as one file." },
@@ -1600,7 +1715,7 @@ function controlsBody() {
       h("h4", { class: "hrow" }, h("span", { text: maps.length ? `Your controls (${maps.length})` : "Your controls" }), h("span", { class: "grow" }),
         ctl.waiting ? null : button(maps.length ? "Add controls" : "Add your first control", () => { ctl.session = { added: [] }; startLearn(); }, { appearance: "primary", ic: "plus" })),
       maps.length ? h("div", { class: "mcards" }, ...cards)
-        : h("div", { class: "empty" }, icon("sliders"), h("div", { class: "sname", text: "No controls yet" }), h("div", { class: "shint", text: "Click Add your first control, then touch faders, knobs and buttons one after another. Each one gets its own job." }))),
+        : h("div", { class: "cempty" }, icon("knobs"), h("div", { class: "sname", text: "No controls yet" }), h("div", { class: "shint", text: "Click Add your first control, then touch faders, knobs and buttons one after another. Each one gets its own job." }))),
       sgroup("What your devices are sending",
         h("div", { class: "midilog flat" }, ...(ctl.log.length ? ctl.log.map((x) => h("div", { text: `${x.device}: ${ctlName(x)} = ${x.value}` })) : [h("span", { class: "hint", text: "Touch a control on any connected device. If nothing appears here, it isn't sending anything for that control." })]))),
       ...connectionsSection());
