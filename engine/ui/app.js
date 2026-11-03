@@ -1213,7 +1213,7 @@ function onProbe(d) {
 // ============================================================================ hardware controllers (MIDI)
 var ctl = null; // { log: [], learn: null | msg, waiting, sig } (var: closeModal reads it and is declared earlier)
 const ACTIONS = [["level", "Volume (fader or knob)"], ["mute", "Mute"], ["preset", "Apply preset"], ["fx", "Effects on/off"], ["switch", "Output switch"]];
-const ctlName = (m) => `${m.type === "note" ? "Note" : "CC"} ${m.number}, channel ${m.channel}`;
+const ctlName = (m) => (m.type === "usb" ? `Fader (Duo channel ${m.number})` : m.type === "usbmute" ? `Mute button (Duo channel ${m.number})` : `${m.type === "note" ? "Note" : "CC"} ${m.number}, channel ${m.channel}`);
 function describeMap(mm) {
   const c = S.model.channels.find((x) => x.id === mm.target);
   const mxName = mm.mix === "all" ? "everywhere" : (mixList().find((x) => x.id === mm.mix) || { name: mm.mix }).name;
@@ -1240,7 +1240,7 @@ function drawControllers() {
     busy.length ? h("p", { class: "wiz-warn", text: `Can't listen to ${busy.join(", ")}: another app is using it. Windows lets only one app open a MIDI device at a time. Close the other app (a Stream Deck plugin for your RØDECaster, Bitfocus Companion, or a DAW) and it connects by itself within a few seconds.` }) : null];
   if (ctl.learn) {
     const m = ctl.learn;
-    let action = m.type === "cc" && m.value > 1 && m.value < 127 ? "level" : "mute";
+    let action = m.type === "usb" || (m.type === "cc" && m.value > 1 && m.value < 127) ? "level" : "mute";
     const form = h("div");
     const drawForm = () => {
       const chOpts = [{ value: "__master", text: "A mix's output" }, ...S.model.channels.map((c) => ({ value: c.id, text: c.name }))];

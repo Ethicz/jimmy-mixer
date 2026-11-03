@@ -2,7 +2,9 @@
 // Drives the real Engine through command() exactly like the UI does and checks the audio that comes out.
 #include <JuceHeader.h>
 
+#include <cstring>
 #include "Engine.h"
+#include "DuoProtocol.h"
 #include "Sandbox.h"
 
 namespace jm::win {
@@ -556,6 +558,73 @@ int main(int argc, char** argv) {
                     if (c["id"] == "music") db = double(c["monitor"]["db"]);
                 CHECK(std::abs(db) < 0.6, "other devices don't trigger it");
                 CHECK(bool(cmd(obj({{"cmd", "midi.unmap"}, {"index", 0}}))["ok"]) && e.view()["model"]["midiMaps"].size() == 1, "mappings can be removed");
+                cmd(obj({{"cmd", "midi.unmap"}, {"index", 0}}));
+            }
+            std::puts("RODECaster faders over USB");
+            {
+                // Real reports from a RODECaster Duo (DuoProbe log): fader 1 at 80/127, then its mute on.
+                const uint8_t fader[] = {0x04, 0x2D, 0, 0, 0, 0x01, 0x01, 0x01, 0x01, 0x4F, 'm', 'i', 'x', 'L', 'e', 'v', 'e', 'l', 'W', 'i', 't', 'h', 'A', 'n', 'c', 'h', 'o', 'r',
+                                         0x00, 0x01, 0x13, 0x05, '0', '.', '6', '2', '9', '9', '2', '1', '|', '0', '.', '6', '2', '9', '9', '2', '1', 0x00, 0, 0, 0, 0};
+                jm::duo::Prop p;
+                CHECK(jm::duo::parse(fader, sizeof(fader), p) && p.name == "mixLevelWithAnchor" && p.path.size() == 1 && p.path[0] == 0x4F && p.text == "0.629921|0.629921", "a fader report parses");
+                auto ev = jm::duo::interpret(p);
+                CHECK(ev.kind == jm::duo::Event::Fader && ev.node == 0x4F && ev.value == 80, "and means fader at 80 of 127");
+                const uint8_t twoByte[] = {0x04, 0x2E, 0, 0, 0, 0x01, 0x01, 0x01, 0x02, 0x05, 0x01, 'm', 'i', 'x', 'L', 'e', 'v', 'e', 'l', 'W', 'i', 't', 'h', 'A', 'n', 'c', 'h', 'o', 'r',
+                                           0x00, 0x01, 0x13, 0x05, '0', '.', '7', '7', '1', '6', '5', '4', '|', '0', '.', '7', '7', '1', '6', '5', '4', 0x00, 0, 0};
+                CHECK(jm::duo::parse(twoByte, sizeof(twoByte), p) && p.path[0] == 0x105 && jm::duo::interpret(p).value == 98, "two-byte channel ids parse");
+                const uint8_t mute[] = {0x04, 0x10, 0, 0, 0, 0x01, 0x01, 0x01, 0x01, 0x4F, 'm', 'i', 'x', 'M', 'u', 't', 'e', 0x00, 0x01, 0x01, 0x02, 0, 0, 0};
+                CHECK(jm::duo::parse(mute, sizeof(mute), p) && jm::duo::interpret(p).kind == jm::duo::Event::Mute && jm::duo::interpret(p).value == 127, "a mute report parses (02 = muted)");
+                const uint8_t pressed[] = {0x04, 0x15, 0, 0, 0, 0x01, 0x01, 0x02, 0x00, 0x01, 0x53, 'm', 'u', 't', 'e', 'P', 'r', 'e', 's', 's', 'e', 'd', 0x00, 0x01, 0x01, 0x02, 0};
+                CHECK(jm::duo::parse(pressed, sizeof(pressed), p) && jm::duo::interpret(p).kind == jm::duo::Event::None, "other properties are ignored");
+                uint8_t bad[sizeof(fader)];
+                std::memcpy(bad, fader, sizeof(fader));
+                bad[1] = 0xFF; // claims more bytes than there are
+                CHECK(!jm::duo::parse(bad, sizeof(bad), p), "truncated or malformed reports are rejected");
+                std::memcpy(bad, fader, sizeof(fader));
+                bad[12] = 0x01; // junk in the name
+                CHECK(!jm::duo::parse(bad, sizeof(bad), p), "and so are ones with junk in the name");
+                jm::duo::Grouper g;
+                int reported = 0;
+                for (uint32_t n = 0x4F; n <= 0x5B; ++n) reported += g.take({jm::duo::Event::Fader, n, 80}, 1000) ? 1 : 0;
+                reported += g.take({jm::duo::Event::Fader, 0x4F, 81}, 1016) ? 1 : 0;
+                CHECK(reported == 2, "one fader move (13 mix sends) counts once per step");
+
+                const char* duoDev = "RODECaster Duo (USB)";
+                auto mp = [&](const char* type, int num, const char* action, const char* target, const char* mixv) {
+                    return cmd(obj({{"cmd", "midi.map"}, {"map", obj({{"device", duoDev}, {"type", type}, {"channel", 1}, {"number", num}, {"action", action}, {"target", target}, {"mix", mixv}})}}));
+                };
+                CHECK(bool(mp("usb", 0xEB, "level", "music", "monitor")["ok"]), "map Duo fader 2 (channel id 235) to Music in Me");
+                CHECK(bool(mp("usbmute", 0xEB, "mute", "music", "all")["ok"]), "and its mute button");
+                auto maps = e.view()["model"]["midiMaps"];
+                bool kept = false;
+                for (auto& m : *maps.getArray()) kept = kept || (m["type"] == "usb" && int(m["number"]) == 0xEB);
+                CHECK(kept, "channel ids above 127 are kept");
+                e.injectMidi(duoDev, 2, 1, 0xEB, 30);
+                e.injectMidi(duoDev, 2, 1, 0xEB, 99);
+                pump(150);
+                auto mv = e.view();
+                double db = -99;
+                for (auto& c : *mv["model"]["channels"].getArray())
+                    if (c["id"] == "music") db = double(c["monitor"]["db"]);
+                CHECK(std::abs(db) < 0.6, "the Duo fader at 99 of 127 puts Music at about 0 dB");
+                auto musicMuted = [&] {
+                    bool m = false;
+                    const var v = e.view(); // keep the view alive while looping over it
+                    for (auto& c : *v["model"]["channels"].getArray())
+                        if (c["id"] == "music") m = bool(c["monitor"]["mute"]) && bool(c["stream"]["mute"]);
+                    return m;
+                };
+                cmd(obj({{"cmd", "channel.mute"}, {"id", "music"}, {"mix", "all"}, {"mute", false}}));
+                e.injectMidi(duoDev, 3, 1, 0xEB, 127);
+                pump(150);
+                CHECK(musicMuted(), "the Duo's mute turns Music off everywhere");
+                e.injectMidi(duoDev, 3, 1, 0xEB, 127); // the Duo says it's still muted: stays muted (follows, doesn't toggle)
+                pump(150);
+                CHECK(musicMuted(), "a repeated muted state doesn't flip it back");
+                e.injectMidi(duoDev, 3, 1, 0xEB, 0);
+                pump(150);
+                CHECK(!musicMuted(), "unmuting on the Duo unmutes it");
+                cmd(obj({{"cmd", "midi.unmap"}, {"index", 0}}));
                 cmd(obj({{"cmd", "midi.unmap"}, {"index", 0}}));
             }
             CHECK(!bool(cmd(obj({{"cmd", "mix.remove"}, {"mix", "stream"}}))["ok"]), "Stream can't be removed");

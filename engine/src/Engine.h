@@ -13,6 +13,7 @@
 #include "PluginHost.h"
 #include "Sandbox.h"
 #include "win/WinAudio.h"
+#include "win/DuoHid.h"
 
 namespace jm {
 
@@ -33,7 +34,7 @@ public:
     std::function<void(const juce::String& event, const juce::var& data)> emit;
     std::function<void()> showWindow;
     void setMetersWanted(bool on) { metersWanted = on; }
-    /** Tests: pretend a MIDI message arrived from `device` (type 0 CC, 1 note). */
+    /** Tests: pretend a MIDI message arrived from `device` (type 0 CC, 1 note, 2 RODECaster USB fader, 3 its mute). */
     void injectMidi(const juce::String& device, int type, int channel, int number, int value) {
         std::lock_guard<std::mutex> l(midiIn.lock);
         midiIn.queue.push_back({device, type, channel, number, value});
@@ -177,6 +178,8 @@ private:
     juce::StringArray midiOpenIds; // inputs we have open
     juce::StringArray midiBusy;    // found but couldn't be opened (another app holds them; Windows MIDI ports are one-app-at-a-time)
     uint32_t lastMidiScan = 0;
+    std::unique_ptr<win::DuoHid> duoHid; // RODECaster faders and mutes over USB (read-only)
+    bool duoConnected = false;
     bool midiLearn = false, midiMonitor = false;
     void scanMidi();
     void handleMidi();

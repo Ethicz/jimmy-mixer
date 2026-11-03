@@ -76,9 +76,9 @@ struct MixDef {
 /** A hardware control (MIDI, e.g. a RØDECaster button or fader) bound to a mixer action. */
 struct MidiMap {
     juce::String device;    // MIDI input name ("" = any)
-    int type = 0;           // 0 control change, 1 note
+    int type = 0;           // 0 control change, 1 note, 2 RODECaster USB fader, 3 RODECaster USB mute
     int channel = 1;        // 1-16
-    int number = 0;         // CC or note number 0-127
+    int number = 0;         // CC or note number 0-127 (RODECaster USB: the channel's id on the device)
     juce::String action;    // level | mute | preset | fx | switch
     juce::String target;    // channel id ("__master" for a mix output), or preset id
     juce::String mix;       // mix id, or "all" for mute everywhere

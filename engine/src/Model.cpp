@@ -246,7 +246,7 @@ bool channelFromVar(const var& v, ChannelModel& c, const juce::StringArray& mixI
 var toVar(const MidiMap& mm) {
     auto* o = new juce::DynamicObject();
     o->setProperty("device", mm.device);
-    o->setProperty("type", mm.type == 1 ? "note" : "cc");
+    o->setProperty("type", mm.type == 1 ? "note" : mm.type == 2 ? "usb" : mm.type == 3 ? "usbmute" : "cc");
     o->setProperty("channel", mm.channel);
     o->setProperty("number", mm.number);
     o->setProperty("action", mm.action);
@@ -259,9 +259,10 @@ bool midiMapFromVar(const var& v, MidiMap& mm) {
     if (!v.isObject()) return false;
     static const juce::StringArray actions{"level", "mute", "preset", "fx", "switch"};
     mm.device = v["device"].toString().substring(0, 64).removeCharacters("\r\n\t");
-    mm.type = v["type"].toString() == "note" ? 1 : 0;
+    const juce::String t = v["type"].toString();
+    mm.type = t == "note" ? 1 : t == "usb" ? 2 : t == "usbmute" ? 3 : 0;
     mm.channel = juce::jlimit(1, 16, int(v["channel"]));
-    mm.number = juce::jlimit(0, 127, int(v["number"]));
+    mm.number = juce::jlimit(0, mm.type >= 2 ? 65535 : 127, int(v["number"])); // RODECaster USB: the channel's id on the device
     mm.action = v["action"].toString();
     if (!actions.contains(mm.action)) return false;
     mm.target = v["target"].toString();
