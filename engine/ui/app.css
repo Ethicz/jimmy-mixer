@@ -302,7 +302,7 @@ fluent-divider.vdiv { height: 20px; min-height: 0; max-height: 20px; align-self:
 .app-nm b { display: block; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .app-nm small { display: block; color: var(--text-3); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 fluent-dropdown.app-dd { width: 160px; flex: none; } /* Fluent dropdowns have a 160px minimum */
-.ins fluent-checkbox { flex: none; }
+.ins :is(fluent-checkbox, fluent-switch) { flex: none; }
 .menu { border-radius: 8px; padding: 4px; }
 .menu button { height: 30px; gap: 10px; }
 .menu button svg.i { width: 16px; height: 16px; }
@@ -622,7 +622,7 @@ body {
 .steps i { border-radius: 0; }
 
 /* ---- effect editors: layout ------------------------------------------------------------------ */
-.fxc.fsw fluent-checkbox { flex: none; margin: 0; }
+.fxc.fsw :is(fluent-checkbox, fluent-switch) { flex: none; margin: 0; }
 .fxc.fsw .k, .fxc.fdd .k { flex: none; width: auto; }
 .field.trimrow { display: flex; flex-direction: row; align-items: center; gap: 18px; }
 .field.trimrow .hint { flex: 1; }
@@ -697,8 +697,8 @@ body {
 .chip.idle { border-style: solid; }
 .swatch.on { box-shadow: 0 0 0 2px var(--panel), 0 0 0 3px var(--text); }
 /* checkboxes sit before their label, the Windows convention */
-.psec .row-flex.spread:has(> fluent-checkbox) { justify-content: flex-start; }
-.psec .row-flex.spread > fluent-checkbox, .fxc.fsw > fluent-checkbox, .send > fluent-checkbox { order: -1; }
+.psec .row-flex.spread:has(> :is(fluent-checkbox, fluent-switch)) { justify-content: flex-start; }
+.psec .row-flex.spread > :is(fluent-checkbox, fluent-switch), .fxc.fsw > :is(fluent-checkbox, fluent-switch), .send > :is(fluent-checkbox, fluent-switch) { order: -1; }
 
 /* ---- gradient polish ------------------------------------------------------------------------
    Subtle top-to-bottom shading on things you press or grab, like a 2020 desktop app. Light
@@ -973,3 +973,239 @@ fluent-button[appearance="primary"]:hover { background: linear-gradient(180deg, 
 .sform .field { background: none; border: 0; padding: 0; margin: 0 0 12px; }
 fluent-text-input.port { width: 84px; }
 .credit fluent-button { white-space: nowrap; }
+
+/* =============================================================================================
+   Build 39 theme: deep navy, vivid controls.
+   The empty space stays quiet (navy surfaces, faint teal and violet light in the corners). Colour
+   and depth live on the things you touch: faders, meters, buttons, switches, tabs and channel tiles.
+   Brand gradient runs teal to violet. Channel colours are pushed brighter so each strip glows in
+   its own colour. Everything here only overrides the layers above; delete this block to go back.
+   ============================================================================================= */
+:root {
+  --teal: #22d3c5;
+  --teal-d: #0f9f96;
+  --violet: #8b5cf6;
+  --violet-d: #6a46e8;
+  --rose: #f43f6e;
+  --base: #0c1120;
+  --bg: #10172a;
+  --s1: #161e36;
+  --s2: #1c2643;
+  --s3: #25314f;
+  --s4: #2d3a5c;
+  --well: #090d19;
+  --sel: #1e2a4c;
+  --line: #212b47;
+  --line-2: #2f3b60;
+  --text: #e9edf7;
+  --text-2: #a8b2cb;
+  --text-3: #7783a1;
+  --accent: var(--teal);
+  --ok: #34d399;
+  --warn: #fbbf24;
+  --danger: var(--rose);
+  --m-green: #34d399;
+  --m-yellow: #fbbf24;
+  --m-red: #f43f5e;
+  --shadow: 0 10px 30px rgba(2, 5, 14, .55);
+  --g-brand: linear-gradient(90deg, var(--teal-d), var(--violet-d));
+  --g-brand-hover: linear-gradient(90deg, #12b3a9, #7a58f2);
+  --g-btn: linear-gradient(180deg, #24304f, #1a2340);
+  --g-btn-hover: linear-gradient(180deg, #2c3a5e, #212b4c);
+  --g-btn-down: linear-gradient(180deg, #19213c, #1f2846);
+  --g-accent: var(--g-brand);
+  --g-well: linear-gradient(180deg, #070b16, #0c1120);
+  --g-bar: linear-gradient(180deg, #0f1527, #0c1120);
+  --g-mute: linear-gradient(180deg, #fb5a83, #d11f52);
+  --glow-brand: 0 4px 16px rgba(106, 70, 232, .35), 0 2px 8px rgba(15, 159, 150, .25);
+  --glow-mute: 0 0 14px rgba(244, 63, 110, .45);
+  --bevel: inset 0 1px 0 rgba(255, 255, 255, .06);
+}
+body {
+  --colorNeutralBackground1: #1c2643;
+  --colorNeutralBackground1Hover: #25314f;
+  --colorNeutralBackground1Pressed: #2d3a5c;
+  --colorNeutralBackground1Selected: #25314f;
+  --colorNeutralBackground2: #161e36;
+  --colorNeutralBackground3: #10172a;
+  --colorNeutralStroke1: #34416a;
+  --colorNeutralStroke1Hover: #45548a;
+  --colorNeutralStroke1Pressed: #34416a;
+  --colorNeutralStrokeAccessible: #7f8bb0;
+  --colorSubtleBackgroundHover: #25314f;
+  --colorSubtleBackgroundPressed: #2d3a5c;
+  --colorBrandBackground: #0f9f96;
+  --colorBrandBackgroundHover: #12b3a9;
+  --colorBrandBackgroundPressed: #0c8a82;
+  --colorBrandForeground1: #22d3c5;
+  --colorCompoundBrandBackground: #0f9f96;
+  --colorCompoundBrandBackgroundHover: #12b3a9;
+  --colorCompoundBrandBackgroundPressed: #0c8a82;
+  --colorCompoundBrandStroke: #22d3c5;
+  --colorNeutralForeground1: #e9edf7;
+  --colorNeutralForeground2: #c9d0e2;
+  --colorNeutralForeground3: #a8b2cb;
+  --shadow16: 0 10px 30px rgba(2, 5, 14, .55);
+  --shadow28: 0 16px 44px rgba(2, 5, 14, .6);
+  background: var(--bg);
+}
+::-webkit-scrollbar-thumb { background: #2a3658; background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background: #3a4878; background-clip: padding-box; }
+
+/* channel colours, brightened: same hue, more life */
+.mstrip, .mout, .tr.ch, .strip, .lf, .hf, .vf, .mtile, .ph, .uchip, .dot, .knob {
+  --chv: oklch(from var(--ch, var(--teal)) max(l, .72) calc(c * 1.3) h);
+}
+
+/* ---- negative space: navy with faint corner light -------------------------------------------- */
+.page {
+  background:
+    radial-gradient(900px 520px at 0% 0%, rgba(34, 211, 197, .055), transparent 70%),
+    radial-gradient(900px 620px at 100% 100%, rgba(139, 92, 246, .07), transparent 70%),
+    var(--bg);
+}
+.console, .mixer { background: transparent; }
+.sidenav { background: var(--base); border-right-color: var(--line); }
+.top { background: var(--g-bar); border-bottom-color: var(--line); }
+.statusbar { background: linear-gradient(180deg, #0b101e, #0d1222); border-top-color: var(--line); }
+.thead { background: linear-gradient(180deg, #1a2340, #161e36); }
+.banner { background: #3a2d10; }
+
+/* rail */
+.mark { color: var(--teal); filter: drop-shadow(0 0 6px rgba(34, 211, 197, .45)); }
+.rail-btn:hover { background: var(--s2); }
+.rail-btn.on { background: linear-gradient(135deg, rgba(34, 211, 197, .18), rgba(139, 92, 246, .22)); color: #fff; box-shadow: inset 0 0 0 1px rgba(139, 92, 246, .35); }
+
+/* ---- buttons: raised navy, brand gradient when it matters ------------------------------------ */
+.btn, .fxbtn, .mute, .lmute, .mfx, .mall:hover, .mfoot .llink, .anabtn, .gatestate, .mout .dev, .mdevs .dev, .seg2 {
+  background: var(--g-btn); border-color: #33406a; box-shadow: var(--bevel), 0 1px 2px rgba(0, 0, 0, .35);
+}
+.btn:hover, .fxbtn:hover, .mute:hover, .lmute:hover, .mfx:hover, .anabtn:hover, .mout .dev:hover, .mdevs .dev:hover { background: var(--g-btn-hover); border-color: #44538a; }
+.btn:active, .fxbtn:active, .mute:active, .lmute:active, .mfx:active { background: var(--g-btn-down); box-shadow: inset 0 1px 3px rgba(0, 0, 0, .5); }
+fluent-button:not([appearance]) { background: var(--g-btn); box-shadow: var(--bevel); }
+fluent-button:not([appearance]):hover { background: var(--g-btn-hover); }
+.btn.primary, fluent-button[appearance="primary"] { background: var(--g-brand); border-color: transparent; color: #fff; font-weight: 600; box-shadow: var(--bevel), var(--glow-brand); }
+.btn.primary:hover, fluent-button[appearance="primary"]:hover { background: var(--g-brand-hover); box-shadow: var(--bevel), 0 6px 22px rgba(106, 70, 232, .45), 0 2px 10px rgba(15, 159, 150, .35); }
+.segb.on, .fxbtn .n, .mfxn { background: var(--g-brand); color: #fff; box-shadow: 0 0 10px rgba(106, 70, 232, .35); }
+.mute.on, .lmute.on, .mall.on { background: var(--g-mute); border-color: #ff6d92; color: #fff; box-shadow: var(--bevel), var(--glow-mute); }
+.fxbtn.live, .mfx.on { border-color: rgba(34, 211, 197, .55); color: var(--text); box-shadow: var(--bevel), 0 0 10px rgba(34, 211, 197, .18); }
+.mfx.on svg, .nb.on { color: var(--teal); }
+.llink.on, .mfoot .llink.on { color: var(--teal); border-color: rgba(34, 211, 197, .55); background: linear-gradient(180deg, rgba(34, 211, 197, .16), rgba(34, 211, 197, .06)); box-shadow: 0 0 10px rgba(34, 211, 197, .2); }
+.gatestate.open { background: linear-gradient(180deg, rgba(52, 211, 153, .25), rgba(52, 211, 153, .1)); border-color: rgba(52, 211, 153, .5); color: #6ee7b7; }
+
+/* ---- mixer strips ------------------------------------------------------------------------------ */
+.mstrip { background: linear-gradient(180deg, color-mix(in srgb, var(--chv) 9%, #18203a), #141b31 240px); border-color: color-mix(in srgb, var(--chv) 16%, var(--line)); box-shadow: 0 6px 18px rgba(2, 5, 14, .35); }
+.mstrip:hover { border-color: color-mix(in srgb, var(--chv) 35%, var(--line-2)); }
+.mstrip.sel { border-color: var(--chv); box-shadow: 0 0 0 1px color-mix(in srgb, var(--chv) 40%, transparent), 0 8px 26px color-mix(in srgb, var(--chv) 22%, transparent); }
+.mstrip.drop { background: linear-gradient(180deg, color-mix(in srgb, var(--teal) 16%, #18203a), #141b31 240px); border-color: var(--teal); }
+.mhead, .mfoot { border-color: color-mix(in srgb, var(--chv) 10%, var(--line)); }
+.mtile { color: #fff; border: 0; background: linear-gradient(135deg, var(--chv), color-mix(in srgb, var(--chv) 55%, #2a1f6a)); box-shadow: var(--bevel), 0 4px 14px color-mix(in srgb, var(--chv) 40%, transparent); }
+.mtile svg { filter: drop-shadow(0 1px 1px rgba(0, 0, 0, .35)); }
+.mouts { background: linear-gradient(180deg, rgba(12, 17, 32, .7), rgba(12, 17, 32, .4)); border-left-color: var(--line); }
+.mout { --ch: #7c8cff; background: linear-gradient(180deg, color-mix(in srgb, var(--chv) 10%, #1a2240), #141b31 240px); border-color: color-mix(in srgb, var(--chv) 22%, var(--line)); box-shadow: 0 6px 18px rgba(2, 5, 14, .35); }
+.mout-h svg { color: var(--chv); }
+.madd, .maddmix { border-style: dashed; border-color: var(--line-2); }
+.madd:hover, .maddmix:hover { border-color: var(--teal); color: var(--teal); background: rgba(34, 211, 197, .05); }
+
+/* ---- the level track: recessed groove, glowing fill, lit cap --------------------------------- */
+.lf { --c: var(--chv); }
+.lf .groove { background: linear-gradient(90deg, #060a14, #0c1222 50%, #060a14); border-color: #04070f; box-shadow: inset 0 2px 6px rgba(0, 0, 0, .7), 0 1px 0 rgba(255, 255, 255, .04); }
+.lf .glow { background: linear-gradient(0deg, color-mix(in srgb, var(--c) 14%, transparent), color-mix(in srgb, var(--c) 42%, transparent)); box-shadow: inset 0 2px 0 color-mix(in srgb, var(--c) 85%, transparent); }
+.lf .unity { background: rgba(255, 255, 255, .22); }
+.lf .leds > .unlit { opacity: .08; background: var(--c); }
+.lf .leds > .lvl { background: linear-gradient(0deg, color-mix(in srgb, var(--c) 75%, #000), var(--c) 60%, color-mix(in srgb, var(--c) 55%, #fff)); filter: drop-shadow(0 0 4px var(--c)); }
+.lf .fcap { background: linear-gradient(180deg, #ffffff, #c3cad8 55%, #a9b1c2); border-color: #070b16; box-shadow: 0 3px 8px rgba(0, 0, 0, .6), 0 0 12px color-mix(in srgb, var(--c) 30%, transparent); }
+.lf .fcap .stripe { height: 2px; top: 4px; background: var(--c); box-shadow: 0 0 6px var(--c); }
+.lf.drag .fcap { background: linear-gradient(180deg, #ffffff, #d6dbe6); box-shadow: 0 3px 10px rgba(0, 0, 0, .6), 0 0 18px color-mix(in srgb, var(--c) 55%, transparent); }
+.lf:focus-visible .fcap { outline: 2px solid var(--teal); outline-offset: 2px; }
+.off .lf .glow, .mout.off .lf .glow, .mout .lcol.off .lf .glow { background: rgba(255, 255, 255, .04); box-shadow: none; }
+.off .lf .leds > .lvl { background: #4a5370; filter: none; }
+.off .lf .fcap .stripe { background: #6b7591; box-shadow: none; }
+
+/* other faders (rows view, console) */
+.hf, .vf { --c: var(--chv); }
+.groove { background: var(--g-well); border-color: #04070f; box-shadow: inset 0 1px 3px rgba(0, 0, 0, .6); }
+.vf .groove, .vf .meter { background: linear-gradient(90deg, #060a14, #0c1222); }
+.hf .glow { background: linear-gradient(90deg, color-mix(in srgb, var(--c) 45%, transparent), var(--c)); box-shadow: 0 0 8px color-mix(in srgb, var(--c) 45%, transparent); opacity: 1; }
+.vf .glow { background: linear-gradient(0deg, color-mix(in srgb, var(--c) 45%, transparent), var(--c)); box-shadow: 0 0 8px color-mix(in srgb, var(--c) 45%, transparent); opacity: 1; }
+.fcap, .vf .fcap { background: linear-gradient(180deg, #f4f6fb, #b8c0d0 55%, #9aa3b6); border-color: #070b16; box-shadow: 0 2px 6px rgba(0, 0, 0, .55); }
+.fcap .stripe { background: var(--c); box-shadow: 0 0 5px var(--c); }
+.off .fcap .stripe { background: #6b7591; box-shadow: none; }
+
+/* meters */
+.meter, .fxm .bar { background: var(--g-well); }
+.leds > .lvl { filter: saturate(1.15); }
+
+/* ---- knobs: lit face, glowing arc ------------------------------------------------------------ */
+.knob { --kc: var(--teal); }
+.kface::before { background: radial-gradient(circle at 50% 30%, #34406a, #1a2240 70%); border-color: #070b16; box-shadow: 0 3px 8px rgba(0, 0, 0, .55), inset 0 1px 0 rgba(255, 255, 255, .08); }
+.ktrack { stroke: #1f2944; }
+.karc { stroke: var(--kc); filter: drop-shadow(0 0 3px var(--kc)); }
+.knob:hover .karc, .knob.drag .karc { filter: drop-shadow(0 0 6px var(--kc)); }
+.kcap i { background: #fff; box-shadow: 0 0 4px rgba(255, 255, 255, .5); }
+
+/* ---- rows + console views ------------------------------------------------------------------- */
+.tr.ch { background: transparent; }
+.tr.ch:hover { background: rgba(255, 255, 255, .025); }
+.tr.ch.sel { background: linear-gradient(90deg, color-mix(in srgb, var(--chv) 16%, transparent), rgba(30, 42, 76, .6)); }
+.strip { background: linear-gradient(180deg, color-mix(in srgb, var(--chv) 8%, #161e36), #121a2e 160px); border-top-color: var(--chv); }
+.strip:hover { background: linear-gradient(180deg, color-mix(in srgb, var(--chv) 12%, #1a2340), #151d33 160px); }
+.strip.sel { background: linear-gradient(180deg, color-mix(in srgb, var(--chv) 18%, #1c2643), #16203a 160px); }
+.strip.master { background: linear-gradient(180deg, #1c2643, #161e36 160px); }
+.dot { background: var(--chv); box-shadow: 0 0 6px color-mix(in srgb, var(--chv) 60%, transparent); }
+
+/* ---- side panel, menus, toasts -------------------------------------------------------------- */
+.inspector { background: #131a30; border-left-color: var(--line); }
+.inspector .ph { background: linear-gradient(180deg, color-mix(in srgb, var(--chv) 12%, #1a2340), #161e36); }
+.ins { background: transparent; }
+.ins:hover, .ins.open { background: rgba(255, 255, 255, .03); }
+.edrow { background: rgba(6, 10, 20, .4); }
+.eqgraph, .dyngraph, .scope { background: radial-gradient(120% 90% at 50% 0%, #111a33, #070b16); border-color: var(--line); }
+.bandpanel { background: var(--s1); }
+.menu { background: linear-gradient(180deg, #1f2948, #1a2340 60px); border-color: #33406a; }
+.menu button:hover, .menu button:focus-visible { background: var(--g-brand); }
+.menu button.danger:hover { background: var(--g-mute); }
+.toast { background: linear-gradient(180deg, #1f2948, #1a2340); border-color: #33406a; }
+.disc { background: linear-gradient(180deg, #1f2948, #19213d); border-color: #33406a; border-left: 3px solid var(--teal); box-shadow: var(--shadow), -4px 0 16px rgba(34, 211, 197, .15); }
+
+/* ---- dialogs + settings window ---------------------------------------------------------------- */
+.modal-back { background: rgba(4, 7, 16, .62); backdrop-filter: blur(3px); }
+.modal { background: linear-gradient(180deg, #1a2340, #161e36 140px); border-color: #2f3b60; box-shadow: 0 24px 70px rgba(2, 5, 14, .7), 0 0 0 1px rgba(255, 255, 255, .02); }
+.modal.settings-win { background: #141b31; }
+.snav { background: linear-gradient(180deg, #0f1527, #0c1120); }
+.stab { color: var(--text-2); }
+.stab:hover { background: rgba(255, 255, 255, .04); color: var(--text); }
+.stab.on { background: linear-gradient(90deg, rgba(34, 211, 197, .18), rgba(139, 92, 246, .16)); color: #fff; box-shadow: inset 0 0 0 1px rgba(139, 92, 246, .25); }
+.stab.on::before { left: 0; top: 6px; bottom: 6px; width: 3px; border-radius: 0 2px 2px 0; background: linear-gradient(180deg, var(--teal), var(--violet)); box-shadow: 0 0 10px rgba(34, 211, 197, .6); }
+.stab.on svg { color: var(--teal); fill: var(--teal); filter: drop-shadow(0 0 4px rgba(34, 211, 197, .5)); }
+.shead { background: linear-gradient(180deg, #1a2340, #141b31); border-bottom-color: var(--line); }
+.shead h3 { background: linear-gradient(90deg, #ffffff, #c9d0f5); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.spage { background:
+  radial-gradient(700px 400px at 100% 100%, rgba(139, 92, 246, .06), transparent 70%),
+  radial-gradient(600px 300px at 0% 100%, rgba(34, 211, 197, .04), transparent 70%); }
+.sgroup, .spage .maps, .spage .field { background: linear-gradient(180deg, #1a2340, #172039); border-color: #263256; box-shadow: 0 4px 14px rgba(2, 5, 14, .3), var(--bevel); }
+.sgroup > h4 { background: rgba(6, 10, 20, .28); border-bottom-color: var(--line); color: var(--text-2); }
+.srow + .srow, .sgroup > h4 + .srow ~ .srow, .spage .maps .kv + .kv, .sgroup .credit { border-color: var(--line); }
+.sfound { background: linear-gradient(90deg, rgba(52, 211, 153, .12), rgba(34, 211, 197, .05)); border-color: rgba(52, 211, 153, .3); }
+.sfound .dot { background: var(--ok); box-shadow: 0 0 0 3px rgba(52, 211, 153, .18), 0 0 10px rgba(52, 211, 153, .6); }
+.sfound.none { background: linear-gradient(90deg, rgba(251, 191, 36, .1), rgba(251, 191, 36, .03)); border-color: rgba(251, 191, 36, .3); }
+.sfound.none .dot { background: var(--warn); box-shadow: 0 0 0 3px rgba(251, 191, 36, .18), 0 0 10px rgba(251, 191, 36, .5); }
+.sabout .logo { background: var(--g-brand); box-shadow: var(--glow-brand); }
+.midilog, .midilog.flat { background: #070b16; color: #9fe8df; }
+
+/* ---- setup wizard ----------------------------------------------------------------------------- */
+.wiz { background:
+  radial-gradient(900px 520px at 100% 0%, rgba(139, 92, 246, .07), transparent 70%),
+  radial-gradient(700px 500px at 0% 100%, rgba(34, 211, 197, .05), transparent 70%),
+  var(--bg); }
+.wiz-side { background: linear-gradient(180deg, #0f1527, #0c1120); }
+.wiz-brand svg { color: var(--teal); }
+.wiz-steps li.cur { background: linear-gradient(90deg, rgba(34, 211, 197, .16), rgba(139, 92, 246, .12)); }
+.wiz-steps li.cur .wiz-num { border-color: transparent; background: var(--g-brand); box-shadow: var(--glow-brand); }
+.wiz-steps li.done .wiz-num, .wiz-tag.good { border-color: rgba(52, 211, 153, .45); background: rgba(52, 211, 153, .14); color: #6ee7b7; }
+.wiz-foot { background: linear-gradient(180deg, #141b31, #10172a); }
+.wiz-dev.on { background: linear-gradient(90deg, rgba(34, 211, 197, .14), rgba(139, 92, 246, .1)); }
+.wiz-dev.on .wiz-radio { border-color: var(--teal); background: var(--teal); box-shadow: inset 0 0 0 3px var(--well), 0 0 8px rgba(34, 211, 197, .5); }
+.wiz-ok, .wiz-hear.good { color: #6ee7b7; }
+/* switches and checkboxes: teal when on, with a soft glow */
+fluent-switch:state(checked), fluent-checkbox:state(checked) { filter: drop-shadow(0 0 5px rgba(34, 211, 197, .45)); }

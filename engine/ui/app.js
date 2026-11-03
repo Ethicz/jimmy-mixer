@@ -88,13 +88,14 @@ function dropdown(options, value, onchange, { label, placeholder, cls } = {}) {
   dd.addEventListener("change", () => onchange && onchange(dd.value));
   return dd;
 }
-/** On/off control. A plain checkbox (not a toggle switch), like a 2020 desktop app. */
-function fswitch(checked, onchange, label) {
-  const s = h("fluent-checkbox", { "aria-label": label, title: label });
+/** On/off control: a toggle switch. Lists where you tick several things use fcheck instead. */
+function fswitch(checked, onchange, label, tag = "fluent-switch") {
+  const s = h(tag, { "aria-label": label, title: label });
   s.checked = !!checked;
   s.addEventListener("change", () => onchange(s.checked));
   return s;
 }
+function fcheck(checked, onchange, label) { return fswitch(checked, onchange, label, "fluent-checkbox"); }
 function textInput({ value = "", placeholder, label, maxlength, oninput, onenter } = {}) {
   const t = h("fluent-text-input", { "control-size": "small", placeholder, "aria-label": label, maxlength });
   t.value = value;
@@ -972,10 +973,10 @@ function insertRow(c, p, i) {
   if (p.builtin) row.classList.add("builtin");
   if (fxOpen === p.uid) row.classList.add("open");
   row.addEventListener("dblclick", (e) => {
-    if (p.error || e.target.closest("fluent-checkbox, fluent-button, b")) return;
+    if (p.error || e.target.closest("fluent-checkbox, fluent-switch, fluent-button, b")) return;
     if (p.builtin) toggleEditor(); else jm("plugin.editor", { uid: p.uid });
   });
-  if (p.builtin) row.addEventListener("click", (e) => { if (!e.target.closest("fluent-checkbox, fluent-button, b") && !p.error && fxOpen !== p.uid) toggleEditor(); });
+  if (p.builtin) row.addEventListener("click", (e) => { if (!e.target.closest("fluent-checkbox, fluent-switch, fluent-button, b") && !p.error && fxOpen !== p.uid) toggleEditor(); });
   nameBox.addEventListener("dragstart", (e) => { e.dataTransfer.setData("text/x-jm-fx", p.uid); e.dataTransfer.effectAllowed = "move"; row.classList.add("dragging"); });
   nameBox.addEventListener("dragend", () => row.classList.remove("dragging"));
   row.addEventListener("dragover", (e) => {
@@ -1304,7 +1305,7 @@ function checkList(opts, selected, label) {
   const set = new Set(selected);
   const box = h("div", { class: "checks", role: "group", "aria-label": label },
     ...opts.map((o) => {
-      const cb = fswitch(set.has(o.value), (on) => (on ? set.add(o.value) : set.delete(o.value)), o.text);
+      const cb = fcheck(set.has(o.value), (on) => (on ? set.add(o.value) : set.delete(o.value)), o.text);
       const name = h("span", { text: o.text, onclick: () => { cb.checked = !cb.checked; cb.dispatchEvent(new Event("change")); } });
       return h("div", { class: "check" }, cb, name);
     }));
