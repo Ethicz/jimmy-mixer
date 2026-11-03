@@ -250,7 +250,7 @@ function makeFader({ key, label, horizontal, onSet, scale, variant }) {
   if (!horizontal && scale) parts.unshift(h("div", { class: "scale", "aria-hidden": "true" },
     ...SCALE_MARKS.map((d) => h("span", { class: d === 0 ? "u" : "", style: { "--p": dbToPos(d).toFixed(4) }, text: d === -60 ? "\u221E" : d > 0 ? "+" + d : String(d) }))));
   parts.push(h("div", { class: "meter" }, meterEl(key, horizontal, variant === "track" ? (pk) => (pk <= 0.000001 ? 0 : dbToPos(20 * Math.log10(pk))) : null)), cap);
-  const el = h("div", { class: variant === "track" ? "lf" : horizontal ? "hf" : "vf", tabindex: 0, role: "slider", "aria-label": label, "aria-orientation": horizontal ? "horizontal" : "vertical", "aria-valuemin": MIN_DB, "aria-valuemax": MAX_DB, title: `${label}\nDrag, scroll or use the arrow keys. Shift for fine moves, double-click for 0 dB.` }, ...parts);
+  const el = h("div", { class: variant === "track" ? (horizontal ? "lf h" : "lf") : horizontal ? "hf" : "vf", tabindex: 0, role: "slider", "aria-label": label, "aria-orientation": horizontal ? "horizontal" : "vertical", "aria-valuemin": MIN_DB, "aria-valuemax": MAX_DB, title: `${label}\nDrag, scroll or use the arrow keys. Shift for fine moves, double-click for 0 dB.` }, ...parts);
   const readout = h("div", { class: "val", title: "Click to type a level", role: "button", tabindex: "0", "aria-label": `Type a level for ${label}` });
   let value = 0, drag = null, lastSent = 0, timer = null;
   const typeLevel = () => {
@@ -572,7 +572,7 @@ function rowsView() {
       button("Add channel", openAddChannel, { appearance: "subtle", ic: "plus" }))));
   for (const mx of mixList()) {
     const L = masterLv(mx.id);
-    const f = makeFader({ key: "master:" + mx.id, label: `${mx.name} output level`, horizontal: true, onSet: (db) => call({ cmd: "master.level", mix: mx.id, db }) });
+    const f = makeFader({ key: "master:" + mx.id, label: `${mx.name} output level`, horizontal: true, variant: "track", onSet: (db) => call({ cmd: "master.level", mix: mx.id, db }) });
     head.append(h("div", { class: "th" + (L.mute ? " off" : ""), "data-mix": mx.id },
       h("div", { class: "th-top" }, h("span", { class: "name", text: mx.name }), h("span", { class: "grow" }), outputButton(mx)),
       h("div", { class: "ctl" }, muteButton("master:" + mx.id, `Mute ${mx.name} output`, () => jm("master.mute", { mix: mx.id }), L.mute), f.el, f.readout)));
@@ -606,7 +606,7 @@ function rowsView() {
       jm("channel.move", { id, index: from < index ? index - 1 : index });
     });
     for (const mx of mixList()) {
-      const f = makeFader({ key: c.id + ":" + mx.id, label: `${c.name}, ${mx.name} level`, horizontal: true, onSet: (db, prev) => channelLevel(c, mx.id, db, prev) });
+      const f = makeFader({ key: c.id + ":" + mx.id, label: `${c.name}, ${mx.name} level`, horizontal: true, variant: "track", onSet: (db, prev) => channelLevel(c, mx.id, db, prev) });
       row.append(h("div", { class: "mx" + (lv(c, mx.id).mute ? " off" : ""), "data-cell": c.id + ":" + mx.id },
         muteButton(c.id + ":" + mx.id, `Mute ${c.name} in ${mx.name}`, () => jm("channel.mute", { id: c.id, mix: mx.id }), lv(c, mx.id).mute), f.el, f.readout));
     }
