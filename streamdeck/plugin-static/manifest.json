@@ -1,0 +1,63 @@
+{
+  "$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
+  "Name": "Jimmy Mixer",
+  "Version": "1.0.0.0",
+  "Author": "Pixel Slasher",
+  "Description": "Keys and Stream Deck + dials for Jimmy Mixer: channel volume and mute in any mix, presets, effects on/off and the headphones/speakers switch.",
+  "UUID": "com.pixelslasher.jimmymixer",
+  "Icon": "imgs/plugin",
+  "Category": "Jimmy Mixer",
+  "CategoryIcon": "imgs/category",
+  "CodePath": "bin/plugin.js",
+  "SDKVersion": 2,
+  "Software": { "MinimumVersion": "6.6" },
+  "OS": [{ "Platform": "windows", "MinimumVersion": "10" }],
+  "Nodejs": { "Version": "20", "Debug": "disabled" },
+  "Actions": [
+    {
+      "Name": "Volume",
+      "UUID": "com.pixelslasher.jimmymixer.volume",
+      "Icon": "imgs/volume",
+      "Tooltip": "Turn a dial for a channel's level in a mix; press to mute. On a key, press to mute.",
+      "Controllers": ["Encoder", "Keypad"],
+      "Encoder": { "layout": "$B1", "TriggerDescription": { "Rotate": "Volume", "Push": "Mute", "Touch": "Mute" } },
+      "States": [{ "Image": "imgs/volume-key", "ShowTitle": false }],
+      "PropertyInspectorPath": "ui/pi.html"
+    },
+    {
+      "Name": "Mute",
+      "UUID": "com.pixelslasher.jimmymixer.mute",
+      "Icon": "imgs/mute",
+      "Tooltip": "Mute a channel in one mix, or everywhere.",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "imgs/mute-key", "ShowTitle": false }],
+      "PropertyInspectorPath": "ui/pi.html"
+    },
+    {
+      "Name": "Output switch",
+      "UUID": "com.pixelslasher.jimmymixer.switch",
+      "Icon": "imgs/switch",
+      "Tooltip": "Flip Me between your two devices (pick the second one in the mixer: Outputs, Me, ...).",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "imgs/switch-key", "ShowTitle": false }]
+    },
+    {
+      "Name": "Preset",
+      "UUID": "com.pixelslasher.jimmymixer.preset",
+      "Icon": "imgs/preset",
+      "Tooltip": "Apply a mixer preset.",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "imgs/preset-key", "ShowTitle": false }],
+      "PropertyInspectorPath": "ui/pi.html"
+    },
+    {
+      "Name": "Effects on/off",
+      "UUID": "com.pixelslasher.jimmymixer.effects",
+      "Icon": "imgs/effects",
+      "Tooltip": "Turn all of a channel's effects on or off.",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "imgs/effects-key", "ShowTitle": false }],
+      "PropertyInspectorPath": "ui/pi.html"
+    }
+  ]
+}

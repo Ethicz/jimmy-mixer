@@ -154,6 +154,9 @@ private:
     bool metersWanted = false;
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true); // for work finishing after we're gone
     std::atomic<bool> cableBusy{false};
+    std::map<juce::String, juce::String> appIcons; // exe -> data URI ("" if none)
+    int iconsVersion = 0;
+    static juce::String iconDataUri(const juce::String& exePath);
     std::unique_ptr<juce::FileChooser> chooser;
     juce::String fxWatch; // channel whose built-in effects' meters the panel is showing
     bool started = false;

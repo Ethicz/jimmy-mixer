@@ -58,7 +58,10 @@ public:
             juce::MessageManager::callAsync([alive, eng, req, prom] {
                 if (!*alive) return prom->set_value("ERR shutting down");
                 const juce::var res = eng->command(req, Engine::Origin::Pipe);
-                const juce::String text = bool(res["ok"]) ? "OK " + res["label"].toString() : "ERR " + res["error"].toString();
+                // {"json": true} asks for the whole reply as one line of JSON (the Stream Deck plugin); otherwise
+                // "OK <label>" / "ERR <reason>" for simple tools like jmctl.
+                const juce::String text = bool(req["json"]) ? "JSON " + juce::JSON::toString(res, true)
+                                        : bool(res["ok"]) ? "OK " + res["label"].toString() : "ERR " + res["error"].toString();
                 prom->set_value(text.replaceCharacters("\r\n", "  ").toStdString());
             });
             if (fut.wait_for(std::chrono::seconds(5)) != std::future_status::ready) return "ERR busy";

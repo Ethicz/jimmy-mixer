@@ -45,6 +45,7 @@ Step 1 'Checking the files are exactly what the build produced'
 $sums = Join-Path $here 'SHA256SUMS.txt'
 if (-not (Test-Path $sums)) { throw 'SHA256SUMS.txt is missing. Download the whole build folder again.' }
 $files = @('JimmyMixer.exe', 'jmctl.exe')
+if (Test-Path (Join-Path $here 'JimmyMixer.streamDeckPlugin')) { $files += 'JimmyMixer.streamDeckPlugin' }
 $expected = @{}
 foreach ($line in Get-Content $sums) { if ($line -match '^([0-9A-Fa-f]{64})\s+(\S+)$') { $expected[$Matches[2]] = $Matches[1].ToUpper() } }
 foreach ($f in $files) {
@@ -104,4 +105,4 @@ Step 5 'Starting Jimmy Mixer'
 Start-Process $exe -WorkingDirectory $dest
 Write-Host ''
 Write-Host 'Done. The setup guide opens in the mixer window (Settings > Run setup again any time).' -ForegroundColor Green
-Write-Host "Stream Deck / Companion helper: $(Join-Path $dest 'jmctl.exe')"
+Write-Host "Stream Deck plugin: Settings in the mixer > Stream Deck > Add to Stream Deck (or double-click $(Join-Path $dest 'JimmyMixer.streamDeckPlugin'))"

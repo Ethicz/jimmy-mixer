@@ -1,0 +1,9 @@
+{
+  "name": "jimmy-mixer-streamdeck",
+  "private": true,
+  "type": "module",
+  "description": "Stream Deck plugin for Jimmy Mixer (talks to the mixer over its private per-user pipe)",
+  "scripts": { "build": "node build.mjs" },
+  "dependencies": { "@elgato/streamdeck": "3.0.4" },
+  "devDependencies": { "esbuild": "0.25.10" }
+}

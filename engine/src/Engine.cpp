@@ -1,6 +1,10 @@
 #include "Engine.h"
 #include "win/Cable.h"
 
+#if JUCE_WINDOWS
+#include <juce_gui_basics/detail/juce_WindowingHelpers.h> // createIconForFile (JUCE 8 internal, pinned version)
+#endif
+
 #include "fx/Builtins.h"
 
 #include <chrono>
@@ -68,7 +72,7 @@ bool flag(const var& r, const char* k, bool& out) {
 }
 
 const juce::StringArray kPipeAllowed{"channel.level", "channel.mute", "master.level", "master.mute", "app.assign", "app.cycle",
-                                     "plugin.bypass", "chain.bypass", "plugin.editor", "preset.apply", "window.show", "status", "monitor.switch"};
+                                     "plugin.bypass", "chain.bypass", "plugin.editor", "preset.apply", "window.show", "status", "monitor.switch", "deck.state"};
 
 } // namespace
 
@@ -502,6 +506,13 @@ void Engine::pollSessions() {
         rebuildGraph();
     }
     if (cosmetic) stateQueued = true;
+    // App icons (shown on channels and in the apps panel), extracted once per program.
+    for (auto& a : apps)
+        if (a.path.isNotEmpty() && !appIcons.count(a.exe) && appIcons.size() < 256) {
+            appIcons[a.exe] = iconDataUri(a.path);
+            ++iconsVersion;
+            stateQueued = true;
+        }
 }
 
 void Engine::checkStreams() {
@@ -889,6 +900,8 @@ juce::var Engine::view() {
     o->setProperty("version", ProjectInfo::versionString);
     o->setProperty("cableBundled", win::bundledCableSetup().existsAsFile());
     o->setProperty("cableBusy", cableBusy.load());
+    o->setProperty("iconsVersion", iconsVersion);
+    o->setProperty("deckPlugin", juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile("JimmyMixer.streamDeckPlugin").existsAsFile());
     return var(o);
 }
 
@@ -925,11 +938,70 @@ juce::var Engine::command(const juce::var& r, Origin origin) {
         return ok();
     }
     if (cmd == "device.set") return cmdSetDevice(r);
+    if (cmd == "deck.state") { // what Stream Deck keys and dials show (names and levels only, no device ids or paths)
+        auto* o = new juce::DynamicObject();
+        juce::Array<var> mixes;
+        for (int m = 0; m < model.mixCount; ++m) {
+            auto* mo = new juce::DynamicObject();
+            mo->setProperty("id", model.mixes[m].id);
+            mo->setProperty("name", model.mixes[m].name);
+            mo->setProperty("db", model.master[m].db);
+            mo->setProperty("mute", model.master[m].mute);
+            mixes.add(var(mo));
+        }
+        o->setProperty("mixes", mixes);
+        juce::Array<var> chans;
+        for (auto& c : model.channels) {
+            auto* co = new juce::DynamicObject();
+            co->setProperty("id", c.id);
+            co->setProperty("name", c.name);
+            co->setProperty("color", c.color);
+            co->setProperty("icon", c.icon);
+            auto* lv = new juce::DynamicObject();
+            for (int m = 0; m < model.mixCount; ++m) {
+                auto* l = new juce::DynamicObject();
+                l->setProperty("db", c.mix[m].db);
+                l->setProperty("mute", c.mix[m].mute);
+                lv->setProperty(juce::Identifier(model.mixes[m].id), var(l));
+            }
+            co->setProperty("levels", var(lv));
+            int on = 0;
+            for (auto& p : c.plugins) on += p.bypass ? 0 : 1;
+            co->setProperty("fx", int(c.plugins.size()));
+            co->setProperty("fxOn", on);
+            chans.add(var(co));
+        }
+        o->setProperty("channels", chans);
+        juce::Array<var> ps;
+        for (auto& p : presets) {
+            auto* po = new juce::DynamicObject();
+            po->setProperty("id", p.id);
+            po->setProperty("name", p.name);
+            ps.add(var(po));
+        }
+        o->setProperty("presets", ps);
+        o->setProperty("activePreset", model.activePreset);
+        o->setProperty("me", s(win::deviceName(w(monitorDevUsed))));
+        o->setProperty("meAlt", model.monitorAlt.isNotEmpty() ? s(win::deviceName(w(model.monitorAlt))) : String());
+        return ok(var(o));
+    }
+    if (cmd == "icons") { // app icons as PNG data URIs, by exe (the view carries iconsVersion)
+        auto* o = new juce::DynamicObject();
+        for (auto& [exe, uri] : appIcons)
+            if (uri.isNotEmpty()) o->setProperty(juce::Identifier(exe), uri);
+        return ok(var(o));
+    }
     if (cmd.startsWith("mix.") || cmd.startsWith("output.") || cmd == "monitor.switch") return cmdMix(cmd, r);
     if (cmd == "sink.makeDefault") {
         if (model.sink.isEmpty()) return fail("Pick the device apps play into first.");
         if (!win::setDefaultDevice(w(model.sink))) return fail("Windows refused to change the default device.");
         stateQueued = true;
+        return ok();
+    }
+    if (cmd == "open.streamdeck") { // the bundled plugin, at a fixed path next to the app; Stream Deck asks before installing
+        const juce::File f = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile("JimmyMixer.streamDeckPlugin");
+        if (!f.existsAsFile()) return fail("The Stream Deck plugin isn't included with this copy.");
+        if (!f.startAsProcess()) return fail("Windows couldn't open it. Is the Stream Deck app installed?");
         return ok();
     }
     if (cmd == "open.vbaudio") { // fixed address only: never opens a URL that came from the UI
@@ -1189,6 +1261,23 @@ juce::var Engine::cmdChannelUpdate(const juce::var& r) {
     }
     changed(structural);
     return ok();
+}
+
+String Engine::iconDataUri(const String& path) {
+#if JUCE_WINDOWS
+    const juce::File f(path);
+    if (!juce::File::isAbsolutePath(path) || !f.existsAsFile() || !f.hasFileExtension("exe")) return {};
+    juce::Image im = juce::detail::WindowingHelpers::createIconForFile(f);
+    if (!im.isValid()) return {};
+    if (im.getWidth() != 32 || im.getHeight() != 32) im = im.rescaled(32, 32, juce::Graphics::highResamplingQuality);
+    juce::MemoryOutputStream mo;
+    juce::PNGImageFormat png;
+    if (!png.writeImageToStream(im, mo) || mo.getDataSize() > 64 * 1024) return {};
+    return "data:image/png;base64," + juce::Base64::toBase64(mo.getData(), mo.getDataSize());
+#else
+    juce::ignoreUnused(path);
+    return {};
+#endif
 }
 
 juce::var Engine::cmdMix(const String& cmd, const juce::var& r) {

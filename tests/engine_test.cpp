@@ -333,7 +333,11 @@ int main(int argc, char** argv) {
             bool listed = false;
             const var pv = e.view();
             for (auto& pl : *pv["plugins"].getArray()) listed = listed || pl["id"] == "builtin:eq";
+#if JM_HAVE_RNNOISE
+            CHECK(listed && pv["builtins"].size() == 5, "Noise removal, EQ, Gate, Compressor and Limiter are offered");
+#else
             CHECK(listed && pv["builtins"].size() == 4, "EQ, Gate, Compressor and Limiter are offered");
+#endif
             const float base = typicalPeak(jm::win::stubMonitorPeak, 400);
             auto eqAdd = cmd(obj({{"cmd", "plugin.add"}, {"channel", "music"}, {"pluginId", "builtin:eq"}}));
             CHECK(bool(eqAdd["ok"]), "add the built-in EQ after Test Gain");

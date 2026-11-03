@@ -176,6 +176,12 @@ function editorFor(p) {
 const links = new Set(pref.get("links", []));
 let boardSig = "", panelSig = "";
 let setupShown = false;
+let appIcons = {}, iconsVersion = -1; // exe -> PNG data URI (from the engine, which reads them from the .exe)
+function appIcon(exe, cls = "aico") {
+  const uri = appIcons[exe];
+  if (!uri || !/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(uri)) return null; // only our own PNG data
+  return h("img", { class: cls, src: uri, alt: "", "aria-hidden": "true" });
+}
 const faders = new Map();
 
 // ============================================================================ meters
@@ -326,6 +332,10 @@ function render() {
   if (page === "mixer") renderMixer(); else renderEffectsPage();
   renderPanel();
   renderDiscover();
+  if (S.iconsVersion !== undefined && S.iconsVersion !== iconsVersion) {
+    iconsVersion = S.iconsVersion;
+    call({ cmd: "icons" }).then((r) => { if (r && r.ok) { const { ok, ...icons } = r; appIcons = icons; boardSig = ""; panelSig = ""; render(); } });
+  }
   if (!S.model.setupDone && !setupShown) { setupShown = true; openWizard(pref.get("wizStep", "welcome")); }
   wizOnState();
 }
@@ -445,7 +455,7 @@ const appCount = (c) => (c.kind === "apps" || c.kind === "system" ? S.apps.filte
 function mixerSignature() {
   const m = S.model;
   return JSON.stringify([page, view, panel, [...links], m.monitorDevice, m.streamDevice, m.monitorAlt, (m.mixes || []).map((x) => [x.id, x.name, x.icon, x.outputs]), S.status.outputs, S.status.monitorDevice, S.status.monitor, S.status.stream,
-    m.channels.map((c) => [c.id, c.name, c.kind, c.color, c.icon, c.device, c.status, c.plugins.map((p) => [p.uid, p.bypass, !!p.error]), !!c.fxCrashed, appCount(c), channelSub(c)]),
+    m.channels.map((c) => [c.id, c.name, c.kind, c.color, c.icon, c.device, c.status, c.plugins.map((p) => [p.uid, p.bypass, !!p.error]), !!c.fxCrashed, appCount(c), channelSub(c)]), iconsVersion,
     S.devices.render.map((d) => d.id + d.name)]);
 }
 function renderMixer() {
@@ -596,7 +606,8 @@ function mixerView() {
     const head = h("div", { class: "mhead" },
       h("button", { class: "mwho", title: `${c.name}: settings`, onclick: () => togglePanel({ kind: "channel", id: c.id }) },
         h("span", { class: "mtile" }, icon(c.icon)),
-        h("span", { class: "mtext" }, h("b", { text: c.name }), h("small", { class: c.status !== "ok" && (c.kind === "input" || c.kind === "loopback") ? "bad" : "", text: channelSub(c) }))),
+        h("span", { class: "mtext" }, h("b", { text: c.name }), h("small", { class: c.status !== "ok" && (c.kind === "input" || c.kind === "loopback") ? "bad" : "" },
+          ...S.apps.filter((a) => a.channel === c.id && a.active).slice(0, 4).map((a) => appIcon(a.exe)), channelSub(c)))),
       h("button", { class: "mall" + (allMuted ? " on" : ""), "data-muteall": c.id, title: allMuted ? `Unmute ${c.name} everywhere` : `Mute ${c.name} everywhere`, "aria-label": `Mute ${c.name} everywhere`, "aria-pressed": String(allMuted),
         onclick: () => jm("channel.mute", { id: c.id, mix: "all", mute: !mxs.every((mx) => lv(S.model.channels.find((x) => x.id === c.id) || c, mx.id).mute) }) }, icon(allMuted ? "muted" : "speaker")));
     const linked = links.has(c.id);
@@ -754,7 +765,7 @@ function renderAppsPanel(box) {
   const chOpts = targets.map((c) => ({ value: c.id, text: c.name }));
   const row = (exe, name, active, channel, running) => {
     const r = h("div", { class: "app-row" + (running ? "" : " idle"), draggable: "true", title: `${exe}${running ? "" : " (not running)"}. Drag onto a channel.` },
-      h("i", { class: "st" + (active ? " on" : "") }),
+      appIcon(exe, "aico big") || h("i", { class: "st" + (active ? " on" : "") }),
       h("div", { class: "app-nm" }, h("b", { text: name }), h("small", { text: exe })),
       dropdown(chOpts, channel, (v) => jm("app.assign", { exe, channel: v }), { label: `Channel for ${name}`, cls: "app-dd" }));
     r.addEventListener("dragstart", (e) => { e.dataTransfer.setData("text/x-jm-app", exe); e.dataTransfer.effectAllowed = "move"; });
@@ -1130,6 +1141,9 @@ function openSettings() {
     h("div", { class: "section", text: "General" }),
     switchRow("Start with Windows", "Opens in the tray when you sign in.", st.autostart, (v) => jm("autostart", { on: v })),
     switchRow("Ask where new apps go", "When an app plays sound for the first time, offer to send it to a channel.", m.askNewApps !== false, (v) => jm("settings", { askNewApps: v })),
+    h("div", { class: "section", text: "Stream Deck" }),
+    h("p", { class: "hint", text: "Adds Jimmy Mixer's actions to the Stream Deck app: Volume (keys and Stream Deck + dials), Mute, Output switch, Preset and Effects on/off. Find them under Jimmy Mixer in the actions list." }),
+    h("div", { class: "row-flex" }, button("Add to Stream Deck", () => jm("open.streamdeck").then((r) => r.ok && toast("Stream Deck will ask to install it")), { ic: "plus", disabled: !S.deckPlugin })),
     h("div", { class: "section", text: "Backup" }),
     h("p", { class: "hint", text: "Save your whole setup (channels, apps, levels, effects and their settings, presets) as one file. Put it in OneDrive or Google Drive to keep it safe or move it to another PC." }),
     h("div", { class: "row-flex" },
@@ -1575,6 +1589,7 @@ const mock = (() => {
       const c = find(r.id), mix = r.mix;
       switch (r.cmd) {
         case "state": return { ok: true, ...st };
+        case "icons": return { ok: true };
         case "meters": return { ok: true };
         case "channel.level": for (const m of mix === "both" || mix === "all" ? model.mixes.map((x) => x.id) : [mix]) lvOf(c, m).db = r.db; st.presetModified = true; break;
         case "channel.mute": { const ms = mix === "both" || mix === "all" ? model.mixes.map((x) => x.id) : [mix]; const target = r.mute ?? !ms.every((m) => lvOf(c, m).mute); for (const m of ms) lvOf(c, m).mute = target; break; }

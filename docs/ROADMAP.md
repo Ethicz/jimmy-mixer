@@ -40,3 +40,10 @@ Status key: Done, Next, Planned, Changed (why).
 
 References: per-app rows with inline meters and an expandable 10-band EQ; Bitwig-style FX columns with mini visualizations of each effect; a hardware-style control panel with knobs; a console-style parametric EQ with draggable band nodes over an RTA.
 Done: "night studio" look, a darker, glossier Spotify x Discord. Solid layered blacks (no transparency), glossy sheen on raised controls, Discord-style icon rail, Spotify-style colour-washed panel headers, pill buttons, green for on. Hardware fader caps with dB scales, glossy knobs with lit arcs (FabFilter-style handling), segmented LED meters with peak-meter ballistics. Knob layout rules: same size, fixed slots, labelled groups in signal-flow order, switches and dropdowns in one row above.
+
+## Stream Deck plugin (streamdeck/)
+Runs inside Elgato's Stream Deck app (not Wave Link). Talks to the mixer over the private per-user pipe,
+one request per connection, with `{"json": true}` replies. Actions: Volume (key or Stream Deck + dial,
+any channel or a mix output, in any mix), Mute (one mix or everywhere), Output switch, Preset, Effects
+on/off. Keys and dials refresh from the read-only `deck.state` command 4 times a second. Built and
+zipped as JimmyMixer.streamDeckPlugin in CI; Settings > Stream Deck > Add to Stream Deck opens it.

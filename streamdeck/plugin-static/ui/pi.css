@@ -1,0 +1,6 @@
+body { margin: 0; padding: 8px 12px; background: #2d2d2d; color: #d8d8d8; font: 12px "Segoe UI", sans-serif; }
+.row { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
+.row label { width: 64px; flex: none; color: #9a9a9a; }
+.row select { flex: 1; min-width: 0; height: 26px; background: #3d3d3d; color: #e8e8e8; border: 1px solid #555; border-radius: 3px; padding: 0 6px; }
+.hint { color: #8a8a8a; margin: 10px 0 0; line-height: 1.4; }
+.hidden { display: none; }

@@ -897,3 +897,6 @@ fluent-button[appearance="primary"]:hover { background: linear-gradient(180deg, 
 .mfx span:not(.mfxn) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mfxn { margin-left: auto; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 2px; background: var(--g-accent); color: #fff; font-size: 11px; line-height: 16px; text-align: center; }
 .tr { grid-template-columns: minmax(280px, 360px) repeat(var(--n, 2), minmax(220px, 1fr)); }
+.aico { width: 14px; height: 14px; flex: none; image-rendering: auto; }
+.aico.big { width: 22px; height: 22px; }
+.mtext small { display: flex; align-items: center; gap: 4px; }
