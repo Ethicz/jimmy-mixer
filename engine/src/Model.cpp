@@ -265,10 +265,24 @@ bool midiMapFromVar(const var& v, MidiMap& mm) {
     mm.number = juce::jlimit(0, mm.type >= 2 ? 65535 : 127, int(v["number"])); // RODECaster USB: the channel's id on the device
     mm.action = v["action"].toString();
     if (!actions.contains(mm.action)) return false;
-    mm.target = v["target"].toString();
-    if (mm.target.isNotEmpty() && mm.target != "__master" && !validId(mm.target)) return false;
-    mm.mix = v["mix"].toString();
-    if (mm.mix.isNotEmpty() && mm.mix != "all" && mm.mix != "monitor" && mm.mix != "stream" && !validId(mm.mix)) return false;
+    // target and mix can each be a comma-separated list: one control can move several channels in several mixes.
+    juce::StringArray targets, mixes;
+    targets.addTokens(v["target"].toString(), ",", "");
+    mixes.addTokens(v["mix"].toString(), ",", "");
+    targets.trim();
+    targets.removeEmptyStrings();
+    targets.removeDuplicates(false);
+    mixes.trim();
+    mixes.removeEmptyStrings();
+    mixes.removeDuplicates(false);
+    if (targets.size() > 16 || mixes.size() > 8) return false;
+    for (auto& t : targets)
+        if (t != "__master" && !validId(t)) return false;
+    for (auto& x : mixes)
+        if (x != "all" && x != "monitor" && x != "stream" && !validId(x)) return false;
+    if (mixes.contains("all")) mixes = juce::StringArray("all");
+    mm.target = targets.joinIntoString(",");
+    mm.mix = mixes.joinIntoString(",");
     return true;
 }
 

@@ -80,8 +80,8 @@ struct MidiMap {
     int channel = 1;        // 1-16
     int number = 0;         // CC or note number 0-127 (RODECaster USB: the channel's id on the device)
     juce::String action;    // level | mute | preset | fx | switch
-    juce::String target;    // channel id ("__master" for a mix output), or preset id
-    juce::String mix;       // mix id, or "all" for mute everywhere
+    juce::String target;    // channel id ("__master" for a mix output), or preset id; a comma-separated list moves several
+    juce::String mix;       // mix id, or "all" for every mix; a comma-separated list for several
 };
 
 struct Model {

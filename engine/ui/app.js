@@ -1214,15 +1214,29 @@ function onProbe(d) {
 var ctl = null; // { log: [], learn: null | msg, waiting, sig } (var: closeModal reads it and is declared earlier)
 const ACTIONS = [["level", "Volume (fader or knob)"], ["mute", "Mute"], ["preset", "Apply preset"], ["fx", "Effects on/off"], ["switch", "Output switch"]];
 const ctlName = (m) => (m.type === "usb" ? `Fader (Duo channel ${m.number})` : m.type === "usbmute" ? `Mute button (Duo channel ${m.number})` : `${m.type === "note" ? "Note" : "CC"} ${m.number}, channel ${m.channel}`);
+const listText = (a) => (a.length <= 2 ? a.join(" and ") : `${a.slice(0, -1).join(", ")} and ${a[a.length - 1]}`);
 function describeMap(mm) {
-  const c = S.model.channels.find((x) => x.id === mm.target);
-  const mxName = mm.mix === "all" ? "everywhere" : (mixList().find((x) => x.id === mm.mix) || { name: mm.mix }).name;
-  const who = mm.target === "__master" ? `${mxName} output` : c ? c.name : "?";
-  if (mm.action === "level") return `Volume: ${who}${mm.target === "__master" ? "" : " in " + mxName}`;
-  if (mm.action === "mute") return `Mute: ${who}${mm.target === "__master" ? "" : " " + (mm.mix === "all" ? "everywhere" : "in " + mxName)}`;
-  if (mm.action === "preset") return `Preset: ${(S.presets.find((p) => p.id === mm.target) || { name: "?" }).name}`;
-  if (mm.action === "fx") return `Effects on/off: ${c ? c.name : "?"}`;
+  const ids = (mm.target || "").split(",").filter(Boolean);
+  const mxs = (mm.mix || "").split(",").filter(Boolean);
+  const mixNames = mxs.includes("all") || !mxs.length && mm.action === "mute" ? "every mix" : listText(mxs.map((m) => (mixList().find((x) => x.id === m) || { name: m }).name));
+  const who = listText(ids.map((id) => (id === "__master" ? "the output" : (S.model.channels.find((x) => x.id === id) || { name: "?" }).name)));
+  if (mm.action === "level") return `Volume: ${who} in ${mixNames || "Me"}`;
+  if (mm.action === "mute") return `Mute: ${who} in ${mixNames}`;
+  if (mm.action === "preset") return `Preset: ${(S.presets.find((p) => p.id === ids[0]) || { name: "?" }).name}`;
+  if (mm.action === "fx") return `Effects on/off: ${who}`;
   return "Output switch";
+}
+/** A column of checkboxes. box.values() gives the ticked values in order. */
+function checkList(opts, selected, label) {
+  const set = new Set(selected);
+  const box = h("div", { class: "checks", role: "group", "aria-label": label },
+    ...opts.map((o) => {
+      const cb = fswitch(set.has(o.value), (on) => (on ? set.add(o.value) : set.delete(o.value)), o.text);
+      const name = h("span", { text: o.text, onclick: () => { cb.checked = !cb.checked; cb.dispatchEvent(new Event("change")); } });
+      return h("div", { class: "check" }, cb, name);
+    }));
+  box.values = () => opts.map((o) => o.value).filter((v) => set.has(v));
+  return box;
 }
 function openControllers() {
   ctl = { log: [], learn: null, waiting: false };
@@ -1243,17 +1257,25 @@ function drawControllers() {
     let action = m.type === "usb" || (m.type === "cc" && m.value > 1 && m.value < 127) ? "level" : "mute";
     const form = h("div");
     const drawForm = () => {
-      const chOpts = [{ value: "__master", text: "A mix's output" }, ...S.model.channels.map((c) => ({ value: c.id, text: c.name }))];
-      const mixOpts = [...(action === "mute" ? [{ value: "all", text: "Everywhere" }] : []), ...mixList().map((x) => ({ value: x.id, text: x.name }))];
+      const chOpts = [...S.model.channels.map((c) => ({ value: c.id, text: c.name })), { value: "__master", text: "Mix output (master)" }];
+      const mixOpts = mixList().map((x) => ({ value: x.id, text: x.name }));
       const fields = [field("When I use it", "", dropdown(ACTIONS.map(([v, t]) => ({ value: v, text: t })), action, (v) => { action = v; drawForm(); }, { label: "Action", cls: "wide" }))];
-      if (action === "level" || action === "mute" || action === "fx") fields.push(field(action === "fx" ? "Channel" : "Channel", "", (form.ch = dropdown(action === "fx" ? chOpts.slice(1) : chOpts, (S.model.channels[0] || {}).id, null, { label: "Channel", cls: "wide" }))));
-      if (action === "level" || action === "mute") fields.push(field("Mix", "", (form.mx = dropdown(mixOpts, action === "mute" ? "all" : "monitor", null, { label: "Mix", cls: "wide" }))));
+      form.ch = form.mx = null;
+      if (action === "level" || action === "mute" || action === "fx")
+        fields.push(field("Channels", "Tick as many as you like. They all follow this control.", (form.ch = checkList(action === "fx" ? chOpts.slice(0, -1) : chOpts, [(S.model.channels[0] || {}).id], "Channels"))));
+      if (action === "level" || action === "mute")
+        fields.push(field("Mixes", action === "level" ? "Tick Me and Stream to move both together." : "Tick every mix to mute it everywhere.", (form.mx = checkList(mixOpts, action === "mute" ? mixOpts.map((o) => o.value) : ["monitor"], "Mixes"))));
       if (action === "preset") fields.push(field("Preset", "", (form.ps = dropdown(S.presets.map((p) => ({ value: p.id, text: p.name })), (S.presets[0] || {}).id, null, { label: "Preset", cls: "wide" }))));
       form.replaceChildren(...fields);
     };
     drawForm();
     const save = async () => {
-      const map = { device: m.device, type: m.type, channel: m.channel, number: m.number, action, target: action === "preset" ? form.ps && form.ps.value : form.ch ? form.ch.value : "", mix: form.mx ? form.mx.value : "" };
+      const chs = form.ch ? form.ch.values() : [];
+      const mxs = form.mx ? form.mx.values() : [];
+      if (form.ch && !chs.length) return toast("Tick at least one channel");
+      if (form.mx && !mxs.length) return toast("Tick at least one mix");
+      const everyMix = form.mx && mxs.length === mixList().length;
+      const map = { device: m.device, type: m.type, channel: m.channel, number: m.number, action, target: action === "preset" ? form.ps && form.ps.value : chs.join(","), mix: everyMix ? "all" : mxs.join(",") };
       const r = await jm("midi.map", { map });
       if (r.ok && ctl) { ctl.learn = null; ctl.sig = ""; drawControllers(); toast("Control mapped"); }
     };

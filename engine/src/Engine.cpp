@@ -1433,27 +1433,66 @@ void Engine::applyMidi(const MidiMap& mm, const MidiMsg& msg) {
         for (auto& [k, v] : kv) o->setProperty(k, v);
         return var(o);
     };
+    juce::StringArray targets, mixes;
+    targets.addTokens(mm.target, ",", "");
+    targets.removeEmptyStrings();
+    mixes.addTokens(mm.mix, ",", "");
+    mixes.removeEmptyStrings();
+    if (mixes.isEmpty()) mixes.add(mm.action == "mute" ? "all" : "monitor");
+    // A mix output has no "all": expand it to every mix.
+    auto masterMixes = [&] {
+        if (!mixes.contains("all")) return mixes;
+        juce::StringArray out;
+        for (int i = 0; i < model.mixCount; ++i) out.add(model.mixes[i].id);
+        return out;
+    };
+    auto setMute = [&](bool m) {
+        for (auto& t : targets) {
+            if (t == "__master") {
+                for (auto& x : masterMixes()) run(obj({{"cmd", "master.mute"}, {"mix", x}, {"mute", m}}));
+            } else {
+                for (auto& x : mixes) run(obj({{"cmd", "channel.mute"}, {"id", t}, {"mix", x}, {"mute", m}}));
+            }
+        }
+    };
     const bool press = msg.value > 0; // buttons and pads: act on press, ignore release
-    const String mixId = mm.mix.isNotEmpty() ? mm.mix : String("monitor");
     if (mm.action == "mute" && msg.type == 3) { // the RODECaster reports the mute state itself: follow it
-        const bool m = msg.value > 0;
-        if (mm.target == "__master") run(obj({{"cmd", "master.mute"}, {"mix", mixId}, {"mute", m}}));
-        else run(obj({{"cmd", "channel.mute"}, {"id", mm.target}, {"mix", mm.mix.isNotEmpty() ? mm.mix : String("all")}, {"mute", m}}));
+        setMute(msg.value > 0);
         return;
     }
     if (mm.action == "level" && (msg.type == 0 || msg.type == 2)) {
         const float db = clampDb(posToDbTaper(float(msg.value) / 127.0f));
-        if (mm.target == "__master") run(obj({{"cmd", "master.level"}, {"mix", mixId}, {"db", db}}));
-        else run(obj({{"cmd", "channel.level"}, {"id", mm.target}, {"mix", mixId}, {"db", db}}));
-    } else if (!press) {
+        for (auto& t : targets) {
+            if (t == "__master") {
+                for (auto& x : masterMixes()) run(obj({{"cmd", "master.level"}, {"mix", x}, {"db", db}}));
+            } else {
+                for (auto& x : mixes) run(obj({{"cmd", "channel.level"}, {"id", t}, {"mix", x}, {"db", db}}));
+            }
+        }
         return;
-    } else if (mm.action == "mute") {
-        if (mm.target == "__master") run(obj({{"cmd", "master.mute"}, {"mix", mixId}}));
-        else run(obj({{"cmd", "channel.mute"}, {"id", mm.target}, {"mix", mixId}}));
+    }
+    if (!press) return;
+    if (mm.action == "mute") { // a button: if anything it controls is live, mute it all; otherwise unmute it all
+        bool anyLive = false;
+        for (auto& t : targets) {
+            if (t == "__master") {
+                for (auto& x : masterMixes()) {
+                    const int i = model.mixIndex(x);
+                    anyLive = anyLive || (i >= 0 && i < model.mixCount && !model.master[i].mute);
+                }
+            } else if (const ChannelModel* c = model.find(t)) {
+                for (auto& x : mixes) {
+                    const int i = model.mixIndex(x);
+                    if (i == kAllMixes) anyLive = anyLive || !c->muted(model.mixCount);
+                    else if (i >= 0 && i < model.mixCount) anyLive = anyLive || !c->mix[i].mute;
+                }
+            }
+        }
+        setMute(anyLive);
     } else if (mm.action == "preset") {
-        run(obj({{"cmd", "preset.apply"}, {"id", mm.target}}));
+        run(obj({{"cmd", "preset.apply"}, {"id", targets.isEmpty() ? String() : targets[0]}}));
     } else if (mm.action == "fx") {
-        run(obj({{"cmd", "chain.bypass"}, {"channel", mm.target}}));
+        for (auto& t : targets) run(obj({{"cmd", "chain.bypass"}, {"channel", t}}));
     } else if (mm.action == "switch") {
         run(obj({{"cmd", "monitor.switch"}}));
     }

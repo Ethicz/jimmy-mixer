@@ -626,6 +626,45 @@ int main(int argc, char** argv) {
                 CHECK(!musicMuted(), "unmuting on the Duo unmutes it");
                 cmd(obj({{"cmd", "midi.unmap"}, {"index", 0}}));
                 cmd(obj({{"cmd", "midi.unmap"}, {"index", 0}}));
+
+                // One control, several channels and both mixes.
+                const var chans = e.view()["model"]["channels"];
+                juce::String other;
+                for (auto& c : *chans.getArray())
+                    if (c["id"] != "music" && c["kind"] != "input") { other = c["id"].toString(); break; }
+                CHECK(other.isNotEmpty(), "there's a second apps channel to test with");
+                const juce::String both = "music," + other;
+                CHECK(bool(mp("usb", 0x4F, "level", both.toRawUTF8(), "monitor,stream")["ok"]), "map one fader to two channels in Me and Stream");
+                CHECK(!bool(mp("usb", 0x4F, "level", "music,../evil", "monitor")["ok"]), "every channel in the list is checked");
+                e.injectMidi(duoDev, 2, 1, 0x4F, 64);
+                pump(150);
+                auto lvl = [&](const juce::String& id, const char* mx) {
+                    const var v = e.view();
+                    for (auto& c : *v["model"]["channels"].getArray())
+                        if (c["id"] == id) return double(c[mx]["db"]);
+                    return 99.0;
+                };
+                const double want = lvl("music", "monitor");
+                CHECK(want < -3 && std::abs(lvl("music", "stream") - want) < 0.01 && std::abs(lvl(other, "monitor") - want) < 0.01 && std::abs(lvl(other, "stream") - want) < 0.01,
+                      "the fader sets both channels in both mixes");
+                CHECK(bool(mp("cc", 27, "mute", both.toRawUTF8(), "all")["ok"]), "a mute button for both channels everywhere");
+                cmd(obj({{"cmd", "channel.mute"}, {"id", "music"}, {"mix", "all"}, {"mute", true}}));
+                cmd(obj({{"cmd", "channel.mute"}, {"id", other}, {"mix", "all"}, {"mute", false}}));
+                e.injectMidi(duoDev, 0, 1, 27, 1);
+                pump(150);
+                auto allMutedNow = [&] {
+                    bool all = true;
+                    const var v = e.view();
+                    for (auto& c : *v["model"]["channels"].getArray())
+                        if (c["id"] == "music" || c["id"] == other) all = all && bool(c["monitor"]["mute"]) && bool(c["stream"]["mute"]);
+                    return all;
+                };
+                CHECK(allMutedNow(), "pressing it while one is still live mutes both (they end up in step)");
+                e.injectMidi(duoDev, 0, 1, 27, 1);
+                pump(150);
+                CHECK(!allMutedNow(), "pressing again unmutes both");
+                while (e.view()["model"]["midiMaps"].size() > 0) cmd(obj({{"cmd", "midi.unmap"}, {"index", 0}}));
+                for (auto* id : {"music", other.toRawUTF8()}) cmd(obj({{"cmd", "channel.level"}, {"id", juce::String(id)}, {"mix", "all"}, {"db", 0.0}})); // put things back for the tests below
             }
             CHECK(!bool(cmd(obj({{"cmd", "mix.remove"}, {"mix", "stream"}}))["ok"]), "Stream can't be removed");
             CHECK(bool(cmd(obj({{"cmd", "mix.remove"}, {"mix", chatMix}}))["ok"]), "an added mix can");
