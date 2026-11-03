@@ -338,7 +338,7 @@ function render() {
   }
   if (!S.model.setupDone && !setupShown) { setupShown = true; openWizard(pref.get("wizStep", "welcome")); }
   wizOnState();
-  if (ctl && !ctl.learn) { const sig = JSON.stringify([S.model.midiMaps, S.midiDevices]); if (sig !== ctl.sig) { ctl.sig = sig; drawControllers(); } }
+  if (ctl && !ctl.learn) { const sig = JSON.stringify([S.model.midiMaps, S.midiDevices, S.midiBusy]); if (sig !== ctl.sig) { ctl.sig = sig; drawControllers(); } }
 }
 // ---- new app prompt: "Discovered VALORANT. Send it to Game?" ----------------------------------
 let discoverSig = "";
@@ -1233,9 +1233,11 @@ function closeControllers() { closeModal(); }
 function drawControllers() {
   if (!ctl) return;
   const devs = S.midiDevices || [];
+  const busy = S.midiBusy || [];
   const maps = S.model.midiMaps || [];
   const body = [h("h2", { text: "Hardware controls" }),
-    h("p", { class: "lead", text: devs.length ? `Found: ${devs.join(", ")}.` : "No MIDI devices found. Plug in your RØDECaster (or any MIDI controller). If it's plugged in, turn MIDI on in its settings." })];
+    h("p", { class: "lead", text: devs.length ? `Found: ${devs.join(", ")}.` : "No MIDI devices found. Plug in your RØDECaster (or any MIDI controller). If it's plugged in, turn MIDI on in its settings." }),
+    busy.length ? h("p", { class: "wiz-warn", text: `Can't listen to ${busy.join(", ")}: another app is using it. Windows lets only one app open a MIDI device at a time. Close the other app (a Stream Deck plugin for your RØDECaster, Bitfocus Companion, or a DAW) and it connects by itself within a few seconds.` }) : null];
   if (ctl.learn) {
     const m = ctl.learn;
     let action = m.type === "cc" && m.value > 1 && m.value < 127 ? "level" : "mute";

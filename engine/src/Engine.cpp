@@ -111,6 +111,7 @@ void Engine::shutdown() {
     stopTimer();
     for (auto& in : midiInputs) in->stop();
     midiInputs.clear();
+    midiOpenIds.clear();
     probe.reset();
     if (dirty) saveNow(); // while the effects hosts are still up, so their settings are saved
     closeOutputs();
@@ -936,6 +937,9 @@ juce::var Engine::view() {
         juce::Array<var> md;
         for (auto& n : midiNames) md.add(n);
         o->setProperty("midiDevices", md);
+        juce::Array<var> mb;
+        for (auto& n : midiBusy) mb.add(n);
+        o->setProperty("midiBusy", mb);
     }
     o->setProperty("deckPlugin", juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile("JimmyMixer.streamDeckPlugin").existsAsFile());
     return var(o);
@@ -1374,16 +1378,30 @@ void Engine::scanMidi() { // open every MIDI input (cheap, read-only); picks up 
     const auto devs = juce::MidiInput::getAvailableDevices();
     juce::StringArray names;
     for (auto& d : devs) names.add(d.name);
-    if (names == midiNames) return;
-    midiNames = names;
-    for (auto& in : midiInputs) in->stop();
-    midiInputs.clear();
-    for (auto& d : devs)
+    if (names != midiNames) { // the set changed: start over
+        for (auto& in : midiInputs) in->stop();
+        midiInputs.clear();
+        midiOpenIds.clear();
+        midiNames = names;
+        stateQueued = true;
+    }
+    // Retry anything that didn't open last time: on Windows only one app can have a MIDI input open, so it
+    // opens as soon as the other app lets go.
+    juce::StringArray busy;
+    for (auto& d : devs) {
+        if (midiOpenIds.contains(d.identifier)) continue;
         if (auto in = juce::MidiInput::openDevice(d.identifier, &midiIn)) {
             in->start();
             midiInputs.push_back(std::move(in));
+            midiOpenIds.add(d.identifier);
+        } else {
+            busy.add(d.name);
         }
-    stateQueued = true;
+    }
+    if (busy != midiBusy) {
+        midiBusy = busy;
+        stateQueued = true;
+    }
 }
 
 static float posToDbTaper(float p) { // the mixer's fader taper (same as the UI)

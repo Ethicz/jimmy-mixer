@@ -174,6 +174,8 @@ private:
     uint32_t probeUntil = 0;
     std::vector<std::unique_ptr<juce::MidiInput>> midiInputs;
     juce::StringArray midiNames;
+    juce::StringArray midiOpenIds; // inputs we have open
+    juce::StringArray midiBusy;    // found but couldn't be opened (another app holds them; Windows MIDI ports are one-app-at-a-time)
     uint32_t lastMidiScan = 0;
     bool midiLearn = false, midiMonitor = false;
     void scanMidi();
