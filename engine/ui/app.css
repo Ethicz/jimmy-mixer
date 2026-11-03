@@ -343,3 +343,27 @@ fluent-dropdown.app-dd { width: 160px; flex: none; } /* Fluent dropdowns have a 
 .disc .dh b { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .disc .dt { color: var(--text-2); margin-bottom: 10px; }
 .disc .row-flex { flex-wrap: wrap; gap: 6px; }
+
+/* ---- channel drawer --------------------------------------------------------------------- */
+.psec { padding: 12px 12px 6px; border-bottom: 1px solid var(--line); }
+.psec h3 { margin: 0 0 10px; font-size: 12px; font-weight: 600; color: var(--text-2); }
+.psec .field { margin-bottom: 12px; }
+.psec .row-flex.spread { margin-bottom: 8px; }
+.inputline.flat { padding: 0 0 12px; border: 0; }
+.psec input[type="range"] { min-width: 0; }
+.psec .val { min-width: 64px; text-align: right; font-variant-numeric: tabular-nums; }
+.send { display: flex; align-items: center; gap: 8px; height: 34px; }
+.send.off .nm, .send.off b { color: var(--text-3); }
+.send b { font-variant-numeric: tabular-nums; }
+.send .grow { flex: 1; }
+body:has(#inspector:not(.hidden)) .discover { right: 400px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.chip { padding: 2px 8px; border-radius: 10px; background: var(--line); font-size: 12px; }
+.chip.idle { color: var(--text-3); background: transparent; border: 1px dashed var(--line-2); }
+.kv { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; }
+.kv span { color: var(--text-2); }
+.kv b { font-weight: 500; text-align: right; }
+.kv b.bad, .hint.bad { color: var(--danger); }
+.pfoot { padding: 12px; }
+.tr.ch .nm { cursor: pointer; }
+.strip-head button.nm { background: none; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

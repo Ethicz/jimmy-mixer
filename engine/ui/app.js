@@ -449,10 +449,12 @@ function rowsView() {
   }
   table.append(head);
   S.model.channels.forEach((c, index) => {
-    const nm = h("span", { class: "nm", text: c.name, title: "Double-click to rename" });
-    nm.addEventListener("dblclick", () => inlineRename(nm, c.name, (v) => jm("channel.update", { id: c.id, name: v })));
+    const nm = h("span", { class: "nm", text: c.name, title: "Click for channel settings, double-click to rename" });
+    let clickTimer = 0;
+    nm.addEventListener("click", () => { clearTimeout(clickTimer); clickTimer = setTimeout(() => togglePanel({ kind: "channel", id: c.id }), 230); });
+    nm.addEventListener("dblclick", () => { clearTimeout(clickTimer); inlineRename(nm, c.name, (v) => jm("channel.update", { id: c.id, name: v })); });
     const grip = h("button", { class: "grip", draggable: "true", title: "Drag to reorder", "aria-label": `Reorder ${c.name}` }, icon("grip"));
-    const sel = panel && panel.kind === "fx" && panel.id === c.id;
+    const sel = panel && (panel.kind === "fx" || panel.kind === "channel") && panel.id === c.id;
     const row = h("div", { class: "tr ch" + (sel ? " sel" : ""), style: { "--ch": c.color } },
       h("div", { class: "in" },
         grip, h("i", { class: "dot" }), h("span", { class: "ico" }, icon(c.icon)), nm, channelBadge(c), h("span", { class: "grow" }),
@@ -486,9 +488,9 @@ function rowsView() {
 function consoleView() {
   const box = h("div", { class: "console" });
   for (const c of S.model.channels) {
-    const sel = panel && panel.kind === "fx" && panel.id === c.id;
+    const sel = panel && (panel.kind === "fx" || panel.kind === "channel") && panel.id === c.id;
     const strip = h("div", { class: "strip" + (sel ? " sel" : ""), style: { "--ch": c.color } },
-      h("div", { class: "strip-head" }, h("i", { class: "dot" }), h("span", { class: "nm", text: c.name, title: c.name }), channelBadge(c)),
+      h("div", { class: "strip-head" }, h("i", { class: "dot" }), h("button", { class: "nm", text: c.name, title: `${c.name}: channel settings`, onclick: () => togglePanel({ kind: "channel", id: c.id }) }), channelBadge(c)),
       h("div", { class: "strip-tools" }, fxButton(c), iconButton("dots", `${c.name} options`, (e) => channelMenu(e, c))));
     acceptApps(strip, c);
     const pair = h("div", { class: "vpair" });
@@ -531,7 +533,8 @@ function inlineRename(el, current, save) {
 function channelMenu(e, c) {
   const i = S.model.channels.findIndex((x) => x.id === c.id);
   menu(e, [
-    ["edit", "Edit channel...", () => openEditChannel(c)],
+    ["bars", "Channel settings", () => togglePanel({ kind: "channel", id: c.id }, true)],
+    ["edit", "Edit name, color, icon...", () => openEditChannel(c)],
     ["fx", "Effects", () => togglePanel({ kind: "fx", id: c.id }, true)],
     c.kind === "apps" || c.kind === "system" ? ["apps", "Apps", () => openApps()] : null,
     null,
@@ -557,7 +560,7 @@ function renderPanel() {
   const box = $("inspector");
   if (!panel || page !== "mixer") { box.classList.add("hidden"); panelSig = ""; return; }
   box.classList.remove("hidden");
-  if (panel.kind === "apps") renderAppsPanel(box); else renderFxPanel(box);
+  if (panel.kind === "apps") renderAppsPanel(box); else if (panel.kind === "channel") renderChannelPanel(box); else renderFxPanel(box);
 }
 /** Re-render without losing focus in a search box. */
 function keepFocus(box, fn) {
@@ -615,6 +618,87 @@ const pluginMatches = (p) => {
   return cat[1](p) && (!q || (p.name + " " + p.vendor + " " + p.category).toLowerCase().includes(q));
 };
 const pluginType = (p) => (p.category || "").replace(/^Fx\|?/, "").replace(/\|/g, ", ") || "Effect";
+
+// ---- channel drawer: everything about one channel ----------------------------------------------
+const KIND_TEXT = { input: "Input device", loopback: "Playback capture", apps: "Apps", system: "System (every other app)" };
+const MODES = [{ value: "stereo", text: "Stereo" }, { value: "mono", text: "Mono (mix left + right)" }, { value: "left", text: "Left only" }, { value: "right", text: "Right only" }];
+function renderChannelPanel(box) {
+  const c = S.model.channels.find((x) => x.id === panel.id);
+  if (!c) return closePanel();
+  const myApps = (S.apps || []).filter((a) => a.channel === c.id);
+  const sig = JSON.stringify(["ch", c, myApps, S.devices, S.status.monitorDevice]);
+  if (sig === panelSig) return;
+  panelSig = sig;
+  const sec = (title, ...kids) => h("section", { class: "psec" }, h("h3", { text: title }), ...kids);
+  const kv = (k, v, bad) => h("div", { class: "kv" }, h("span", { text: k }), h("b", { class: bad ? "bad" : "", text: v }));
+
+  const head = h("div", { class: "ph", style: { "--ch": c.color } }, h("i", { class: "dot" }), h("span", { class: "t", text: c.name }), h("span", { class: "s", text: KIND_TEXT[c.kind] || "" }), h("span", { class: "grow" }), iconButton("x", "Close", closePanel));
+  const tools = h("div", { class: "pt" },
+    button("Edit", () => openEditChannel(c), { appearance: "subtle", ic: "edit", title: "Name, color and icon" }),
+    button("Effects", () => togglePanel({ kind: "fx", id: c.id }, true), { appearance: "subtle", ic: "fx" }),
+    c.kind === "apps" || c.kind === "system" ? button("Apps", openApps, { appearance: "subtle", ic: "apps" }) : null);
+  const body = h("div", { class: "pbody" });
+
+  // Input
+  const trimOut = h("b", { class: "val", text: fmtTrim(c.trim) });
+  const trim = h("input", { type: "range", min: -24, max: 24, step: 0.5, value: c.trim, "aria-label": "Input trim",
+    oninput: (e) => { trimOut.textContent = fmtTrim(Number(e.target.value)); },
+    onchange: (e) => jm("channel.update", { id: c.id, trim: Number(e.target.value) }) });
+  trim.addEventListener("dblclick", () => { trim.value = 0; trimOut.textContent = fmtTrim(0); jm("channel.update", { id: c.id, trim: 0 }); });
+  const device = c.kind === "input" ? devicePicker("capture", c.device, { noneLabel: "No device" }, (v) => jm("channel.update", { id: c.id, device: v || "" }))
+    : c.kind === "loopback" ? devicePicker("render", c.device, { noneLabel: "No device", exclude: [S.model.sink, S.status.monitorDevice, S.model.streamDevice] }, (v) => jm("channel.update", { id: c.id, device: v || "" })) : null;
+  body.append(sec("Input",
+    device ? field("Device", c.status && c.status !== "ok" ? c.status : "", device) : null,
+    h("div", { class: "inputline flat" }, h("span", { class: "k", text: "Level" }), h("div", { class: "meter" }, meterEl(c.id + ":in", true))),
+    field("Trim", "Boost or cut before the effects. Double-click the slider to reset.", h("div", { class: "row-flex" }, trim, trimOut)),
+    field("Channels", c.kind === "input" ? "Left only or Right only fixes a mic that only comes out of one side." : "Mono helps when one side is much louder than the other.", dropdown(MODES, c.channels || "stereo", (v) => jm("channel.update", { id: c.id, channels: v }), { label: "Channels", cls: "wide" })),
+    h("div", { class: "field" }, h("div", { class: "row-flex spread" }, h("label", { text: "Invert phase" }),
+      fswitch(!!c.invert, (on) => jm("channel.update", { id: c.id, invert: on }), "Invert phase")),
+      h("div", { class: "hint", text: "Flips the waveform. Use it when two mics on the same source sound thin together." }))));
+
+  // Sends
+  body.append(sec("Sends to",
+    ...MIXES.map((mx) => h("div", { class: "send" + (c[mx.id].mute ? " off" : "") },
+      fswitch(!c[mx.id].mute, (on) => jm("channel.mute", { id: c.id, mix: mx.id, mute: !on }), `Send ${c.name} to ${mx.name}`),
+      h("span", { class: "nm", text: mx.name }), h("span", { class: "grow" }),
+      h("b", { text: c[mx.id].mute ? "Off" : fmtDb(c[mx.id].db) })))));
+
+  // Effects
+  const on = c.plugins.filter((p) => !p.bypass);
+  const lat = on.reduce((t, p) => t + (p.latencyMs || 0), 0);
+  body.append(sec("Effects",
+    h("div", { class: "row-flex spread" },
+      h("span", { text: c.plugins.length ? `${on.length} of ${c.plugins.length} on${lat ? `, ${lat.toFixed(1)} ms` : ""}` : "None yet" }),
+      button(c.plugins.length ? "Open" : "Add effects", () => togglePanel({ kind: "fx", id: c.id }, true), { appearance: "subtle", ic: "fx" })),
+    c.fxCrashed ? h("div", { class: "hint bad", text: "Crashed. Open the effects to reload them." }) : null));
+
+  // Apps
+  if (c.kind === "apps" || c.kind === "system") {
+    const names = myApps.map((a) => a.name);
+    const idle = c.kind === "apps" ? c.apps.filter((e) => !myApps.some((a) => a.exe === e)).map((e) => e.replace(/\.exe$/, "")) : [];
+    body.append(sec("Apps",
+      names.length || idle.length ? h("div", { class: "chips" }, ...names.map((n) => h("span", { class: "chip", text: n })), ...idle.map((n) => h("span", { class: "chip idle", text: n, title: "Not running" })))
+        : h("div", { class: "hint", text: c.kind === "system" ? "Nothing is playing on System right now." : "No apps yet. Drag one onto this channel." }),
+      h("div", { class: "row-flex" }, button("Manage apps", openApps, { appearance: "subtle", ic: "apps" }))));
+  }
+
+  // Details
+  const capture = c.kind === "apps" || c.kind === "system"
+    ? (c.sources ? `${c.sourcesLive} of ${c.sources} apps captured` : "No apps playing")
+    : c.status && c.status !== "ok" ? c.status : c.sourcesLive ? "Running" : "Not running";
+  const host = !c.plugins.length ? "Not needed (no effects)" : c.fxCrashed ? "Crashed" : "Running in its own process";
+  body.append(sec("Details",
+    kv("Type", KIND_TEXT[c.kind] || c.kind),
+    kv("Capture", capture, (c.kind === "input" || c.kind === "loopback") && capture !== "Running"),
+    kv("Format", "48 kHz, 32-bit float, 5 ms blocks"),
+    kv("Effects host", host, !!c.fxCrashed),
+    c.fxLate ? kv("Late effect blocks", `${c.fxLate} (CPU was busy)`, true) : null));
+
+  if (c.kind !== "system")
+    body.append(h("div", { class: "pfoot" }, button("Remove channel", () => confirmBox(`Remove ${c.name}?`, c.kind === "apps" ? "Its apps move to System." : "", "Remove", () => jm("channel.remove", { id: c.id })), { appearance: "subtle", ic: "trash" })));
+  keepFocus(box, () => box.replaceChildren(head, tools, body));
+}
+function fmtTrim(v) { return (v > 0 ? "+" : "") + Number(v).toFixed(1) + " dB"; }
 
 function renderFxPanel(box) {
   const c = S.model.channels.find((x) => x.id === panel.id);
@@ -941,7 +1025,7 @@ const mock = (() => {
   const cap = [{ id: "{0.0.1.00000000}.{mic}", name: "Fader1 (RØDECaster)", default: true }, { id: "{0.0.1.00000000}.{cab}", name: "CABLE Output (VB-Audio)", default: false }];
   const ren = [{ id: "{0.0.0.00000000}.{sys}", name: "System (RØDECaster)", default: false }, { id: "{0.0.0.00000000}.{rt}", name: "Realtek Digital Output", default: true }, { id: "{0.0.0.00000000}.{va}", name: "Virtual A (RØDECaster)", default: false }];
   const lvl = (db = 0, mute = false) => ({ db, mute });
-  const ch = (id, name, kind, color, icon_, extra = {}) => ({ id, name, kind, device: "", color, icon: icon_, trim: 0, apps: [], monitor: lvl(), stream: lvl(), plugins: [], status: "ok", ...extra });
+  const ch = (id, name, kind, color, icon_, extra = {}) => ({ id, name, kind, device: "", color, icon: icon_, trim: 0, channels: "stereo", invert: false, sources: 1, sourcesLive: 1, apps: [], monitor: lvl(), stream: lvl(), plugins: [], status: "ok", ...extra });
   const model = {
     sink: ren[1].id, monitorDevice: ren[0].id, streamDevice: ren[2].id, monitor: lvl(), stream: lvl(-2), clipGuard: true, latency: 1, activePreset: "p-2", setupDone: true, pluginFolders: [],
     channels: [
@@ -999,6 +1083,7 @@ const mock = (() => {
         case "plugin.add": { const cc = find(r.channel); const p = st.plugins.find((x) => x.id === r.pluginId); cc.plugins.splice(r.index ?? cc.plugins.length, 0, { uid: "fx-" + Math.random().toString(16).slice(2, 8), pluginId: p.id, name: p.name, bypass: false }); break; }
         case "chain.bypass": { const cc = find(r.channel); const off = !cc.plugins.every((p) => p.bypass); cc.plugins.forEach((p) => (p.bypass = off)); break; }
         case "chain.copy": { const a = find(r.from), b = find(r.to); if (r.mode === "replace") b.plugins = []; b.plugins.push(...a.plugins.map((p) => ({ ...p, uid: "fx-" + Math.random().toString(16).slice(2, 8) }))); break; }
+        case "channel.update": { const { cmd, id, ...rest } = r; Object.assign(c, rest); break; }
         case "channel.move": { const i = model.channels.findIndex((x) => x.id === r.id); const [x] = model.channels.splice(i, 1); model.channels.splice(r.index, 0, x); break; }
         case "preset.apply": model.activePreset = r.id; st.presetModified = false; break;
         case "plugin.editor": return { ok: false, error: "Plugin windows only open in the app." };

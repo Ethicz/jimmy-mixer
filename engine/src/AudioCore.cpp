@@ -97,7 +97,16 @@ void AudioCore::processBlock(const Graph& g) {
                 R[i] += pullBuf[i * 2 + 1];
             }
         }
-        const float trim = rt.trim.load(std::memory_order_relaxed);
+        switch (rt.chanMode.load(std::memory_order_relaxed)) {
+            case 1:
+                for (int i = 0; i < kBlock; ++i) L[i] = R[i] = 0.5f * (L[i] + R[i]);
+                break;
+            case 2: std::memcpy(R, L, sizeof(float) * kBlock); break;
+            case 3: std::memcpy(L, R, sizeof(float) * kBlock); break;
+            default: break;
+        }
+        float trim = rt.trim.load(std::memory_order_relaxed);
+        if (rt.invert.load(std::memory_order_relaxed)) trim = -trim;
         if (trim != 1.0f) rt.buf.applyGain(trim);
         rt.peakIn.push(rt.buf.getMagnitude(0, kBlock));
         if (ch.fx) ch.fx->begin(L, R);

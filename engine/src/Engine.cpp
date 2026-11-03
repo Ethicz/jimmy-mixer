@@ -330,6 +330,8 @@ void Engine::applyLevels() {
     for (auto& c : model.channels) {
         if (auto it = rts.find(c.id); it != rts.end()) {
             it->second->trim = juce::Decibels::decibelsToGain(c.trim);
+            it->second->invert = c.invert;
+            it->second->chanMode = c.chanMode;
             for (int m = 0; m < MixCount; ++m) it->second->gain[m] = dbToGain(c.mix[m].db, c.mix[m].mute);
         }
         if (auto it = fx.find(c.id); it != fx.end() && it->second.chain) {
@@ -590,7 +592,7 @@ bool Engine::presetMatches() const {
     for (size_t i = 0; i < model.channels.size(); ++i) {
         const auto& a = model.channels[i];
         const auto& b = p->channels[i];
-        if (a.id != b.id || a.trim != b.trim || a.apps != b.apps || a.plugins.size() != b.plugins.size()) return false;
+        if (a.id != b.id || a.trim != b.trim || a.invert != b.invert || a.chanMode != b.chanMode || a.apps != b.apps || a.plugins.size() != b.plugins.size()) return false;
         for (int m = 0; m < MixCount; ++m) {
             if (a.mix[m].db != b.mix[m].db) return false;
             const bool micMute = a.kind == Kind::Input && m == Stream; // never part of a preset
@@ -630,6 +632,14 @@ juce::var Engine::view() {
                     }
                 }
             if (auto f = fx.find(id); f != fx.end() && f->second.chain) co->setProperty("fxLate", int(f->second.chain->lateBlocks()));
+            int feeds = 0, live = 0; // capture streams feeding this channel (for the channel drawer)
+            for (auto& [key, e] : sources)
+                if (e.channel == id) {
+                    ++feeds;
+                    if (e.stream && e.stream->running()) ++live;
+                }
+            co->setProperty("sources", feeds);
+            co->setProperty("sourcesLive", live);
             if (auto f = fx.find(id); f != fx.end() && f->second.chain && f->second.chain->crashed()) {
                 co->setProperty("fxCrashed", true);
                 co->setProperty("fxCulprit", f->second.culpritUid);
@@ -903,6 +913,14 @@ juce::var Engine::cmdChannelUpdate(const juce::var& r) {
     }
     double d;
     if (num(r, "trim", d)) c->trim = juce::jlimit(limits::minTrim, limits::maxTrim, std::round(float(d) * 2.0f) / 2.0f);
+    bool b;
+    if (flag(r, "invert", b)) c->invert = b;
+    if (r.hasProperty("channels")) {
+        const String m = r["channels"].toString();
+        const int mode = m == "stereo" ? 0 : m == "mono" ? 1 : m == "left" ? 2 : m == "right" ? 3 : -1;
+        if (mode < 0) return fail("channels: stereo, mono, left or right");
+        c->chanMode = mode;
+    }
     if (r.hasProperty("device") && (c->kind == Kind::Input || c->kind == Kind::Loopback)) {
         const String id = r["device"].toString();
         bool found = id.isEmpty();

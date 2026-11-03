@@ -125,6 +125,9 @@ var toVar(const ChannelModel& c, bool withState) {
     o->setProperty("color", c.color);
     o->setProperty("icon", c.icon);
     o->setProperty("trim", c.trim);
+    o->setProperty("invert", c.invert);
+    static const char* modes[] = {"stereo", "mono", "left", "right"};
+    o->setProperty("channels", modes[juce::jlimit(0, 3, c.chanMode)]);
     juce::Array<var> apps;
     for (auto& a : c.apps) apps.add(a);
     o->setProperty("apps", apps);
@@ -158,6 +161,11 @@ bool channelFromVar(const var& v, ChannelModel& c) {
     const String icon = v["icon"].toString();
     if (validIcon(icon)) c.icon = icon;
     if (v.hasProperty("trim")) c.trim = juce::jlimit(limits::minTrim, limits::maxTrim, std::round(float(double(v["trim"])) * 2.0f) / 2.0f);
+    c.invert = bool(v["invert"]);
+    {
+        const String m = v["channels"].toString();
+        c.chanMode = m == "mono" ? 1 : m == "left" ? 2 : m == "right" ? 3 : 0;
+    }
     c.apps.clear();
     if (auto* arr = v["apps"].getArray())
         for (auto& a : *arr) {

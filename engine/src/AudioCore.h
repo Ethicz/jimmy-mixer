@@ -54,6 +54,8 @@ struct ChannelRt {
     explicit ChannelRt(juce::String i) : id(std::move(i)) {}
     const juce::String id;
     std::atomic<float> trim{1.0f};
+    std::atomic<bool> invert{false};
+    std::atomic<int> chanMode{0}; // see ChannelModel::chanMode
     std::atomic<float> gain[MixCount] = {{1.0f}, {1.0f}};
     PeakMeter peakIn, peakOut[MixCount];
     // audio-thread-only state

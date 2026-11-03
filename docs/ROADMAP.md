@@ -15,7 +15,7 @@ Status key: Done, Next, Planned, Changed (why).
 | Item | Status | Notes |
 |---|---|---|
 | Drag-and-drop routing | Done | Drag an app onto a channel, in the mixer or the Apps panel. |
-| Channel "deep dive" drawer | Planned | Click a channel: trim, phase invert, mono/stereo, which mixes it feeds, input device format, latency. |
+| Channel "deep dive" drawer | Done | Click a channel name: device, input meter, trim, Stereo / Mono / Left only / Right only, phase invert, which mixes it feeds, effects summary, its apps, and details (capture status, format, effects host health, late blocks). |
 | App auto-tracking | Done | An app that plays sound for the first time gets a card: "VALORANT. New app. Send it to Game?" with Send, Other channel, or Keep on System. Each app is only asked about once. Smart guesses: chat apps to Chat, music players to Music, browsers to Browser, anything installed by Steam, Epic, Riot, Xbox, GOG, EA or Ubisoft to Game. Can be turned off in Settings. |
 
 ## 3. Plugins

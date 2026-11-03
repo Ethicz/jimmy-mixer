@@ -151,6 +151,30 @@ int main(int argc, char** argv) {
         CHECK(e.view()["newApps"].size() == 0, "an app you've routed once isn't asked about again, even back on System");
         cmd(obj({{"cmd", "app.assign"}, {"exe", "game.exe"}, {"channel", "chat"}}));
 
+        std::puts("channel drawer controls");
+        CHECK(!bool(cmd(obj({{"cmd", "channel.update"}, {"id", "music"}, {"channels", "surround"}}))["ok"]), "unknown channel mode refused");
+        CHECK(bool(cmd(obj({{"cmd", "channel.update"}, {"id", "mic"}, {"channels", "left"}, {"invert", true}}))["ok"]), "set mic to left-only + phase invert");
+        {
+            const var v = e.view();
+            for (auto& c : *v["model"]["channels"].getArray())
+                if (c["id"] == "mic") {
+                    CHECK(c["channels"] == "left" && bool(c["invert"]), "mode and invert show in the view");
+                    CHECK(int(c["sources"]) == 1, "the mic channel reports its capture stream");
+                }
+        }
+        bool micStreamMuted = false;
+        {
+            const var v = e.view();
+            for (auto& c : *v["model"]["channels"].getArray())
+                if (c["id"] == "mic") micStreamMuted = bool(c["stream"]["mute"]);
+        }
+        cmd(obj({{"cmd", "channel.mute"}, {"id", "mic"}, {"mix", "stream"}, {"mute", false}}));
+        pump(300);
+        const float strInv = typicalPeak(jm::win::stubStreamPeak, 400);
+        CHECK(strInv > 0.2f, "audio still flows with left-only + invert");
+        cmd(obj({{"cmd", "channel.mute"}, {"id", "mic"}, {"mix", "stream"}, {"mute", micStreamMuted}}));
+        cmd(obj({{"cmd", "channel.update"}, {"id", "mic"}, {"channels", "stereo"}, {"invert", false}}));
+
         std::puts("presets");
         cmd(obj({{"cmd", "channel.mute"}, {"id", "mic"}, {"mix", "stream"}, {"mute", false}}));
         auto p = cmd(obj({{"cmd", "preset.save"}, {"name", "Therapy"}}));

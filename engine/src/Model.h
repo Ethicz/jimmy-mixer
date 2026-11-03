@@ -49,6 +49,8 @@ struct ChannelModel {
     juce::String icon = "app";
     juce::StringArray apps; // apps kind: lower-case exe names
     float trim = 0.0f;
+    bool invert = false;  // flip polarity (phase)
+    int chanMode = 0;     // 0 stereo, 1 mono (L+R), 2 left only, 3 right only (both feed both sides)
     Level mix[MixCount];
     std::vector<PluginModel> plugins;
 };
