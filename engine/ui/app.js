@@ -348,7 +348,7 @@ const appCount = (c) => (c.kind === "apps" || c.kind === "system" ? S.apps.filte
 function mixerSignature() {
   const m = S.model;
   return JSON.stringify([page, view, panel, [...links], m.monitorDevice, m.streamDevice, S.status.monitorDevice, S.status.monitor, S.status.stream,
-    m.channels.map((c) => [c.id, c.name, c.kind, c.color, c.icon, c.device, c.status, c.plugins.map((p) => [p.uid, p.bypass, !!p.error]), appCount(c)]),
+    m.channels.map((c) => [c.id, c.name, c.kind, c.color, c.icon, c.device, c.status, c.plugins.map((p) => [p.uid, p.bypass, !!p.error]), !!c.fxCrashed, appCount(c)]),
     S.devices.render.map((d) => d.id + d.name)]);
 }
 function renderMixer() {
@@ -391,7 +391,7 @@ function outputButton(mx) {
 function fxButton(c) {
   const n = c.plugins.length, on = c.plugins.filter((p) => !p.bypass).length, err = c.plugins.some((p) => p.error);
   const sel = panel && panel.kind === "fx" && panel.id === c.id;
-  return h("button", { class: "fxbtn" + (on ? " live" : "") + (err ? " err" : "") + (sel ? " sel" : ""), title: n ? `${on} of ${n} effects active` : "Add effects", "aria-label": `Effects for ${c.name}`, onclick: () => togglePanel({ kind: "fx", id: c.id }) }, "FX", n ? h("span", { class: "n", text: String(on) }) : null);
+  return h("button", { class: "fxbtn" + (on ? " live" : "") + (err || c.fxCrashed ? " err" : "") + (sel ? " sel" : ""), title: c.fxCrashed ? "Effects crashed: click to reload" : n ? `${on} of ${n} effects active` : "Add effects", "aria-label": `Effects for ${c.name}`, onclick: () => togglePanel({ kind: "fx", id: c.id }) }, "FX", n ? h("span", { class: "n", text: String(on) }) : null);
 }
 function acceptApps(el, c) {
   if (c.kind !== "apps" && c.kind !== "system") return;
@@ -594,7 +594,7 @@ const pluginType = (p) => (p.category || "").replace(/^Fx\|?/, "").replace(/\|/g
 function renderFxPanel(box) {
   const c = S.model.channels.find((x) => x.id === panel.id);
   if (!c) return closePanel();
-  const sig = JSON.stringify(["fx", c, insertAt, picking, pluginFilter, pluginCat, chainClip, S.plugins.length, S.scanning, S.scanProgress]);
+  const sig = JSON.stringify(["fx", { ...c, fxLate: 0 }, insertAt, picking, pluginFilter, pluginCat, chainClip, S.plugins.length, S.scanning, S.scanProgress]);
   if (sig === panelSig) return;
   panelSig = sig;
   const total = c.plugins.reduce((t, p) => t + (p.bypass ? 0 : p.latencyMs || 0), 0);
@@ -608,6 +608,14 @@ function renderFxPanel(box) {
     h("span", { class: "grow" }),
     total ? h("span", { class: "note", text: `${total.toFixed(1)} ms` }) : null);
   const body = h("div", { class: "pbody" });
+  if (c.fxCrashed) {
+    const culprit = c.plugins.find((p) => p.uid === c.fxCulprit);
+    const msg = culprit ? `${culprit.name} crashed. Your audio kept playing without effects.` : "The effects on this channel stopped. Your audio kept playing without them.";
+    body.append(h("fluent-message-bar", { class: "crashbar", intent: "error", layout: "multiline", shape: "square", role: "alert" },
+      msg,
+      h("div", { slot: "actions" }, button("Reload", () => jm("chain.reload", { channel: c.id }), { appearance: "primary", ic: "refresh",
+        title: culprit ? `Restart the effects with ${culprit.name} switched off` : "Restart the effects" }))));
+  }
   body.append(h("div", { class: "inputline" }, h("span", { class: "k", text: "Input" }), h("div", { class: "meter" }, meterEl(c.id + ":in", true))));
   const list = h("ol", { class: "inserts" });
   c.plugins.forEach((p, i) => list.append(insertRow(c, p, i)));
@@ -919,6 +927,12 @@ const mock = (() => {
       ch("browser", "Browser", "apps", "#c780e8", "browser", { apps: ["brave.exe"], monitor: lvl(-3) }),
     ],
   };
+  if (new URLSearchParams(location.search).get("demo") === "crash") { // design preview of a crashed chain
+    const mic = model.channels[0];
+    Object.assign(mic, { fxCrashed: true, fxCulprit: "fx-2" });
+    mic.plugins[0].error = "Paused because TDR Nova crashed.";
+    mic.plugins[1].error = "Crashed. Your audio kept playing without effects. Click Reload.";
+  }
   const st = {
     model, devices: { capture: cap, render: ren },
     apps: [{ exe: "spotify.exe", name: "Spotify", channel: "music", active: true }, { exe: "discord.exe", name: "Discord", channel: "chat", active: true }, { exe: "brave.exe", name: "Brave", channel: "browser", active: true }, { exe: "obs64.exe", name: "OBS", channel: "system", active: false }, { exe: "rodecaster app.exe", name: "RØDECaster App", channel: "system", active: true }],
@@ -960,6 +974,7 @@ const mock = (() => {
         case "channel.move": { const i = model.channels.findIndex((x) => x.id === r.id); const [x] = model.channels.splice(i, 1); model.channels.splice(r.index, 0, x); break; }
         case "preset.apply": model.activePreset = r.id; st.presetModified = false; break;
         case "plugin.editor": return { ok: false, error: "Plugin windows only open in the app." };
+        case "chain.reload": { const c = model.channels.find((x) => x.id === r.channel); c.plugins.forEach((p) => { if (p.uid === c.fxCulprit) { p.bypass = true; p.error = "Switched off after it crashed. Turn it on to try it again."; } else delete p.error; }); delete c.fxCrashed; delete c.fxCulprit; break; }
         default: return { ok: true };
       }
       emit("state", st);
@@ -970,6 +985,7 @@ const mock = (() => {
 
 // ============================================================================ boot
 on("state", (v) => { S = v; render(); });
+on("fxCrash", (d) => toast(d.plugin ? `${d.plugin} crashed on ${d.channelName}. Audio is still playing. Open its effects to reload.` : `Effects on ${d.channelName} stopped. Audio is still playing.`, true));
 on("meters", (m) => {
   for (const [id, arr] of Object.entries(m.ch || {})) {
     setMeter(id + ":in", arr[0]);

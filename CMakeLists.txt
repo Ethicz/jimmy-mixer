@@ -44,6 +44,8 @@ target_sources(JimmyMixer PRIVATE
   engine/src/Model.cpp
   engine/src/AudioCore.cpp
   engine/src/PluginHost.cpp
+  engine/src/Sandbox.cpp
+  engine/src/ipc/Shm.cpp
   engine/src/Engine.cpp
   engine/src/MainWindow.cpp
   engine/src/win/PipeServer.cpp)
@@ -91,7 +93,8 @@ if(NOT WIN32 AND JM_TESTS)
   juce_add_console_app(EngineTest PRODUCT_NAME "EngineTest" VERSION ${PROJECT_VERSION})
   juce_generate_juce_header(EngineTest)
   target_sources(EngineTest PRIVATE tests/engine_test.cpp engine/src/Model.cpp engine/src/AudioCore.cpp
-    engine/src/PluginHost.cpp engine/src/Engine.cpp engine/src/win/WinAudioStub.cpp engine/src/win/PipeServer.cpp)
+    engine/src/PluginHost.cpp engine/src/Sandbox.cpp engine/src/ipc/Shm.cpp engine/src/Engine.cpp
+    engine/src/win/WinAudioStub.cpp engine/src/win/PipeServer.cpp)
   target_include_directories(EngineTest PRIVATE engine/src)
   target_compile_definitions(EngineTest PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_LV2=0 JUCE_PLUGINHOST_LADSPA=0)
   target_link_libraries(EngineTest PRIVATE juce::juce_gui_extra juce::juce_audio_processors juce::juce_audio_utils PUBLIC juce::juce_recommended_config_flags)
@@ -103,5 +106,25 @@ if(NOT WIN32 AND JM_TESTS)
   target_compile_definitions(TestGain PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
   target_link_libraries(TestGain PRIVATE juce::juce_audio_utils PUBLIC juce::juce_recommended_config_flags)
   add_dependencies(EngineTest TestGain_VST3)
-  target_compile_definitions(EngineTest PRIVATE JM_TEST_PLUGIN_DIR="${CMAKE_BINARY_DIR}/TestGain_artefacts/$<CONFIG>/VST3")
+
+  # Badly behaved plugins for the sandbox tests: one crashes, one hangs, after ~1 s of audio.
+  foreach(fault Crash Hang)
+    if(fault STREQUAL "Crash")
+      set(code Tcr1)
+      set(mode 1)
+    else()
+      set(code Thg1)
+      set(mode 2)
+    endif()
+    juce_add_plugin(Test${fault} FORMATS VST3 PRODUCT_NAME "Test ${fault}" COMPANY_NAME "JimmyMixerTests"
+      PLUGIN_MANUFACTURER_CODE Jmtz PLUGIN_CODE ${code} IS_SYNTH FALSE NEEDS_MIDI_INPUT FALSE COPY_PLUGIN_AFTER_BUILD FALSE)
+    target_sources(Test${fault} PRIVATE tests/TestFaultPlugin.cpp)
+    target_compile_definitions(Test${fault} PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0 JM_FAULT_MODE=${mode} JM_FAULT_NAME="Test ${fault}")
+    target_link_libraries(Test${fault} PRIVATE juce::juce_audio_utils PUBLIC juce::juce_recommended_config_flags)
+    add_dependencies(EngineTest Test${fault}_VST3)
+  endforeach()
+  target_compile_definitions(EngineTest PRIVATE
+    JM_TEST_PLUGIN_DIR="${CMAKE_BINARY_DIR}/TestGain_artefacts/$<CONFIG>/VST3"
+    JM_TEST_CRASH_DIR="${CMAKE_BINARY_DIR}/TestCrash_artefacts/$<CONFIG>/VST3"
+    JM_TEST_HANG_DIR="${CMAKE_BINARY_DIR}/TestHang_artefacts/$<CONFIG>/VST3")
 endif()

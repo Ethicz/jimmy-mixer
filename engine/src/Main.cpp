@@ -2,6 +2,7 @@
 //   JimmyMixer.exe                 open the mixer (or bring the running one to the front)
 //   JimmyMixer.exe --hidden        start in the tray (used at login)
 //   JimmyMixer.exe --scan-plugin X internal: inspect one plugin bundle and print what's inside
+//   JimmyMixer.exe --fx-host T P   internal: effects sandbox for one channel (T = channel token, P = mixer pid)
 
 #include <JuceHeader.h>
 
@@ -10,17 +11,19 @@
 
 #include "Engine.h"
 #include "MainWindow.h"
+#include "Sandbox.h"
 #include "win/PipeServer.h"
 
 namespace jm {
 
 static bool isScanner() { return juce::JUCEApplicationBase::getCommandLineParameterArray().contains("--scan-plugin"); }
+static bool isFxHost() { return juce::JUCEApplicationBase::getCommandLineParameterArray().contains("--fx-host"); }
 
 class App : public juce::JUCEApplication {
 public:
     const juce::String getApplicationName() override { return "Jimmy Mixer"; }
     const juce::String getApplicationVersion() override { return ProjectInfo::versionString; }
-    bool moreThanOneInstanceAllowed() override { return isScanner(); }
+    bool moreThanOneInstanceAllowed() override { return isScanner() || isFxHost(); }
 
     void initialise(const juce::String&) override {
         const auto args = getCommandLineParameterArray();
@@ -29,6 +32,15 @@ public:
             setApplicationReturnValue(PluginHost::runScanner(args[i + 1]));
             quit();
             return;
+        }
+        if (isFxHost()) {
+            const int i = args.indexOf("--fx-host");
+            const uint32_t parent = uint32_t(args[i + 2].getLargeIntValue());
+            if (const int rc = sandbox::runHost(args[i + 1], parent, [] { quit(); })) {
+                setApplicationReturnValue(rc);
+                quit();
+            }
+            return; // keeps running (no window) until the mixer goes away
         }
         engine = std::make_unique<Engine>();
         window = std::make_unique<MainWindow>(*engine);
@@ -67,7 +79,9 @@ public:
         engine.reset();
     }
 
-    void anotherInstanceStarted(const juce::String&) override { showWindow(); }
+    void anotherInstanceStarted(const juce::String&) override {
+        if (engine) showWindow();
+    }
     void systemRequestedQuit() override { quit(); }
 
 private:

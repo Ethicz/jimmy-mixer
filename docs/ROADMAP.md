@@ -1,0 +1,42 @@
+# Jimmy Mixer roadmap
+
+Goal: the mixer people switch to because it never crashes, with a simple surface and depth underneath.
+Status key: Done, Next, Planned, Changed (why).
+
+## 1. Stability (the reason people leave Wave Link, Voicemeeter, Sonar)
+
+| Item | Status | Notes |
+|---|---|---|
+| Plugin sandboxing | Done | One host process per channel's effects (like Chrome tabs). Audio goes through shared memory, so there's no added latency. If a plugin crashes or hangs (no answer for 2 s), only that channel's effects stop: its dry audio keeps flowing, the plugin that was running is named, and "Reload" restarts the chain with that plugin switched off. Switching it back on tries it again. Hosts for different channels run in parallel, which also spreads CPU across cores. Tested with a plugin that crashes and one that hangs. |
+| Smart driver recovery | Changed | Jimmy Mixer installs no driver at all (per-app capture uses a built-in Windows API), so there's no driver of ours to hang. Device streams already reopen by themselves when a device disappears or comes back. Third-party virtual cables (VB-CABLE etc.) can't be restarted without admin rights; planned: a "Repair audio" button that asks for admin once and restarts the Windows audio service. |
+
+## 2. Simple surface, deep undercurrent
+
+| Item | Status | Notes |
+|---|---|---|
+| Drag-and-drop routing | Done | Drag an app onto a channel, in the mixer or the Apps panel. |
+| Channel "deep dive" drawer | Planned | Click a channel: trim, phase invert, mono/stereo, which mixes it feeds, input device format, latency. |
+| App auto-tracking | Planned | New app detected: "Discovered Valorant. Route to Game?" with one-click choices and "don't ask again". Smart guesses (Discord to Chat, Spotify to Music, Steam games to Game). |
+
+## 3. Plugins
+
+| Item | Status | Notes |
+|---|---|---|
+| VST3 | Done | |
+| CLAP | Planned | JUCE doesn't host CLAP, so this needs a small CLAP host using the official MIT-licensed SDK. After sandboxing, so CLAP plugins are isolated from day one. |
+| Built-in effects with visual editors | Planned | Parametric EQ with a draggable curve over a live spectrum (RTA), gate, compressor, limiter. Native, so they can draw curves and meters inline in the effects chain. |
+| FX on mixes and outputs | Planned | e.g. a limiter on the Stream mix, an EQ profile on your headphones. |
+| Delay compensation | Planned | Plugins report their latency; other channels get matching micro-delays so every mix stays in sync. |
+
+## 4. Competitive moat
+
+| Item | Status | Notes |
+|---|---|---|
+| Hardware agnostic | Done | Any mic, interface, headset, capture card, virtual cable. |
+| Unlimited channels and submixes | Planned | Today: 16 channels, 2 mixes (Monitor, Stream). Moving to any number of mixes, each with its own output device(s), levels, mutes and FX. Covers per-app submixes, e.g. game + music to stream, game only to Discord. |
+| Profile backup / restore | Planned | Everything already autosaves locally. Add one-click export/import of the whole studio (routing, levels, plugins and their settings) as a single file. Put that file in OneDrive/Google Drive for "cloud". No account or server, nothing leaves the PC unless you move the file. |
+
+## 5. UI direction
+
+References: per-app rows with inline meters and an expandable 10-band EQ; Bitwig-style FX columns with mini visualizations of each effect; a hardware-style control panel with knobs; a console-style parametric EQ with draggable band nodes over an RTA.
+Plan: keep the Fluent structure, add expandable channel rows, inline mini-visualizations in effect slots, and the parametric EQ graph for built-in effects.

@@ -121,38 +121,31 @@ static bool setLayout(juce::AudioPluginInstance& p, const juce::AudioChannelSet&
     return p.setBusesLayout(layout);
 }
 
-std::shared_ptr<PluginSlot> PluginHost::create(const juce::String& pluginId, juce::String& error) {
-    auto desc = known.getTypeForIdentifierString(pluginId);
-    if (!desc) {
-        error = "That plugin isn't in the scanned list. Scan for plugins first.";
+std::shared_ptr<PluginSlot> PluginHost::instantiate(juce::AudioPluginFormatManager& formats, const juce::PluginDescription& desc, juce::String& error) {
+    if (desc.isInstrument) {
+        error = desc.name + " is an instrument, not an effect.";
         return nullptr;
     }
-    if (desc->isInstrument) {
-        error = desc->name + " is an instrument, not an effect.";
-        return nullptr;
-    }
-    auto inst = formats.createPluginInstance(*desc, kRate, kBlock, error);
+    auto inst = formats.createPluginInstance(desc, kRate, kBlock, error);
     if (!inst) {
-        if (error.isEmpty()) error = "Couldn't load " + desc->name;
+        if (error.isEmpty()) error = "Couldn't load " + desc.name;
         return nullptr;
     }
     auto slot = std::make_shared<PluginSlot>();
     if (setLayout(*inst, juce::AudioChannelSet::stereo())) slot->channels = 2;
     else if (setLayout(*inst, juce::AudioChannelSet::mono())) slot->channels = 1;
     else {
-        error = desc->name + " doesn't support mono or stereo audio.";
+        error = desc.name + " doesn't support mono or stereo audio.";
         return nullptr;
     }
-    slot->bufferChannels = std::max(inst->getTotalNumInputChannels(), inst->getTotalNumOutputChannels());
-    if (slot->bufferChannels != slot->channels) {
-        error = desc->name + " uses an audio layout the mixer can't feed.";
+    if (std::max(inst->getTotalNumInputChannels(), inst->getTotalNumOutputChannels()) != slot->channels) {
+        error = desc.name + " uses an audio layout the mixer can't feed.";
         return nullptr;
     }
     inst->setNonRealtime(false);
     inst->setRateAndBufferSizeDetails(kRate, kBlock);
     inst->prepareToPlay(kRate, kBlock);
-    slot->pluginId = pluginId;
-    slot->name = desc->name;
+    slot->name = desc.name;
     slot->instance = std::move(inst);
     return slot;
 }

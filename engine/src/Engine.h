@@ -6,10 +6,12 @@
 #include <JuceHeader.h>
 
 #include <map>
+#include <set>
 
 #include "AudioCore.h"
 #include "Model.h"
 #include "PluginHost.h"
+#include "Sandbox.h"
 #include "win/WinAudio.h"
 
 namespace jm {
@@ -55,6 +57,8 @@ private:
     // structure
     void syncAll();
     void syncPlugins();
+    void refreshStates();
+    void checkFx();
     void syncSources();
     void rebuildGraph();
     void applyLevels();
@@ -72,7 +76,7 @@ private:
     void saveNow();
     void loadPresets();
     void savePresets();
-    Model withPluginStates() const;
+    Model withPluginStates();
     bool presetMatches() const;
 
     void changed(bool structural);
@@ -96,10 +100,20 @@ private:
     AudioCore core;
 
     std::map<juce::String, std::shared_ptr<ChannelRt>> rts;
-    std::map<juce::String, std::shared_ptr<PluginSlot>> slots;            // by uid
-    std::map<juce::String, std::unique_ptr<PluginWindow>> windows;        // by uid
-    std::map<juce::String, std::unique_ptr<juce::AudioProcessorListener>> listeners;
-    std::map<juce::String, juce::String> slotErrors;                      // uid -> load error
+    struct FxBox { // one sandboxed effects host per channel that has effects
+        std::shared_ptr<sandbox::Chain> chain;
+        bool crashNoticed = false;
+        juce::String culpritUid;
+    };
+    struct SlotInfo {
+        double latencyMs = 0;
+        bool mono = false;
+    };
+    std::map<juce::String, FxBox> fx;                       // by channel id
+    std::map<juce::String, SlotInfo> slotInfo;              // by plugin uid
+    std::map<juce::String, juce::String> slotErrors;        // uid -> why it isn't running
+    std::set<juce::String> quarantine;                      // uids that crashed their host: not loaded until switched back on
+    std::map<juce::String, juce::String> pendingState;      // uid -> settings to apply (preset.apply)
     std::map<juce::String, SourceEntry> sources;                          // by key
     std::vector<AppInfo> apps;
     bool perAppSupported = true;
@@ -115,7 +129,7 @@ private:
     std::atomic<bool> dirty{false};
     uint32_t dirtySince = 0;
     bool stateQueued = false;
-    uint32_t lastState = 0, lastPoll = 0, lastHealth = 0;
+    uint32_t lastState = 0, lastPoll = 0, lastHealth = 0, lastFx = 0;
     bool metersWanted = false;
     bool started = false;
 };

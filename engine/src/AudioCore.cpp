@@ -1,10 +1,11 @@
 #include "AudioCore.h"
 
+#include "Sandbox.h"
+
 namespace jm {
 
 AudioCore::AudioCore() {
     for (int m = 0; m < MixCount; ++m) masterSmooth[m].reset(kRate, 0.02);
-    midi.ensureSize(256);
 }
 
 AudioCore::~AudioCore() {
@@ -75,6 +76,8 @@ void AudioCore::processBlock(const Graph& g) {
     juce::ScopedNoDenormals noDenormals;
     for (auto& b : mixBuf) b.clear();
 
+    // Pass 1: sum each channel's sources and hand the block to its effects host. Hosts for different
+    // channels then work in parallel (one process each) while we carry on.
     for (const auto& ch : g.channels) {
         ChannelRt& rt = *ch.rt;
         if (!rt.smoothInit) {
@@ -84,11 +87,9 @@ void AudioCore::processBlock(const Graph& g) {
             }
             rt.smoothInit = true;
         }
-
-        // 1. Sum every source feeding this channel.
-        chanBuf.clear();
-        float* L = chanBuf.getWritePointer(0);
-        float* R = chanBuf.getWritePointer(1);
+        rt.buf.clear();
+        float* L = rt.buf.getWritePointer(0);
+        float* R = rt.buf.getWritePointer(1);
         for (Source* s : ch.sources) {
             s->reader.pull(pullBuf, kBlock);
             for (int i = 0; i < kBlock; ++i) {
@@ -97,23 +98,21 @@ void AudioCore::processBlock(const Graph& g) {
             }
         }
         const float trim = rt.trim.load(std::memory_order_relaxed);
-        if (trim != 1.0f) chanBuf.applyGain(trim);
-        rt.peakIn.push(chanBuf.getMagnitude(0, kBlock));
+        if (trim != 1.0f) rt.buf.applyGain(trim);
+        rt.peakIn.push(rt.buf.getMagnitude(0, kBlock));
+        if (ch.fx) ch.fx->begin(L, R);
+    }
 
-        // 2. Plugin chain.
-        for (PluginSlot* p : ch.chain) {
-            if (p->bypass.load(std::memory_order_relaxed) || !p->instance) continue;
-            midi.clear();
-            if (p->channels == 1) {
-                float* m = monoBuf.getWritePointer(0);
-                for (int i = 0; i < kBlock; ++i) m[i] = 0.5f * (L[i] + R[i]);
-                p->instance->processBlock(monoBuf, midi);
-                chanBuf.copyFrom(0, 0, monoBuf, 0, 0, kBlock);
-                chanBuf.copyFrom(1, 0, monoBuf, 0, 0, kBlock);
-            } else {
-                p->instance->processBlock(chanBuf, midi);
-            }
-        }
+    // Pass 2: collect. A host that crashed, hung or ran late leaves its channel dry for this block,
+    // so the mix never stops.
+    const double deadline = juce::Time::getMillisecondCounterHiRes() + kFxBudgetMs;
+    for (const auto& ch : g.channels)
+        if (ch.fx) ch.fx->finish(ch.rt->buf.getWritePointer(0), ch.rt->buf.getWritePointer(1), deadline);
+
+    for (const auto& ch : g.channels) {
+        ChannelRt& rt = *ch.rt;
+        const float* L = rt.buf.getReadPointer(0);
+        const float* R = rt.buf.getReadPointer(1);
 
         // 3. Send to both mixes with smoothed per-mix levels.
         for (int m = 0; m < MixCount; ++m) {

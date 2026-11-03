@@ -3,7 +3,8 @@
 //
 // Threads:
 //  - capture threads (one per mic/app) write into each Source's ring
-//  - the audio thread reads every Source, runs each channel's plugin chain, and sums two mixes
+//  - the audio thread reads every Source, hands each channel's audio to its effects sandbox
+//    (a separate process, see Sandbox.h), collects the results, and sums two mixes
 //  - the message thread builds a new immutable Graph whenever the layout changes and swaps it in
 // The audio thread never allocates, locks, or frees anything. Old graphs are freed on the
 // message thread once the audio thread is provably done with them.
@@ -14,9 +15,13 @@
 #include "Ring.h"
 
 namespace jm {
+namespace sandbox {
+class Chain;
+}
 
 constexpr int kBlock = 240;        // 5 ms internal processing block
 constexpr double kRate = 48000.0;
+constexpr double kFxBudgetMs = 4.0; // how long a block waits for effects hosts before going dry
 
 /** Running maximum written by the audio thread, read-and-reset by the UI. */
 struct PeakMeter {
@@ -37,13 +42,11 @@ struct Source {
     std::atomic<bool> live{false};
 };
 
-/** One loaded plugin. Created and destroyed on the message thread only. */
+/** One loaded plugin (lives inside a sandbox host process). Created and destroyed on its message thread. */
 struct PluginSlot {
-    juce::String uid, pluginId, name;
+    juce::String name;
     std::unique_ptr<juce::AudioPluginInstance> instance;
-    std::atomic<bool> bypass{false};
-    int channels = 2;     // 1 = mono plugin: we feed it L+R and copy its output to both sides
-    int bufferChannels = 2;
+    int channels = 2; // 1 = mono plugin: we feed it L+R and copy its output to both sides
 };
 
 /** A channel's live controls, shared between message thread (writes) and audio thread (reads). */
@@ -56,6 +59,7 @@ struct ChannelRt {
     // audio-thread-only state
     juce::SmoothedValue<float> smooth[MixCount];
     bool smoothInit = false;
+    juce::AudioBuffer<float> buf{2, kBlock};
 };
 
 /** Immutable snapshot of who feeds what. Swapped atomically; never modified once published. */
@@ -63,14 +67,14 @@ struct Graph {
     struct Chan {
         ChannelRt* rt = nullptr;
         std::vector<Source*> sources;
-        std::vector<PluginSlot*> chain;
+        sandbox::Chain* fx = nullptr; // this channel's effects host (null = no effects)
     };
     std::vector<Chan> channels;
     uint64_t generation = 0;
     // ownership (keeps everything above alive while this graph might be in use)
     std::vector<std::shared_ptr<ChannelRt>> keepChannels;
     std::vector<std::shared_ptr<Source>> keepSources;
-    std::vector<std::shared_ptr<PluginSlot>> keepPlugins;
+    std::vector<std::shared_ptr<sandbox::Chain>> keepFx;
 };
 
 class AudioCore {
@@ -114,8 +118,7 @@ private:
     std::atomic<bool> clipGuard{true}, streamOn{false};
 
     // audio-thread scratch (allocated up front)
-    juce::AudioBuffer<float> chanBuf{2, kBlock}, monoBuf{1, kBlock}, mixBuf[MixCount] = {{2, kBlock}, {2, kBlock}};
-    juce::MidiBuffer midi;
+    juce::AudioBuffer<float> mixBuf[MixCount] = {{2, kBlock}, {2, kBlock}};
     float pullBuf[kBlock * 2] = {};
     float outBlock[kBlock * 2] = {};
     float streamBlock[kBlock * 2] = {};

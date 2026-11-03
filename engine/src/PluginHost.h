@@ -1,5 +1,6 @@
 #pragma once
 // VST3 hosting: finding plugins, loading them, saving/restoring their settings, and their windows.
+// Plugins are only ever loaded inside sandbox host processes (see Sandbox.h), never in the mixer itself.
 //
 // Safety:
 //  - plugins are only loaded from the system VST3 folder (admin-only to write) plus folders you add
@@ -27,8 +28,8 @@ public:
     bool isScanning() const { return scanning.load(); }
     juce::String scanProgress() const;
 
-    /** Message thread. Loads a known plugin, sets it up for our format (48 kHz, stereo or mono). */
-    std::shared_ptr<PluginSlot> create(const juce::String& pluginId, juce::String& error);
+    /** Message thread of the sandbox host. Loads a plugin and sets it up for our format (48 kHz, stereo or mono). */
+    static std::shared_ptr<PluginSlot> instantiate(juce::AudioPluginFormatManager& formats, const juce::PluginDescription& desc, juce::String& error);
 
     static juce::String saveState(juce::AudioPluginInstance& p);
     static void loadState(juce::AudioPluginInstance& p, const juce::String& base64);

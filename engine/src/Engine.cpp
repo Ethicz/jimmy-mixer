@@ -67,15 +67,6 @@ bool flag(const var& r, const char* k, bool& out) {
 const juce::StringArray kPipeAllowed{"channel.level", "channel.mute", "master.level", "master.mute", "app.assign", "app.cycle",
                                      "plugin.bypass", "chain.bypass", "plugin.editor", "preset.apply", "window.show", "status"};
 
-struct DirtyListener final : juce::AudioProcessorListener {
-    explicit DirtyListener(std::atomic<bool>& d) : dirty(d) {}
-    void audioProcessorParameterChanged(juce::AudioProcessor*, int, float) override { dirty = true; }
-    void audioProcessorChanged(juce::AudioProcessor*, const ChangeDetails& d) override {
-        if (d.parameterInfoChanged || d.programChanged || d.nonParameterStateChanged) dirty = true;
-    }
-    std::atomic<bool>& dirty;
-};
-
 } // namespace
 
 // =============================================================================================
@@ -107,9 +98,10 @@ void Engine::shutdown() {
     if (!started) return;
     started = false;
     stopTimer();
-    if (dirty) saveNow();
-    windows.clear();
+    if (dirty) saveNow(); // while the effects hosts are still up, so their settings are saved
     closeOutputs();
+    core.publish(std::make_unique<Graph>()); // audio is stopped, so the old graph is freed right away
+    fx.clear();                              // ends the effects hosts
     sources.clear(); // joins capture threads
     watcher.reset();
 }
@@ -128,42 +120,142 @@ void Engine::syncAll() {
 }
 
 void Engine::syncPlugins() {
-    std::set<String> wanted;
-    for (auto& c : model.channels)
+    std::set<String> wantedUids, wantedChannels;
+    for (auto& c : model.channels) {
+        for (auto& p : c.plugins) wantedUids.insert(p.uid);
+        if (c.plugins.empty()) continue;
+        wantedChannels.insert(c.id);
+        FxBox& box = fx[c.id];
+
+        String sig;
+        bool pending = false;
         for (auto& p : c.plugins) {
-            wanted.insert(p.uid);
-            auto it = slots.find(p.uid);
-            if (it != slots.end() && it->second->pluginId == p.pluginId) continue;
+            sig << p.uid << '|' << p.pluginId << (quarantine.count(p.uid) ? "|q;" : ";");
+            pending = pending || pendingState.count(p.uid) > 0;
+        }
+        if (box.chain && box.chain->crashed()) {
+            if (sig == box.chain->signature && !pending) continue; // stays down until Reload
+            box.chain.reset();                                     // the chain changed: start fresh
+        }
+        if (!box.chain) {
             String err;
-            auto slot = host->create(p.pluginId, err);
-            if (!slot) {
-                slotErrors[p.uid] = err;
-                if (it != slots.end()) slots.erase(it);
+            box.chain = sandbox::Chain::start(err);
+            box.crashNoticed = false;
+            box.culpritUid = {};
+            if (!box.chain) {
+                for (auto& p : c.plugins) slotErrors[p.uid] = err;
                 continue;
             }
-            slot->uid = p.uid;
-            if (p.name.isEmpty()) p.name = slot->name;
-            PluginHost::loadState(*slot->instance, p.state);
-            slot->bypass = p.bypass;
-            auto l = std::make_unique<DirtyListener>(dirty);
-            slot->instance->addListener(l.get());
-            listeners[p.uid] = std::move(l);
-            slots[p.uid] = slot;
-            slotErrors.erase(p.uid);
         }
-    for (auto it = slots.begin(); it != slots.end();) {
-        if (wanted.count(it->first)) {
-            ++it;
+        sandbox::Chain& chain = *box.chain;
+        if (sig == chain.signature && !pending) continue;
+
+        // Tell the host the whole chain; it keeps plugins it already has (same uid + plugin) as they are.
+        juce::Array<var> slotsReq;
+        std::map<String, String> localErr;
+        for (auto& p : c.plugins) {
+            auto* so = new juce::DynamicObject();
+            so->setProperty("uid", p.uid);
+            so->setProperty("pluginId", p.pluginId);
+            auto desc = host->known.getTypeForIdentifierString(p.pluginId);
+            if (!desc) localErr[p.uid] = "That plugin isn't in the scanned list. Scan for plugins first.";
+            else if (desc->isInstrument) localErr[p.uid] = desc->name + " is an instrument, not an effect.";
+            else if (auto x = desc->createXml()) so->setProperty("desc", x->toString(juce::XmlElement::TextFormat().singleLine().withoutHeader()));
+            if (desc && p.name.isEmpty()) p.name = cleanName(desc->name);
+            if (quarantine.count(p.uid)) so->setProperty("skip", true);
+            if (auto ps = pendingState.find(p.uid); ps != pendingState.end()) so->setProperty("state", ps->second);
+            else if (!chain.loaded.count(p.uid + "|" + p.pluginId)) so->setProperty("state", p.state);
+            slotsReq.add(var(so));
+        }
+        auto* req = new juce::DynamicObject();
+        req->setProperty("cmd", "chain");
+        req->setProperty("slots", slotsReq);
+        const var res = chain.control(var(req), 30000);
+        if (!bool(res["ok"])) {
+            const String err = res["error"].toString();
+            if (chain.isAlive()) chain.fail(); // alive but not answering: treat as hung
+            for (auto& p : c.plugins) slotErrors[p.uid] = err;
             continue;
         }
-        windows.erase(it->first);
-        if (auto l = listeners.find(it->first); l != listeners.end()) {
-            it->second->instance->removeListener(l->second.get());
-            listeners.erase(l);
+        chain.signature = sig;
+        chain.uids.clear();
+        chain.loaded.clear();
+        const juce::Array<var>* got = res["slots"].getArray();
+        for (int i = 0; i < int(c.plugins.size()); ++i) {
+            auto& p = c.plugins[size_t(i)];
+            chain.uids.push_back(p.uid);
+            const var si = got && i < got->size() ? (*got)[i] : var();
+            if (auto ps = pendingState.find(p.uid); ps != pendingState.end()) p.state = ps->second;
+            if (localErr.count(p.uid)) slotErrors[p.uid] = localErr[p.uid];
+            else if (quarantine.count(p.uid)) slotErrors[p.uid] = "Switched off after it crashed. Turn it on to try it again.";
+            else if (si["uid"].toString() == p.uid && bool(si["ok"])) {
+                slotErrors.erase(p.uid);
+                const double lat = double(si["latencyMs"]);
+                slotInfo[p.uid] = {std::isfinite(lat) ? juce::jlimit(0.0, 10000.0, lat) : 0.0, bool(si["mono"])};
+                chain.loaded.insert(p.uid + "|" + p.pluginId);
+            } else {
+                const String e = si["error"].toString().substring(0, 300);
+                slotErrors[p.uid] = e.isNotEmpty() ? e : String("Couldn't load this plugin");
+            }
         }
-        it = slots.erase(it);
     }
-    for (auto it = slotErrors.begin(); it != slotErrors.end();) it = wanted.count(it->first) ? std::next(it) : slotErrors.erase(it);
+    for (auto it = fx.begin(); it != fx.end();) it = wantedChannels.count(it->first) ? std::next(it) : fx.erase(it);
+    for (auto it = slotErrors.begin(); it != slotErrors.end();) it = wantedUids.count(it->first) ? std::next(it) : slotErrors.erase(it);
+    for (auto it = slotInfo.begin(); it != slotInfo.end();) it = wantedUids.count(it->first) ? std::next(it) : slotInfo.erase(it);
+    for (auto it = quarantine.begin(); it != quarantine.end();) it = wantedUids.count(*it) ? std::next(it) : quarantine.erase(it);
+    pendingState.clear();
+}
+
+void Engine::refreshStates() {
+    for (auto& c : model.channels) {
+        auto it = fx.find(c.id);
+        if (it == fx.end() || !it->second.chain || !it->second.chain->isAlive()) continue;
+        auto* q = new juce::DynamicObject();
+        q->setProperty("cmd", "states");
+        const var res = it->second.chain->control(var(q), 10000);
+        const var st = res["states"];
+        if (!bool(res["ok"]) || !st.isObject()) continue;
+        for (auto& p : c.plugins) {
+            if (p.uid.isEmpty()) continue;
+            const var v = st.getProperty(juce::Identifier(p.uid), var());
+            if (v.isString()) p.state = v.toString();
+        }
+    }
+}
+
+void Engine::checkFx() {
+    for (auto& [id, box] : fx) {
+        sandbox::Chain* ch = box.chain.get();
+        if (!ch) continue;
+        if (!ch->crashed() && ch->hung()) ch->fail();
+        if (!ch->crashed()) ch->isAlive();
+        if (ch->crashed() && !box.crashNoticed) {
+            box.crashNoticed = true;
+            const ChannelModel* c = model.find(id);
+            if (!c) continue;
+            const int k = ch->culprit();
+            box.culpritUid = k >= 0 && k < int(ch->uids.size()) ? ch->uids[size_t(k)] : String();
+            String culpritName;
+            for (auto& p : c->plugins)
+                if (p.uid == box.culpritUid) culpritName = p.name;
+            for (auto& p : c->plugins)
+                slotErrors[p.uid] = p.uid == box.culpritUid ? String("Crashed. Your audio kept playing without effects. Click Reload.")
+                                    : culpritName.isNotEmpty() ? "Paused because " + culpritName + " crashed."
+                                                               : String("The effects host stopped. Click Reload.");
+            if (emit) {
+                auto* o = new juce::DynamicObject();
+                o->setProperty("channel", id);
+                o->setProperty("channelName", c->name);
+                o->setProperty("plugin", culpritName);
+                emit("fxCrash", var(o));
+            }
+            stateQueued = true;
+        }
+        if (!ch->crashed() && ch->changeCounter() != ch->seenChanges) {
+            ch->seenChanges = ch->changeCounter();
+            dirty = true; // a plugin's settings changed: autosave picks up its new state
+        }
+    }
 }
 
 bool Engine::openStream(SourceEntry& e, const String& key) {
@@ -224,11 +316,10 @@ void Engine::rebuildGraph() {
                 gc.sources.push_back(e.src.get());
                 g->keepSources.push_back(e.src);
             }
-        for (auto& p : c.plugins)
-            if (auto it = slots.find(p.uid); it != slots.end()) {
-                gc.chain.push_back(it->second.get());
-                g->keepPlugins.push_back(it->second);
-            }
+        if (auto it = fx.find(c.id); it != fx.end() && it->second.chain && !c.plugins.empty()) {
+            gc.fx = it->second.chain.get();
+            g->keepFx.push_back(it->second.chain);
+        }
         g->channels.push_back(std::move(gc));
     }
     for (auto it = rts.begin(); it != rts.end();) it = ids.count(it->first) ? std::next(it) : rts.erase(it);
@@ -241,8 +332,12 @@ void Engine::applyLevels() {
             it->second->trim = juce::Decibels::decibelsToGain(c.trim);
             for (int m = 0; m < MixCount; ++m) it->second->gain[m] = dbToGain(c.mix[m].db, c.mix[m].mute);
         }
-        for (auto& p : c.plugins)
-            if (auto it = slots.find(p.uid); it != slots.end()) it->second->bypass = p.bypass;
+        if (auto it = fx.find(c.id); it != fx.end() && it->second.chain) {
+            uint32_t mask = 0;
+            for (size_t i = 0; i < c.plugins.size() && i < 32; ++i)
+                if (c.plugins[i].bypass || quarantine.count(c.plugins[i].uid)) mask |= 1u << i;
+            it->second.chain->setBypassMask(mask);
+        }
     }
     for (int m = 0; m < MixCount; ++m) core.setMaster(m, dbToGain(model.master[m].db, model.master[m].mute));
     core.setClipGuard(model.clipGuard);
@@ -418,6 +513,10 @@ void Engine::timerCallback() {
         lastHealth = now;
         checkStreams();
     }
+    if (now - lastFx >= 200) {
+        lastFx = now;
+        checkFx();
+    }
     if (devicesChanged.exchange(false)) {
         if (model.monitor.isEmpty() && monitorDevUsed != s(win::defaultDevice(false))) openOutputs(); // "default" moved
         for (auto& [key, e] : sources) e.retryAt = 0;
@@ -451,12 +550,9 @@ void Engine::load() {
     }
 }
 
-Model Engine::withPluginStates() const {
-    Model m = model;
-    for (auto& c : m.channels)
-        for (auto& p : c.plugins)
-            if (auto it = slots.find(p.uid); it != slots.end() && it->second->instance) p.state = PluginHost::saveState(*it->second->instance);
-    return m;
+Model Engine::withPluginStates() {
+    refreshStates();
+    return model;
 }
 
 void Engine::saveNow() {
@@ -527,11 +623,16 @@ juce::var Engine::view() {
                     const String uid = pv["uid"].toString();
                     auto* po = pv.getDynamicObject();
                     if (auto e = slotErrors.find(uid); e != slotErrors.end()) po->setProperty("error", e->second);
-                    if (auto sl = slots.find(uid); sl != slots.end() && sl->second->instance) {
-                        po->setProperty("latencyMs", double(sl->second->instance->getLatencySamples()) / kRate * 1000.0);
-                        po->setProperty("mono", sl->second->channels == 1);
+                    else if (auto si = slotInfo.find(uid); si != slotInfo.end()) {
+                        po->setProperty("latencyMs", si->second.latencyMs);
+                        po->setProperty("mono", si->second.mono);
                     }
                 }
+            if (auto f = fx.find(id); f != fx.end() && f->second.chain) co->setProperty("fxLate", int(f->second.chain->lateBlocks()));
+            if (auto f = fx.find(id); f != fx.end() && f->second.chain && f->second.chain->crashed()) {
+                co->setProperty("fxCrashed", true);
+                co->setProperty("fxCulprit", f->second.culpritUid);
+            }
         }
     o->setProperty("model", model_);
 
@@ -875,9 +976,31 @@ juce::var Engine::cmdPlugin(const String& cmd, const juce::var& r) {
         bool b;
         const bool allOff = std::all_of(ch->plugins.begin(), ch->plugins.end(), [](const PluginModel& x) { return x.bypass; });
         const bool target = flag(r, "bypass", b) ? b : !allOff;
-        for (auto& pm : ch->plugins) pm.bypass = target;
-        changed(false);
+        bool structural = false;
+        for (auto& pm : ch->plugins) {
+            pm.bypass = target;
+            if (!target) structural = quarantine.erase(pm.uid) > 0 || structural;
+        }
+        changed(structural);
         return okLabel(target ? "OFF" : "ON");
+    }
+    if (cmd == "chain.reload") { // restart a channel's effects host after a crash, with the culprit switched off
+        ChannelModel* ch = model.find(r["channel"].toString());
+        if (!ch || ch->plugins.empty()) return fail("No effects on that channel");
+        auto it = fx.find(ch->id);
+        String culprit;
+        if (it != fx.end()) {
+            culprit = it->second.culpritUid;
+            it->second.chain.reset();
+        }
+        for (auto& pm : ch->plugins)
+            if (pm.uid == culprit) {
+                pm.bypass = true;
+                quarantine.insert(pm.uid);
+            }
+        for (auto& pm : ch->plugins) slotErrors.erase(pm.uid);
+        changed(true);
+        return okLabel("OK");
     }
     if (cmd == "chain.copy") { // copy one channel's effects (with their settings) onto another
         ChannelModel* from = model.find(r["from"].toString());
@@ -886,9 +1009,9 @@ juce::var Engine::cmdPlugin(const String& cmd, const juce::var& r) {
         if (from == to) return fail("Pick a different channel to paste into.");
         if (from->plugins.empty()) return fail("Nothing to copy: that channel has no effects.");
         const bool replace = r["mode"].toString() == "replace";
+        refreshStates();
         std::vector<PluginModel> copies;
         for (auto pm : from->plugins) {
-            if (auto it = slots.find(pm.uid); it != slots.end() && it->second->instance) pm.state = PluginHost::saveState(*it->second->instance);
             pm.uid = newId("fx");
             copies.push_back(std::move(pm));
         }
@@ -956,7 +1079,7 @@ juce::var Engine::cmdPlugin(const String& cmd, const juce::var& r) {
     if (cmd == "plugin.bypass") {
         bool b;
         p->bypass = flag(r, "bypass", b) ? b : !p->bypass;
-        changed(false);
+        changed(!p->bypass && quarantine.erase(p->uid) > 0); // switching a crashed effect back on loads it again
         return okLabel(p->bypass ? "OFF" : "ON");
     }
     if (cmd == "plugin.rename") { // custom names also work for Stream Deck keys (jmctl fx mic "De-noise")
@@ -965,17 +1088,27 @@ juce::var Engine::cmdPlugin(const String& cmd, const juce::var& r) {
         for (auto& pm : c->plugins)
             if (&pm != p && pm.name.equalsIgnoreCase(n)) return fail("This channel already has an effect called " + n);
         p->name = n;
-        if (auto w = windows.find(p->uid); w != windows.end() && w->second) w->second->setName(n + "  |  " + c->name);
+        if (auto f = fx.find(c->id); f != fx.end() && f->second.chain && f->second.chain->isAlive()) {
+            auto* t = new juce::DynamicObject();
+            t->setProperty("cmd", "title");
+            t->setProperty("uid", p->uid);
+            t->setProperty("title", n + "  |  " + c->name);
+            f->second.chain->control(var(t), 2000);
+        }
         changed(false);
         return ok();
     }
     if (cmd == "plugin.editor") {
-        auto it = slots.find(p->uid);
-        if (it == slots.end() || !it->second->instance) return fail("That effect isn't loaded.");
-        auto& win = windows[p->uid];
-        if (!win) win = std::make_unique<PluginWindow>(*it->second->instance, p->name + "  |  " + c->name);
-        win->setVisible(true);
-        win->toFront(true);
+        auto f = fx.find(c->id);
+        if (f == fx.end() || !f->second.chain || !f->second.chain->isAlive()) return fail("That effect isn't running. Click Reload.");
+        if (auto e = slotErrors.find(p->uid); e != slotErrors.end()) return fail(e->second);
+        auto* q = new juce::DynamicObject();
+        q->setProperty("cmd", "editor");
+        q->setProperty("uid", p->uid);
+        q->setProperty("title", p->name + "  |  " + c->name);
+        f->second.chain->allowForeground();
+        const var res = f->second.chain->control(var(q), 15000);
+        if (!bool(res["ok"])) return fail(res["error"].toString().substring(0, 300));
         return okLabel("OK");
     }
     return fail("Unknown command: " + cmd);
@@ -1043,11 +1176,10 @@ juce::var Engine::cmdPreset(const String& cmd, const juce::var& r) {
             if (cur && cur->kind == c.kind && (c.kind == Kind::Input || c.kind == Kind::Loopback)) c.device = cur->device; // keep your hardware
             if (cur && c.kind == Kind::Input) c.mix[Stream].mute = cur->mix[Stream].mute; // never unmute (or mute) your mic
         }
-        // Reused effects get the preset's settings; new ones load them in syncPlugins().
+        // Every effect gets the preset's settings (syncPlugins sends them to the hosts).
         for (auto& c : next)
             for (auto& pm : c.plugins)
-                if (auto it = slots.find(pm.uid); it != slots.end() && it->second->pluginId == pm.pluginId && it->second->instance)
-                    PluginHost::loadState(*it->second->instance, pm.state);
+                if (pm.state.isNotEmpty()) pendingState[pm.uid] = pm.state;
         model.channels = std::move(next);
         if (!model.system()) {
             ChannelModel sys;

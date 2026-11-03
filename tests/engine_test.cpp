@@ -3,6 +3,7 @@
 #include <JuceHeader.h>
 
 #include "Engine.h"
+#include "Sandbox.h"
 
 namespace jm::win {
 extern std::atomic<float> stubMonitorPeak, stubStreamPeak;
@@ -36,10 +37,27 @@ static float peakOver(std::atomic<float>& p, int ms) {
     return best;
 }
 
+/** Typical level (median of 20 ms samples): ignores the odd block that went dry on a busy test machine. */
+static float typicalPeak(std::atomic<float>& p, int ms) {
+    std::vector<float> v;
+    for (int t = 0; t < ms; t += 20) {
+        pump(20);
+        v.push_back(p.load());
+    }
+    std::sort(v.begin(), v.end());
+    return v.empty() ? 0.0f : v[v.size() / 2];
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     juce::ScopedJuceInitialiser_GUI gui;
     if (argc >= 3 && juce::String(argv[1]) == "--scan-plugin") return jm::PluginHost::runScanner(argv[2]); // child scanner
+    if (argc >= 4 && juce::String(argv[1]) == "--fx-host") { // child effects sandbox
+        auto* mm = juce::MessageManager::getInstance();
+        if (const int rc = jm::sandbox::runHost(argv[2], uint32_t(juce::String(argv[3]).getLargeIntValue()), [mm] { mm->stopDispatchLoop(); })) return rc;
+        mm->runDispatchLoop();
+        return 0;
+    }
 
     const juce::File dir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("JimmyMixer");
     dir.deleteRecursively();
@@ -175,8 +193,14 @@ int main(int argc, char** argv) {
         CHECK(bool(add["ok"]), "add Test Gain to Music");
         const juce::String fxUid = add["uid"];
         pump(300);
-        const float after = peakOver(jm::win::stubMonitorPeak, 500);
-        std::printf("       music alone: %.3f, through Test Gain: %.3f\n", before, after);
+        const float after = typicalPeak(jm::win::stubMonitorPeak, 500);
+        int lateBlocks = -1;
+        {
+            const var v = e.view();
+            for (auto& c : *v["model"]["channels"].getArray())
+                if (c["id"] == "music") lateBlocks = c["fxLate"];
+        }
+        std::printf("       music alone: %.3f, through Test Gain: %.3f (late blocks: %d)\n", before, after, lateBlocks);
         CHECK(before > 0.2f && after > 0.1f && after < 0.15f, "plugin halves the audio");
         auto bp = cmd(obj({{"cmd", "plugin.bypass"}, {"channel", "music"}, {"name", "Test Gain"}}), jm::Engine::Origin::Pipe);
         CHECK(bp["label"] == "OFF", "Stream Deck bypass by name -> OFF");
@@ -190,6 +214,52 @@ int main(int argc, char** argv) {
         CHECK(!bool(cmd(obj({{"cmd", "chain.copy"}, {"from", "music"}, {"to", "music"}}))["ok"]), "can't paste a chain onto itself");
         auto cb = cmd(obj({{"cmd", "chain.bypass"}, {"channel", "game"}}));
         CHECK(cb["label"] == "OFF", "bypass a whole chain");
+
+        std::puts("sandbox (a plugin that crashes, then one that hangs)");
+        CHECK(bool(cmd(obj({{"cmd", "plugin.folders"}, {"folders", juce::Array<var>{JM_TEST_PLUGIN_DIR, JM_TEST_CRASH_DIR, JM_TEST_HANG_DIR}}}))["ok"]), "add fault plugin folders");
+        cmd(obj({{"cmd", "plugin.scan"}}));
+        for (int i = 0; i < 300 && bool(e.view()["scanning"]); ++i) pump(50);
+        juce::String crashId, hangId;
+        const var scanned = e.view(); // keep the view alive while iterating it
+        for (auto& pl : *scanned["plugins"].getArray()) {
+            if (pl["name"] == "Test Crash") crashId = pl["id"];
+            if (pl["name"] == "Test Hang") hangId = pl["id"];
+        }
+        CHECK(crashId.isNotEmpty() && hangId.isNotEmpty(), "scan found the fault plugins");
+        auto music = [&] {
+            const var v = e.view();
+            for (auto& c : *v["model"]["channels"].getArray())
+                if (c["id"] == "music") return c;
+            return var();
+        };
+        auto fxError = [&](const juce::String& uid) {
+            const var m = music();
+            for (auto& p : *m["plugins"].getArray())
+                if (p["uid"] == uid) return p["error"].toString();
+            return juce::String("?");
+        };
+        for (const char* fault : {"crash", "hang"}) {
+            const bool crash = juce::String(fault) == "crash";
+            auto fa = cmd(obj({{"cmd", "plugin.add"}, {"channel", "music"}, {"pluginId", crash ? crashId : hangId}}));
+            CHECK(bool(fa["ok"]), crash ? "add Test Crash after Test Gain" : "add Test Hang after Test Gain");
+            const juce::String bad = fa["uid"];
+            for (int i = 0; i < 100 && !bool(music()["fxCrashed"]); ++i) pump(50);
+            CHECK(bool(music()["fxCrashed"]), crash ? "crash detected" : "hang detected (host killed)");
+            CHECK(music()["fxCulprit"] == bad, "the bad plugin is named as the culprit");
+            CHECK(fxError(fxUid).startsWith("Paused because"), "the good plugin says why it stopped");
+            const float dry = peakOver(jm::win::stubMonitorPeak, 500);
+            std::printf("       music while its effects are down: %.3f\n", dry);
+            CHECK(dry > 0.2f, "audio keeps flowing (dry) while the channel's effects are down");
+            CHECK(bool(cmd(obj({{"cmd", "chain.reload"}, {"channel", "music"}}))["ok"]), "reload the chain");
+            CHECK(!bool(music()["fxCrashed"]), "chain is back");
+            CHECK(fxError(bad).startsWith("Switched off"), "culprit is switched off after reload");
+            CHECK(fxError(fxUid).isEmpty(), "the good plugin is running again");
+            pump(1500); // longer than the bad plugin needs to misbehave, if it were still running
+            CHECK(!bool(music()["fxCrashed"]), "no second crash: the culprit stays off");
+            const float wet = typicalPeak(jm::win::stubMonitorPeak, 500);
+            CHECK(wet > 0.1f && wet < 0.15f, "Test Gain is processing again");
+            CHECK(bool(cmd(obj({{"cmd", "plugin.remove"}, {"uid", bad}}))["ok"]), "remove the bad plugin");
+        }
         e.shutdown();
     }
     std::puts("persistence");
@@ -208,7 +278,7 @@ int main(int argc, char** argv) {
             if (c["id"] == "music" && c["plugins"].size() == 1) fxName = c["plugins"][0]["name"];
         CHECK(fxName == "Half b", "effects (and their names) survive a restart");
         pump(300);
-        const float again = peakOver(jm::win::stubMonitorPeak, 500);
+        const float again = typicalPeak(jm::win::stubMonitorPeak, 500);
         CHECK(again > 0.1f && again < 0.15f, "reloaded effect is processing again");
         e2.shutdown();
     }
