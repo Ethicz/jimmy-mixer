@@ -16,6 +16,7 @@ constexpr float minDb = -60.0f, maxDb = 12.0f;  // faders
 constexpr float minTrim = -24.0f, maxTrim = 24.0f;
 constexpr int maxChannels = 16, maxPlugins = 8, maxApps = 32, maxPresets = 64;
 constexpr int maxName = 32;
+constexpr int maxKnownApps = 1000;
 } // namespace limits
 
 /** Channel kinds:
@@ -63,6 +64,8 @@ struct Model {
     juce::StringArray pluginFolders;
     juce::String activePreset;
     bool setupDone = false;
+    bool askNewApps = true;         // offer to route apps we haven't seen before
+    juce::StringArray knownApps;    // apps already answered for (never asked about again)
 
     ChannelModel* find(const juce::String& id);
     const ChannelModel* find(const juce::String& id) const;

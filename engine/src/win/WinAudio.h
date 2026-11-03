@@ -35,6 +35,7 @@ struct AudioSession {
     std::wstring exe;      // lower-case file name, e.g. "discord.exe"
     std::wstring display;  // name Windows shows, may be empty
     bool active = false;   // currently making sound
+    std::wstring path;     // lower-case full path of the .exe (used to recognise games)
 };
 std::vector<AudioSession> listSessions(const std::wstring& renderDeviceId);
 /** Parent process id (0 if unknown). Used to avoid capturing one app twice. */
@@ -42,6 +43,8 @@ uint32_t parentPid(uint32_t pid);
 /** pid -> parent pid for every running process (one snapshot). */
 std::vector<std::pair<uint32_t, uint32_t>> processParents();
 std::wstring exeForPid(uint32_t pid);
+/** Lower-case full path of a process's .exe, empty if it can't be read. */
+std::wstring exePathForPid(uint32_t pid);
 
 /**
  * A capture stream on its own real-time thread. Sources:

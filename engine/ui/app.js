@@ -258,8 +258,33 @@ function render() {
   renderStatus();
   if (page === "mixer") renderMixer(); else renderEffectsPage();
   renderPanel();
+  renderDiscover();
   if (!S.model.setupDone && !setupShown) { setupShown = true; openSetup(0); }
 }
+// ---- new app prompt: "Discovered VALORANT. Send it to Game?" ----------------------------------
+let discoverSig = "";
+function renderDiscover() {
+  let box = $("discover");
+  if (!box) { box = h("div", { id: "discover", class: "discover", role: "region", "aria-label": "New apps" }); document.body.append(box); }
+  const list = S.model.setupDone ? (S.newApps || []) : [];
+  const targets = S.model.channels.filter((c) => c.kind === "apps");
+  const sig = JSON.stringify([list, targets.map((c) => [c.id, c.name, c.color])]);
+  if (sig === discoverSig) return;
+  discoverSig = sig;
+  box.replaceChildren(...list.map((a) => {
+    const sug = targets.find((c) => c.id === a.suggest);
+    const others = targets.filter((c) => c !== sug).map((c) => ["", c.name, () => jm("app.assign", { exe: a.exe, channel: c.id })]);
+    return h("div", { class: "disc", role: "group", "aria-label": `New app ${a.name}` },
+      h("div", { class: "dh" }, h("b", { text: a.name }), h("span", { class: "grow" }),
+        iconButton("x", `Keep ${a.name} on System`, () => jm("app.dismiss", { exe: a.exe }))),
+      h("div", { class: "dt", text: sug ? `New app. Send it to ${sug.name}?` : "New app. It's playing on System. Pick a channel for it?" }),
+      h("div", { class: "row-flex" },
+        sug ? button(`Send to ${sug.name}`, () => jm("app.assign", { exe: a.exe, channel: sug.id }), { appearance: "primary" }) : null,
+        others.length ? button(sug ? "Other" : "Pick channel", (e) => menu(e, [{ header: `Send ${a.name} to` }, ...others]), { ic: "chev" }) : null,
+        button("Keep on System", () => jm("app.dismiss", { exe: a.exe }), { appearance: "subtle" })));
+  }));
+}
+
 function renderNav() {
   if (!$("mark").firstChild) {
     $("mark").append(icon("bars"));
@@ -829,6 +854,7 @@ function openSettings() {
     switchRow("Clip guard", "Soft-limits both outputs so peaks don't distort.", m.clipGuard, (v) => jm("settings", { clipGuard: v })),
     h("div", { class: "section", text: "General" }),
     switchRow("Start with Windows", "Opens in the tray when you sign in.", st.autostart, (v) => jm("autostart", { on: v })),
+    switchRow("Ask where new apps go", "When an app plays sound for the first time, offer to send it to a channel.", m.askNewApps !== false, (v) => jm("settings", { askNewApps: v })),
     h("div", { class: "section", text: "Plugin folders" }),
     h("p", { class: "hint", text: "C:\\Program Files\\Common Files\\VST3 is always scanned. Only add folders you trust." }),
     folders,
@@ -936,6 +962,7 @@ const mock = (() => {
   const st = {
     model, devices: { capture: cap, render: ren },
     apps: [{ exe: "spotify.exe", name: "Spotify", channel: "music", active: true }, { exe: "discord.exe", name: "Discord", channel: "chat", active: true }, { exe: "brave.exe", name: "Brave", channel: "browser", active: true }, { exe: "obs64.exe", name: "OBS", channel: "system", active: false }, { exe: "rodecaster app.exe", name: "RØDECaster App", channel: "system", active: true }],
+    newApps: [{ exe: "valorant-win64-shipping.exe", name: "VALORANT", suggest: "game" }],
     presets: [{ id: "p-1", name: "Streaming" }, { id: "p-2", name: "Therapy" }, { id: "p-3", name: "Rap Vocals" }], presetModified: true,
     plugins: [{ id: "a", name: "RNNoise", vendor: "werman", category: "Fx|Restoration" }, { id: "b", name: "TDR Nova", vendor: "Tokyo Dawn Labs", category: "Fx|EQ" }, { id: "c", name: "ReaComp", vendor: "Cockos", category: "Fx|Dynamics" }, { id: "d", name: "Valhalla Supermassive", vendor: "Valhalla DSP", category: "Fx|Reverb" }, { id: "e", name: "TDR Kotelnikov", vendor: "Tokyo Dawn Labs", category: "Fx|Dynamics" }],
     scanning: false, scanProgress: "", status: { monitor: "ok", monitorDevice: ren[0].id, stream: "ok", sink: "ok", perApp: true, autostart: true }, version: "preview",
@@ -963,7 +990,8 @@ const mock = (() => {
         case "channel.mute": for (const m of mix === "both" ? ["monitor", "stream"] : [mix]) c[m].mute = r.mute ?? !c[m].mute; break;
         case "master.level": model[mix].db = r.db; break;
         case "master.mute": model[mix].mute = !model[mix].mute; break;
-        case "app.assign": { const a = st.apps.find((x) => x.exe === r.exe); if (a) a.channel = r.channel; for (const x of model.channels) x.apps = x.apps.filter((e) => e !== r.exe); const t = find(r.channel); if (t.kind === "apps") t.apps.push(r.exe); break; }
+        case "app.dismiss": st.newApps = st.newApps.filter((x) => x.exe !== r.exe); break;
+        case "app.assign": { st.newApps = st.newApps.filter((x) => x.exe !== r.exe); const a = st.apps.find((x) => x.exe === r.exe); if (a) a.channel = r.channel; for (const x of model.channels) x.apps = x.apps.filter((e) => e !== r.exe); const t = find(r.channel); if (t.kind === "apps") t.apps.push(r.exe); break; }
         case "plugin.bypass": { const [cc, i] = findFx(r.uid); if (cc) cc.plugins[i].bypass = r.bypass ?? !cc.plugins[i].bypass; break; }
         case "plugin.rename": { const [cc, i] = findFx(r.uid); if (cc) cc.plugins[i].name = r.newName; break; }
         case "plugin.remove": { const [cc, i] = findFx(r.uid); if (cc) cc.plugins.splice(i, 1); break; }

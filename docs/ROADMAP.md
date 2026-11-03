@@ -16,7 +16,7 @@ Status key: Done, Next, Planned, Changed (why).
 |---|---|---|
 | Drag-and-drop routing | Done | Drag an app onto a channel, in the mixer or the Apps panel. |
 | Channel "deep dive" drawer | Planned | Click a channel: trim, phase invert, mono/stereo, which mixes it feeds, input device format, latency. |
-| App auto-tracking | Planned | New app detected: "Discovered Valorant. Route to Game?" with one-click choices and "don't ask again". Smart guesses (Discord to Chat, Spotify to Music, Steam games to Game). |
+| App auto-tracking | Done | An app that plays sound for the first time gets a card: "VALORANT. New app. Send it to Game?" with Send, Other channel, or Keep on System. Each app is only asked about once. Smart guesses: chat apps to Chat, music players to Music, browsers to Browser, anything installed by Steam, Epic, Riot, Xbox, GOG, EA or Ubisoft to Game. Can be turned off in Settings. |
 
 ## 3. Plugins
 

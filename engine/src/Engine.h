@@ -40,7 +40,7 @@ public:
 private:
     struct AppInfo {
         uint32_t pid = 0;
-        juce::String exe, display, channel;
+        juce::String exe, display, channel, path;
         bool active = false;
     };
     struct SourceEntry {
@@ -88,6 +88,8 @@ private:
     juce::var cmdLevel(const juce::var& r, bool mute);
     juce::var cmdAppAssign(const juce::String& exe, const juce::String& channel);
     juce::var cmdAppCycle(const juce::String& exe);
+    juce::String suggestChannel(const AppInfo& a) const;
+    void rememberApp(const juce::String& exe);
     juce::var cmdPlugin(const juce::String& cmd, const juce::var& r);
     juce::var cmdPreset(const juce::String& cmd, const juce::var& r);
     juce::var cmdSetDevice(const juce::var& r);

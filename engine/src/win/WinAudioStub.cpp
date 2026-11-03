@@ -35,11 +35,14 @@ std::wstring deviceName(const std::wstring& id) {
 bool setDefaultDevice(const std::wstring&) { return true; }
 std::vector<AudioSession> listSessions(const std::wstring& id) {
     if (id != kSink) return {};
-    return {{4242, L"spotify.exe", L"Spotify", true}, {4343, L"game.exe", L"", true}, {4344, L"helper.exe", L"", true}};
+    return {{4242, L"spotify.exe", L"Spotify", true, L"c:\\users\\test\\appdata\\roaming\\spotify\\spotify.exe"},
+            {4343, L"game.exe", L"", true, L"c:\\program files (x86)\\steam\\steamapps\\common\\game\\game.exe"},
+            {4344, L"helper.exe", L"", true, L"c:\\program files (x86)\\steam\\steamapps\\common\\game\\helper.exe"}};
 }
 std::vector<std::pair<uint32_t, uint32_t>> processParents() { return {{4242, 1}, {4343, 1}, {4344, 4343}}; }
 uint32_t parentPid(uint32_t) { return 0; }
 std::wstring exeForPid(uint32_t) { return {}; }
+std::wstring exePathForPid(uint32_t) { return {}; }
 
 CaptureStream::CaptureStream(Kind k, std::wstring i, uint32_t p, Sink s) : kind(k), id(std::move(i)), pid(p), sink(std::move(s)) {
     thread = std::thread([this] { run(); });

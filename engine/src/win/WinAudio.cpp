@@ -333,19 +333,21 @@ bool setDefaultDevice(const std::wstring& id) {
     return ok;
 }
 
-std::wstring exeForPid(uint32_t pid) {
+std::wstring exePathForPid(uint32_t pid) {
     std::wstring out;
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!h) return out;
     wchar_t path[MAX_PATH * 2];
     DWORD len = DWORD(std::size(path));
-    if (QueryFullProcessImageNameW(h, 0, path, &len)) {
-        std::wstring p(path, len);
-        const size_t slash = p.find_last_of(L"\\/");
-        out = lower(slash == std::wstring::npos ? p : p.substr(slash + 1));
-    }
+    if (QueryFullProcessImageNameW(h, 0, path, &len)) out = lower(std::wstring(path, len));
     CloseHandle(h);
     return out;
+}
+
+std::wstring exeForPid(uint32_t pid) {
+    const std::wstring p = exePathForPid(pid);
+    const size_t slash = p.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? p : p.substr(slash + 1);
 }
 
 uint32_t parentPid(uint32_t pid) {
@@ -400,7 +402,9 @@ std::vector<AudioSession> listSessions(const std::wstring& renderId) {
         AudioSession s;
         s.pid = pid;
         s.active = st == AudioSessionStateActive;
-        s.exe = exeForPid(pid);
+        s.path = exePathForPid(pid);
+        const size_t slash = s.path.find_last_of(L"\\/");
+        s.exe = slash == std::wstring::npos ? s.path : s.path.substr(slash + 1);
         LPWSTR name = nullptr;
         if (SUCCEEDED(c2->GetDisplayName(&name)) && name) {
             if (name[0] != L'@') s.display = name; // "@%SystemRoot%..." resource strings aren't friendly

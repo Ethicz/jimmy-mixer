@@ -195,6 +195,10 @@ var toVar(const Model& m, bool withState) {
     o->setProperty("latency", m.latency);
     o->setProperty("activePreset", m.activePreset);
     o->setProperty("setupDone", m.setupDone);
+    o->setProperty("askNewApps", m.askNewApps);
+    juce::Array<var> known;
+    for (auto& a : m.knownApps) known.add(a);
+    o->setProperty("knownApps", known);
     juce::Array<var> folders;
     for (auto& f : m.pluginFolders) folders.add(f);
     o->setProperty("pluginFolders", folders);
@@ -240,6 +244,12 @@ Model modelFromVar(const var& v) {
     m.latency = juce::jlimit(0, 2, int(v["latency"]));
     m.activePreset = validId(v["activePreset"].toString()) ? v["activePreset"].toString() : String();
     m.setupDone = bool(v["setupDone"]);
+    m.askNewApps = v.hasProperty("askNewApps") ? bool(v["askNewApps"]) : true;
+    if (auto* arr = v["knownApps"].getArray())
+        for (auto& a : *arr) {
+            const String e = cleanExe(a.toString());
+            if (e.isNotEmpty() && m.knownApps.size() < limits::maxKnownApps) m.knownApps.addIfNotAlreadyThere(e);
+        }
     if (auto* arr = v["pluginFolders"].getArray())
         for (auto& f : *arr)
             if (juce::File::isAbsolutePath(f.toString()) && m.pluginFolders.size() < 16) m.pluginFolders.addIfNotAlreadyThere(f.toString());

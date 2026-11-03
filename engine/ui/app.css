@@ -334,3 +334,12 @@ fluent-dropdown.app-dd { width: 160px; flex: none; } /* Fluent dropdowns have a 
 .edited { color: var(--warn); font-size: 12px; margin: 0 2px; }
 
 .crashbar { margin: 0 0 12px; }
+
+/* ---- new app prompt ---------------------------------------------------------------------- */
+.discover { position: fixed; right: 16px; bottom: 40px; z-index: 55; display: flex; flex-direction: column; gap: 8px; width: 340px; max-width: calc(100vw - 32px); }
+.discover:empty { display: none; }
+.disc { background: var(--raised); border: 1px solid var(--line-2); border-left: 3px solid var(--accent); border-radius: 6px; padding: 10px 12px 12px; box-shadow: 0 10px 30px rgba(0, 0, 0, .5); }
+.disc .dh { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; }
+.disc .dh b { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.disc .dt { color: var(--text-2); margin-bottom: 10px; }
+.disc .row-flex { flex-wrap: wrap; gap: 6px; }

@@ -422,6 +422,7 @@ void Engine::pollSessions() {
             a.exe = cleanExe(s(ss.exe));
             if (a.exe.isEmpty()) continue;
             a.display = cleanName(s(ss.display));
+            a.path = s(ss.path).substring(0, 1024);
             a.active = ss.active;
             a.channel = model.channelForApp(a.exe);
             next.push_back(std::move(a));
@@ -663,6 +664,23 @@ juce::var Engine::view() {
     }
     o->setProperty("apps", appArr);
 
+    // Apps we haven't asked about yet (running, on System, never routed or dismissed).
+    juce::Array<var> newApps;
+    if (model.askNewApps) {
+        std::set<String> listed;
+        const ChannelModel* sys = model.system();
+        for (auto& a : apps) {
+            if (!sys || a.channel != sys->id || model.knownApps.contains(a.exe) || !listed.insert(a.exe).second) continue;
+            auto* x = new juce::DynamicObject();
+            x->setProperty("exe", a.exe);
+            x->setProperty("name", a.display.isNotEmpty() ? a.display : a.exe.upToLastOccurrenceOf(".exe", false, true));
+            x->setProperty("suggest", suggestChannel(a));
+            newApps.add(var(x));
+            if (newApps.size() >= 5) break;
+        }
+    }
+    o->setProperty("newApps", newApps);
+
     juce::Array<var> presetArr;
     for (auto& p : presets) {
         auto* x = new juce::DynamicObject();
@@ -732,6 +750,7 @@ juce::var Engine::command(const juce::var& r, Origin origin) {
         double d;
         bool reopen = false;
         if (flag(r, "clipGuard", b)) model.clipGuard = b;
+        if (flag(r, "askNewApps", b)) model.askNewApps = b;
         if (num(r, "latency", d)) {
             const int l = juce::jlimit(0, 2, int(d));
             reopen = l != model.latency;
@@ -798,6 +817,13 @@ juce::var Engine::command(const juce::var& r, Origin origin) {
         else return fail("db or delta required");
         changed(false);
         return okLabel(dbLabel(L.db));
+    }
+    if (cmd == "app.dismiss") { // "keep it on System" for a new app: don't ask again
+        const String exe = cleanExe(r["exe"].toString());
+        if (exe.isEmpty()) return fail("exe: an app file name like discord.exe");
+        rememberApp(exe);
+        changed(false);
+        return ok();
     }
     if (cmd == "app.assign") return cmdAppAssign(cleanExe(r["exe"].toString()), r["channel"].toString());
     if (cmd == "app.cycle") return cmdAppCycle(cleanExe(r["exe"].toString()));
@@ -913,10 +939,45 @@ juce::var Engine::cmdLevel(const juce::var& r, bool mute) {
     return okLabel(dbLabel(c->mix[from].db));
 }
 
+void Engine::rememberApp(const String& exe) {
+    if (exe.isEmpty() || model.knownApps.contains(exe)) return;
+    if (model.knownApps.size() >= limits::maxKnownApps) model.knownApps.remove(0); // forget the oldest
+    model.knownApps.add(exe);
+}
+
+/** Best guess for where a newly seen app belongs: an apps channel whose icon or name matches its kind. */
+String Engine::suggestChannel(const AppInfo& a) const {
+    static const std::vector<std::pair<const char*, juce::StringArray>> byName = {
+        {"chat", {"discord", "discordptb", "discordcanary", "vesktop", "teamspeak", "ts3client_win64", "ts3client_win32", "slack", "zoom", "ms-teams", "teams",
+                  "skype", "mumble", "element", "signal", "whatsapp", "telegram", "guilded", "webex", "ciscocollabhost"}},
+        {"music", {"spotify", "itunes", "applemusic", "tidal", "deezer", "foobar2000", "musicbee", "aimp", "winamp", "amazon music", "qobuz", "plexamp",
+                   "youtube music desktop app", "pandora", "soundcloud"}},
+        {"browser", {"chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "librewolf", "waterfox", "zen", "floorp", "thorium", "chromium"}},
+        {"game", {"cs2", "dota2", "valorant-win64-shipping", "league of legends", "fortniteclient-win64-shipping", "overwatch", "rocketleague", "r5apex",
+                  "eldenring", "gta5", "gtav", "minecraft.windows", "robloxplayerbeta", "cod", "destiny2", "rainbowsix", "eafc25", "eafc26"}},
+    };
+    static const juce::StringArray gameFolders = {"\\steamapps\\common\\", "\\epic games\\", "\\riot games\\", "\\xboxgames\\", "\\gog galaxy\\games\\",
+                                                  "\\gog games\\", "\\ea games\\", "\\ubisoft game launcher\\games\\", "\\windowsapps\\microsoft.minecraft"};
+    const String stem = a.exe.upToLastOccurrenceOf(".exe", false, true);
+    String kind;
+    for (auto& [k, names] : byName)
+        if (names.contains(stem)) kind = k;
+    if (kind.isEmpty())
+        for (auto& f : gameFolders)
+            if (a.path.contains(f)) kind = "game";
+    if (kind.isEmpty()) return {};
+    for (auto& c : model.channels)
+        if (c.kind == Kind::Apps && c.icon == kind) return c.id;
+    for (auto& c : model.channels)
+        if (c.kind == Kind::Apps && c.name.containsIgnoreCase(kind)) return c.id;
+    return {};
+}
+
 juce::var Engine::cmdAppAssign(const String& exe, const String& channel) {
     if (exe.isEmpty()) return fail("exe: an app file name like discord.exe");
     ChannelModel* target = model.find(channel);
     if (!target || (target->kind != Kind::Apps && target->kind != Kind::System)) return fail("Apps can go on an apps channel or System.");
+    rememberApp(exe);
     for (auto& c : model.channels) c.apps.removeString(exe);
     if (target->kind == Kind::Apps) {
         if (target->apps.size() >= limits::maxApps) return fail("That channel is full.");

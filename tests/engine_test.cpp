@@ -126,6 +126,16 @@ int main(int argc, char** argv) {
         CHECK(!bool(cmd(var("not an object"))["ok"]), "garbage request refused");
         CHECK(!bool(cmd(obj({{"cmd", "channel.remove"}, {"id", "system"}}))["ok"]), "System channel can't be removed");
 
+        std::puts("new app prompt");
+        {
+            const var v = e.view();
+            const auto* na = v["newApps"].getArray();
+            CHECK(na && na->size() == 1 && (*na)[0]["exe"] == "game.exe", "game.exe (on System, never answered) is offered for routing");
+            CHECK(na && na->size() == 1 && (*na)[0]["suggest"] == "game", "a Steam game is suggested for the Game channel");
+        }
+        CHECK(!bool(cmd(obj({{"cmd", "app.dismiss"}, {"exe", "../evil"}}))["ok"]), "dismiss refuses a bad exe name");
+        CHECK(!bool(cmd(obj({{"cmd", "app.dismiss"}, {"exe", "game.exe"}}), jm::Engine::Origin::Pipe)["ok"]), "pipe can't dismiss apps");
+
         std::puts("apps routing");
         auto a = cmd(obj({{"cmd", "app.assign"}, {"exe", "game.exe"}, {"channel", "game"}}));
         CHECK(a["label"] == "GAME", "assign game.exe -> Game");
@@ -137,6 +147,9 @@ int main(int argc, char** argv) {
         CHECK(now == "game", "app list reflects the move");
         a = cmd(obj({{"cmd", "app.cycle"}, {"exe", "game.exe"}}), jm::Engine::Origin::Pipe);
         CHECK(a["label"] == "CHAT", "cycle moves to the next app channel");
+        cmd(obj({{"cmd", "app.assign"}, {"exe", "game.exe"}, {"channel", "system"}}));
+        CHECK(e.view()["newApps"].size() == 0, "an app you've routed once isn't asked about again, even back on System");
+        cmd(obj({{"cmd", "app.assign"}, {"exe", "game.exe"}, {"channel", "chat"}}));
 
         std::puts("presets");
         cmd(obj({{"cmd", "channel.mute"}, {"id", "mic"}, {"mix", "stream"}, {"mute", false}}));
