@@ -1,5 +1,7 @@
 #include "Engine.h"
 
+#include "fx/Builtins.h"
+
 #include <chrono>
 #include <set>
 #include <unordered_map>
@@ -157,8 +159,11 @@ void Engine::syncPlugins() {
             auto* so = new juce::DynamicObject();
             so->setProperty("uid", p.uid);
             so->setProperty("pluginId", p.pluginId);
-            auto desc = host->known.getTypeForIdentifierString(p.pluginId);
-            if (!desc) localErr[p.uid] = "That plugin isn't in the scanned list. Scan for plugins first.";
+            const bool builtin = fx::isBuiltin(p.pluginId);
+            auto desc = builtin ? nullptr : host->known.getTypeForIdentifierString(p.pluginId);
+            if (builtin) {
+                if (!fx::find(p.pluginId)) localErr[p.uid] = "Unknown built-in effect.";
+            } else if (!desc) localErr[p.uid] = "That plugin isn't in the scanned list. Scan for plugins first.";
             else if (desc->isInstrument) localErr[p.uid] = desc->name + " is an instrument, not an effect.";
             else if (auto x = desc->createXml()) so->setProperty("desc", x->toString(juce::XmlElement::TextFormat().singleLine().withoutHeader()));
             if (desc && p.name.isEmpty()) p.name = cleanName(desc->name);
@@ -221,6 +226,41 @@ void Engine::refreshStates() {
             if (v.isString()) p.state = v.toString();
         }
     }
+}
+
+void Engine::emitFxMeters() {
+    for (auto& [id, box] : fx)
+        if (box.chain && !box.chain->crashed()) box.chain->setWantSpectrum(metersWanted && id == fxWatch);
+    if (!metersWanted || fxWatch.isEmpty() || !emit) return;
+    auto f = fx.find(fxWatch);
+    const ChannelModel* c = model.find(fxWatch);
+    if (f == fx.end() || !f->second.chain || f->second.chain->crashed() || !c) return;
+    sandbox::Chain& chain = *f->second.chain;
+    auto* slotsObj = new juce::DynamicObject();
+    for (size_t i = 0; i < chain.uids.size(); ++i) {
+        const PluginModel* pm = nullptr;
+        for (auto& x : c->plugins)
+            if (x.uid == chain.uids[i]) pm = &x;
+        if (!pm || !fx::isBuiltin(pm->pluginId)) continue;
+        float t[fx::tele::kSize];
+        chain.readTelemetry(int(i), t);
+        auto* so = new juce::DynamicObject();
+        so->setProperty("in", t[fx::tele::kIn]);
+        so->setProperty("out", t[fx::tele::kOut]);
+        so->setProperty("gr", t[fx::tele::kGr]);
+        so->setProperty("gate", t[fx::tele::kGate]);
+        so->setProperty("level", t[fx::tele::kLevel]);
+        if (pm->pluginId == "builtin:eq") {
+            juce::Array<var> spec;
+            for (int j = 0; j < 64; ++j) spec.add(std::round(t[fx::tele::kSpec + j] * 10.0f) / 10.0f);
+            so->setProperty("spec", spec);
+        }
+        slotsObj->setProperty(juce::Identifier(pm->uid), var(so));
+    }
+    auto* o = new juce::DynamicObject();
+    o->setProperty("channel", fxWatch);
+    o->setProperty("slots", var(slotsObj));
+    emit("fxMeters", var(o));
 }
 
 void Engine::checkFx() {
@@ -508,6 +548,7 @@ void Engine::timerCallback() {
         m->setProperty("master", master);
         emit("meters", var(m));
     }
+    emitFxMeters();
     if (now - lastPoll >= 1000) {
         lastPoll = now;
         pollSessions();
@@ -708,6 +749,13 @@ juce::var Engine::view() {
                 for (auto& pv : *plugins) {
                     const String uid = pv["uid"].toString();
                     auto* po = pv.getDynamicObject();
+                    if (fx::isBuiltin(pv["pluginId"].toString()) && c)
+                        for (auto& pm : c->plugins)
+                            if (pm.uid == uid) {
+                                po->setProperty("builtin", true);
+                                const var params = juce::JSON::parse(pm.state);
+                                if (const auto* spec = fx::find(pm.pluginId)) po->setProperty("params", fx::sanitize(*spec, params));
+                            }
                     if (auto e = slotErrors.find(uid); e != slotErrors.end()) po->setProperty("error", e->second);
                     else if (auto si = slotInfo.find(uid); si != slotInfo.end()) {
                         po->setProperty("latencyMs", si->second.latencyMs);
@@ -783,7 +831,13 @@ juce::var Engine::view() {
     }
     o->setProperty("presets", presetArr);
     o->setProperty("presetModified", model.activePreset.isNotEmpty() && !presetMatches());
-    o->setProperty("plugins", host->listVar());
+    {
+        juce::Array<var> all = fx::pickerRows();
+        const var vstList = host->listVar(); // keep it alive while copying
+        if (auto* vst = vstList.getArray()) all.addArray(*vst);
+        o->setProperty("plugins", all);
+        o->setProperty("builtins", fx::describe());
+    }
     o->setProperty("scanning", host->isScanning());
     o->setProperty("scanProgress", host->scanProgress());
 
@@ -831,6 +885,11 @@ juce::var Engine::command(const juce::var& r, Origin origin) {
         if (model.sink.isEmpty()) return fail("Pick the device apps play into first.");
         if (!win::setDefaultDevice(w(model.sink))) return fail("Windows refused to change the default device.");
         stateQueued = true;
+        return ok();
+    }
+    if (cmd == "fx.watch") { // the effects panel is open on this channel ("" = closed)
+        const String id = r["channel"].toString();
+        fxWatch = model.find(id) ? id : String();
         return ok();
     }
     if (cmd == "profile.export" || cmd == "profile.import") { // native file dialogs; result arrives as a "profile" event
@@ -946,7 +1005,7 @@ juce::var Engine::command(const juce::var& r, Origin origin) {
     }
     if (cmd == "app.assign") return cmdAppAssign(cleanExe(r["exe"].toString()), r["channel"].toString());
     if (cmd == "app.cycle") return cmdAppCycle(cleanExe(r["exe"].toString()));
-    if (cmd.startsWith("plugin.") || cmd.startsWith("chain.")) return cmdPlugin(cmd, r);
+    if (cmd.startsWith("plugin.") || cmd.startsWith("chain.") || cmd == "fx.set") return cmdPlugin(cmd, r);
     if (cmd.startsWith("preset.")) return cmdPreset(cmd, r);
     if (cmd == "status") return cmdStatus(r);
     return fail("Unknown command: " + cmd.substring(0, 40));
@@ -1221,6 +1280,28 @@ juce::var Engine::cmdPlugin(const String& cmd, const juce::var& r) {
                 p = &pm;
             }
 
+    if (cmd == "fx.set") { // built-in effect settings (partial updates are merged)
+        if (!c || !p) return fail("No such effect");
+        const fx::EffectSpec* spec = fx::find(p->pluginId);
+        if (!spec) return fail("Only built-in effects have settings here. Open the plugin's own window instead.");
+        if (!r["params"].isObject()) return fail("params: an object of setting -> number");
+        juce::var cur = juce::JSON::parse(p->state);
+        if (!cur.isObject()) cur = fx::defaults(*spec);
+        if (auto* in = r["params"].getDynamicObject())
+            for (auto& kv : in->getProperties()) cur.getDynamicObject()->setProperty(kv.name, kv.value);
+        const juce::var clean = fx::sanitize(*spec, cur);
+        p->state = juce::JSON::toString(clean, true);
+        if (auto f = fx.find(c->id); f != fx.end() && f->second.chain && f->second.chain->isAlive()) {
+            auto* q = new juce::DynamicObject();
+            q->setProperty("cmd", "setParams");
+            q->setProperty("uid", p->uid);
+            q->setProperty("params", clean);
+            f->second.chain->control(var(q), 2000);
+        }
+        dirty = true;
+        stateQueued = true;
+        return ok();
+    }
     if (cmd == "plugin.add") {
         ChannelModel* ch = model.find(chId);
         if (!ch) return fail("No such channel");
@@ -1228,9 +1309,16 @@ juce::var Engine::cmdPlugin(const String& cmd, const juce::var& r) {
         PluginModel pm;
         pm.uid = newId("fx");
         pm.pluginId = r["pluginId"].toString().substring(0, 512);
-        auto desc = host->known.getTypeForIdentifierString(pm.pluginId);
-        if (!desc) return fail("Unknown plugin. Scan for plugins first.");
-        pm.name = cleanName(desc->name);
+        if (const fx::EffectSpec* spec = fx::find(pm.pluginId)) {
+            pm.name = String(spec->name);
+            for (int n = 2; std::any_of(ch->plugins.begin(), ch->plugins.end(), [&](const PluginModel& x) { return x.name.equalsIgnoreCase(pm.name); }); ++n)
+                pm.name = String(spec->name) + " " + String(n); // unique, so Stream Deck keys can name it
+            pm.state = juce::JSON::toString(fx::defaults(*spec), true);
+        } else {
+            auto desc = host->known.getTypeForIdentifierString(pm.pluginId);
+            if (!desc) return fail("Unknown plugin. Scan for plugins first.");
+            pm.name = cleanName(desc->name);
+        }
         double idx = -1;
         num(r, "index", idx);
         const int at = idx < 0 ? int(ch->plugins.size()) : juce::jlimit(0, int(ch->plugins.size()), int(idx));
@@ -1287,6 +1375,7 @@ juce::var Engine::cmdPlugin(const String& cmd, const juce::var& r) {
         return ok();
     }
     if (cmd == "plugin.editor") {
+        if (fx::isBuiltin(p->pluginId)) return fail("Built-in effects open in the effects panel.");
         auto f = fx.find(c->id);
         if (f == fx.end() || !f->second.chain || !f->second.chain->isAlive()) return fail("That effect isn't running. Click Reload.");
         if (auto e = slotErrors.find(p->uid); e != slotErrors.end()) return fail(e->second);

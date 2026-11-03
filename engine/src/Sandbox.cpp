@@ -1,6 +1,7 @@
 #include "Sandbox.h"
 
 #include "PluginHost.h"
+#include "fx/Dsp.h"
 
 #ifdef _WIN32
  #ifndef NOMINMAX
@@ -127,6 +128,15 @@ bool Chain::finish(float* L, float* R, double deadlineMs) {
     }
 }
 
+void Chain::readTelemetry(int slot, float* out) const {
+    if (!audio || slot < 0 || slot >= kMaxSlots) return;
+    auto* t = audio->tele[slot];
+    for (int i = 0; i < fx::tele::kSize; ++i) {
+        const bool peak = i == fx::tele::kIn || i == fx::tele::kOut || i == fx::tele::kGr;
+        out[i] = peak ? t[i].exchange(0.0f, std::memory_order_relaxed) : t[i].load(std::memory_order_relaxed);
+    }
+}
+
 void Chain::allowForeground() {
 #ifdef _WIN32
     if (const uint32_t pid = hostPid()) AllowSetForegroundWindow(DWORD(pid));
@@ -173,6 +183,7 @@ namespace {
 struct HostSlot {
     juce::String uid, pluginId;
     std::shared_ptr<PluginSlot> slot;
+    fx::BuiltinProcessor* builtin = nullptr; // set when slot holds one of our own effects
     std::unique_ptr<PluginWindow> window;
     std::unique_ptr<juce::AudioProcessorListener> listener;
     ~HostSlot() {
@@ -190,7 +201,7 @@ struct ChangeListener final : juce::AudioProcessorListener {
     std::atomic<uint32_t>& changes;
 };
 
-class Host {
+class Host : private juce::Timer {
 public:
     Host(std::string token, uint32_t parent, std::function<void()> stop) : t(std::move(token)), parentPid(parent), stopLoop(std::move(stop)) {}
 
@@ -209,10 +220,12 @@ public:
         audioThread = std::thread([this] { audioLoop(); });
         ctlThread = std::thread([this] { ctlLoop(); });
         audio->hostPid = ipc::currentPid();
+        startTimerHz(30); // EQ analyzer
         return true;
     }
 
-    ~Host() { // message thread
+    ~Host() override { // message thread
+        stopTimer();
         *alive = false;
         quitting = true;
         if (audioThread.joinable()) audioThread.join();
@@ -221,6 +234,16 @@ public:
     }
 
 private:
+    void timerCallback() override {
+        if (!audio->wantSpectrum.load(std::memory_order_relaxed)) return;
+        float bands[dsp::Spectrum::kBands];
+        for (size_t i = 0; i < slots.size(); ++i)
+            if (auto* b = slots[i]->builtin; b && b->hasSpectrum()) {
+                b->computeSpectrum(bands);
+                for (int j = 0; j < dsp::Spectrum::kBands; ++j) audio->tele[i][fx::tele::kSpec + j].store(bands[j], std::memory_order_relaxed);
+            }
+    }
+
     bool shouldQuit() const { return quitting || audio->quit.load() != 0 || !ipc::processAlive(parentPid); }
 
     void requestStop() {
@@ -351,7 +374,20 @@ private:
                         if (old->uid == uid && old->pluginId == pid && old->slot) hs = old;
                     juce::String err;
                     if (!hs && bool(s["skip"])) err = "Turned off after a crash";
-                    else if (!hs) {
+                    else if (!hs && fx::isBuiltin(pid)) {
+                        if (auto proc = fx::create(pid)) {
+                            hs = std::make_shared<HostSlot>();
+                            hs->uid = uid;
+                            hs->pluginId = pid;
+                            hs->builtin = proc.get();
+                            auto ps = std::make_shared<PluginSlot>();
+                            ps->name = proc->getName();
+                            proc->setRateAndBufferSizeDetails(kRate, kBlock);
+                            proc->prepareToPlay(kRate, kBlock);
+                            ps->instance = std::move(proc);
+                            hs->slot = ps;
+                        } else err = "Unknown built-in effect";
+                    } else if (!hs) {
                         juce::PluginDescription desc;
                         auto xml = juce::parseXML(s["desc"].toString());
                         if (!xml || !desc.loadFromXml(*xml) || desc.pluginFormatName != "VST3") err = "Unknown plugin";
@@ -364,7 +400,10 @@ private:
                             ps->instance->addListener(hs->listener.get());
                         }
                     }
-                    if (hs && s["state"].toString().isNotEmpty()) PluginHost::loadState(*hs->slot->instance, s["state"].toString());
+                    if (hs && s["state"].toString().isNotEmpty()) {
+                        if (hs->builtin) hs->builtin->setParams(juce::JSON::parse(s["state"].toString()));
+                        else PluginHost::loadState(*hs->slot->instance, s["state"].toString());
+                    }
                     if (hs) {
                         io->setProperty("ok", true);
                         io->setProperty("latencyMs", double(hs->slot->instance->getLatencySamples()) / kRate * 1000.0);
@@ -384,18 +423,28 @@ private:
                 const juce::SpinLock::ScopedLockType sl(chainLock);
                 old.swap(slots);
                 slots = std::move(next);
+                for (size_t i = 0; i < slots.size(); ++i) // telemetry row follows the slot's position
+                    if (slots[i]->builtin) {
+                        slots[i]->builtin->teleOut = audio->tele[i];
+                        for (auto& x : audio->tele[i]) x.store(0.0f);
+                    }
             }
             old.clear(); // plugins no longer used are destroyed here, on the message thread
             o->setProperty("slots", info);
         } else if (cmd == "state") {
             HostSlot* s = find(r["uid"].toString());
             if (!s || !s->slot) return failVar("No such effect");
-            o->setProperty("state", PluginHost::saveState(*s->slot->instance));
+            o->setProperty("state", s->builtin ? juce::JSON::toString(s->builtin->getParams(), true) : PluginHost::saveState(*s->slot->instance));
         } else if (cmd == "states") {
             auto* st = new juce::DynamicObject();
             for (auto& s : slots)
-                if (s->slot && s->slot->instance) st->setProperty(s->uid, PluginHost::saveState(*s->slot->instance));
+                if (s->slot && s->slot->instance)
+                    st->setProperty(s->uid, s->builtin ? juce::JSON::toString(s->builtin->getParams(), true) : PluginHost::saveState(*s->slot->instance));
             o->setProperty("states", juce::var(st));
+        } else if (cmd == "setParams") { // built-in effects: live parameter changes from the panel
+            HostSlot* s = find(r["uid"].toString());
+            if (!s || !s->builtin) return failVar("No such effect");
+            s->builtin->setParams(r["params"]);
         } else if (cmd == "setState") {
             HostSlot* s = find(r["uid"].toString());
             if (!s || !s->slot) return failVar("No such effect");
@@ -405,6 +454,7 @@ private:
         } else if (cmd == "editor") {
             HostSlot* s = find(r["uid"].toString());
             if (!s || !s->slot) return failVar("That effect isn't loaded.");
+            if (s->builtin) return failVar("Built-in effects open in the effects panel.");
             const juce::String title = r["title"].toString().substring(0, 120);
             audio->loading.store(indexOf(s));
             if (!s->window) s->window = std::make_unique<PluginWindow>(*s->slot->instance, title);

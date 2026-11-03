@@ -15,6 +15,7 @@
 #include <set>
 
 #include "AudioCore.h"
+#include "fx/Builtins.h"
 #include "ipc/Shm.h"
 
 namespace jm::sandbox {
@@ -34,6 +35,8 @@ struct AudioArea {
     std::atomic<int32_t> loading;     // slot being loaded / having its editor opened, -1 = none
     std::atomic<uint32_t> changes;    // host bumps when any plugin parameter changes (autosave hint)
     std::atomic<uint32_t> hostPid;
+    std::atomic<uint32_t> wantSpectrum;  // engine: the panel is showing this channel's EQ analyzer
+    std::atomic<float> tele[kMaxSlots][fx::tele::kSize]; // built-in effects' meters and analyzer (see fx::tele)
     float audio[2][kBlock];
 };
 
@@ -69,6 +72,9 @@ public:
     void fail();
     uint32_t changeCounter() const { return audio->changes.load(std::memory_order_relaxed); }
     uint32_t hostPid() const { return audio->hostPid.load(); }
+    /** Message thread: one slot's telemetry. Peaks are read-and-reset. */
+    void readTelemetry(int slot, float* out) const;
+    void setWantSpectrum(bool on) { audio->wantSpectrum.store(on ? 1u : 0u, std::memory_order_relaxed); }
     /** Blocks that went out dry because the host was late (CPU overload indicator). */
     uint32_t lateBlocks() const { return lateTotal.load(std::memory_order_relaxed); }
 

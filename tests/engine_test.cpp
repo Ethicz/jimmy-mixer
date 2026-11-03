@@ -20,6 +20,8 @@ static int failures = 0;
         }                                                                  \
     } while (0)
 
+#include "dsp_checks.h"
+
 static var obj(std::initializer_list<std::pair<const char*, var>> kv) {
     auto* o = new juce::DynamicObject();
     for (auto& [k, v] : kv) o->setProperty(k, v);
@@ -58,6 +60,9 @@ int main(int argc, char** argv) {
         mm->runDispatchLoop();
         return 0;
     }
+
+    dspcheck::runAll(failures);
+    dspcheck::writeReference(juce::File::getCurrentWorkingDirectory().getChildFile("eq_reference.json"));
 
     const juce::File dir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("JimmyMixer");
     dir.deleteRecursively();
@@ -321,6 +326,77 @@ int main(int argc, char** argv) {
         CHECK(afterImport > 0.1f && afterImport < 0.15f, "effects come back from the profile and process audio");
         const juce::File pf = e.dataDir().getChildFile("test.jimmymix");
         CHECK(e.writeProfile(pf, perr) && e.readProfile(pf, perr), "profile round-trips through a file");
+
+        std::puts("built-in effects through the engine (in the sandbox)");
+        {
+            bool listed = false;
+            const var pv = e.view();
+            for (auto& pl : *pv["plugins"].getArray()) listed = listed || pl["id"] == "builtin:eq";
+            CHECK(listed && pv["builtins"].size() == 4, "EQ, Gate, Compressor and Limiter are offered");
+            const float base = typicalPeak(jm::win::stubMonitorPeak, 400);
+            auto eqAdd = cmd(obj({{"cmd", "plugin.add"}, {"channel", "music"}, {"pluginId", "builtin:eq"}}));
+            CHECK(bool(eqAdd["ok"]), "add the built-in EQ after Test Gain");
+            const juce::String eqUid = eqAdd["uid"];
+            auto eq2 = cmd(obj({{"cmd", "plugin.add"}, {"channel", "music"}, {"pluginId", "builtin:eq"}}));
+            auto nameOf = [&](const juce::String& uid) {
+                const var v = e.view();
+                for (auto& c : *v["model"]["channels"].getArray())
+                    for (auto& p : *c["plugins"].getArray())
+                        if (p["uid"] == uid) return p;
+                return var();
+            };
+            CHECK(nameOf(eq2["uid"])["name"] == "EQ 2", "a second EQ gets a unique name");
+            cmd(obj({{"cmd", "plugin.remove"}, {"uid", eq2["uid"]}}));
+            pump(300);
+            CHECK(std::abs(typicalPeak(jm::win::stubMonitorPeak, 400) - base) < 0.01, "a flat EQ changes nothing");
+            auto* bell = new juce::DynamicObject();
+            bell->setProperty("b4on", 1);
+            bell->setProperty("b4type", 0);
+            bell->setProperty("b4freq", 1000);
+            bell->setProperty("b4gain", 6.02);
+            bell->setProperty("b4q", 1);
+            CHECK(bool(cmd(obj({{"cmd", "fx.set"}, {"uid", eqUid}, {"params", var(bell)}}))["ok"]), "set a +6 dB bell at 1 kHz");
+            pump(300);
+            const float boosted = typicalPeak(jm::win::stubMonitorPeak, 400);
+            std::printf("       1 kHz tone: %.3f before, %.3f with +6 dB bell\n", base, boosted);
+            CHECK(boosted > base * 1.9f && boosted < base * 2.1f, "the bell doubles the 1 kHz tone");
+            CHECK(std::abs(double(nameOf(eqUid)["params"]["b4gain"]) - 6.0) < 0.01, "settings show in the view (snapped to 0.1 dB)");
+            CHECK(!bool(cmd(obj({{"cmd", "fx.set"}, {"uid", fxUid}, {"params", obj({{"gain", 1}})}}))["ok"]), "fx.set refuses VST3 plugins");
+            CHECK(!bool(cmd(obj({{"cmd", "fx.set"}, {"uid", eqUid}, {"params", obj({{"b4gain", 0}})}}), jm::Engine::Origin::Pipe)["ok"]), "pipe can't change effect settings");
+
+            int meterEvents = 0;
+            var lastMeters;
+            e.emit = [&](const juce::String& ev, const var& d) {
+                if (ev == "fxMeters") {
+                    ++meterEvents;
+                    lastMeters = d;
+                }
+            };
+            e.setMetersWanted(true);
+            cmd(obj({{"cmd", "fx.watch"}, {"channel", "music"}}));
+            pump(600);
+            const var m = lastMeters["slots"][juce::Identifier(eqUid)];
+            const auto* spec = m["spec"].getArray();
+            CHECK(meterEvents > 5 && spec && spec->size() == 64, "EQ meters and analyzer stream to the panel");
+            if (spec) {
+                const int b1k = int(std::floor(std::log(50.0) / std::log(1000.0) * 64)), b100 = int(std::floor(std::log(5.0) / std::log(1000.0) * 64));
+                std::printf("       analyzer: %.1f dB at 1 kHz, %.1f dB at 100 Hz\n", double((*spec)[b1k]), double((*spec)[b100]));
+                CHECK(double((*spec)[b1k]) > double((*spec)[b100]) + 30, "the analyzer sees the 1 kHz tone");
+            }
+            cmd(obj({{"cmd", "fx.watch"}, {"channel", ""}}));
+            e.setMetersWanted(false);
+            e.emit = nullptr;
+
+            auto limAdd = cmd(obj({{"cmd", "plugin.add"}, {"channel", "music"}, {"pluginId", "builtin:limiter"}}));
+            cmd(obj({{"cmd", "fx.set"}, {"uid", limAdd["uid"]}, {"params", obj({{"ceiling", -12}, {"release", 50}})}}));
+            pump(400);
+            const float limited = typicalPeak(jm::win::stubMonitorPeak, 400);
+            std::printf("       limiter -12 dB ceiling: %.4f (ceiling %.4f)\n", limited, std::pow(10.0, -12 / 20.0));
+            CHECK(limited <= 0.2512f && limited > 0.22f, "the limiter holds the ceiling inside the engine");
+            CHECK(std::abs(double(nameOf(limAdd["uid"])["latencyMs"]) - 95.0 / 48.0) < 0.01, "its 2 ms look-ahead is reported as latency");
+            cmd(obj({{"cmd", "plugin.remove"}, {"uid", limAdd["uid"]}}));
+            cmd(obj({{"cmd", "plugin.remove"}, {"uid", eqUid}}));
+        }
         e.shutdown();
     }
     std::puts("persistence");

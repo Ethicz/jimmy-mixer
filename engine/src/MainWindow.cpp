@@ -15,6 +15,7 @@ std::optional<juce::WebBrowserComponent::Resource> resource(const juce::String& 
         {"/app.css", {"app_css", "text/css"}},
         {"/fluent.js", {"fluent_js", "text/javascript"}},
         {"/icons.js", {"icons_js", "text/javascript"}},
+        {"/dsp.js", {"dsp_js", "text/javascript"}},
     };
     const juce::String path = url.upToFirstOccurrenceOf("?", false, false);
     const auto it = files.find(path);

@@ -3,3 +3,4 @@ dist/
 pkgs/
 .vs/
 *.user
+eq_reference.json
