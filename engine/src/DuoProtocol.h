@@ -92,24 +92,40 @@ inline Event interpret(const Prop& p) {
     return e;
 }
 
-/** A fader or mute updates every mix send of its channel at once, as a run of consecutive node ids with the
-    same value. Report only the first id of each run, so one physical control is one control. */
+/** A physical fader or mute moves every mix send of its channel at once: a run of consecutive node ids with
+    the same value. A single send changed on its own (say, Mic to Headphones 1 in the RODECaster app's
+    routing page) is a run of one, and isn't a fader. So: report a run once it has 3 sends, and name it by its
+    channel. On the Duo each channel's 13 sends sit in a fixed block of 13 ids starting at 1 mod 13 (79, 170,
+    235, 261... seen on firmware 1.7.7), so the channel id stays the same even when some sends are unlinked
+    and skip the run. block 0: name it by the run's first id instead. */
 class Grouper {
 public:
-    /** Returns true when `e` should be reported (it starts a new run). `ms` is a millisecond clock. */
-    bool take(const Event& e, uint64_t ms) {
-        const bool sibling = e.kind == lastKind && e.node == lastNode + 1 && e.value == lastValue && ms - lastMs <= 30;
-        lastKind = e.kind;
+    explicit Grouper(uint32_t block = 0) : block(block) {}
+    /** Returns true when `e` completes a fader or mute move; e.node is then the channel id. */
+    bool take(Event& e, uint64_t ms) {
+        const bool next = e.kind == kind && e.node == lastNode + 1 && e.value == value && ms - lastMs <= 30;
+        if (!next) {
+            kind = e.kind;
+            value = e.value;
+            start = e.node;
+            length = 0;
+            reported = false;
+        }
+        ++length;
         lastNode = e.node;
-        lastValue = e.value;
         lastMs = ms;
-        return !sibling;
+        if (reported || length < 3) return false;
+        reported = true;
+        e.node = block > 0 && start >= 1 ? start - ((start - 1) % block) : start;
+        return true;
     }
 
 private:
-    Event::Kind lastKind = Event::None;
-    uint32_t lastNode = 0;
-    int lastValue = -1;
+    uint32_t block;
+    Event::Kind kind = Event::None;
+    uint32_t lastNode = 0, start = 0;
+    int value = -1, length = 0;
+    bool reported = false;
     uint64_t lastMs = 0;
 };
 

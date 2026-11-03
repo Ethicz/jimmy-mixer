@@ -85,6 +85,7 @@ void DuoHid::poll() {
         std::lock_guard<std::mutex> l(nameLock);
         deviceName = pid == 0x0095 ? "RODECaster Duo (USB)" : "RODECaster (USB)";
     }
+    this->pid = pid;
     running = true;
     thread = std::thread([this, h] { run(h); });
 }
@@ -94,7 +95,7 @@ void DuoHid::run(void* hv) {
     std::vector<uint8_t> buf(512);
     OVERLAPPED ov{};
     ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    duo::Grouper group;
+    duo::Grouper group(pid == 0x0095 ? 13 : 0); // the Duo's sends sit in blocks of 13 (see DuoProtocol.h)
     const std::string dev = name();
     while (!quit && ov.hEvent) {
         ResetEvent(ov.hEvent);
@@ -107,8 +108,9 @@ void DuoHid::run(void* hv) {
         if (!duo::parse(buf.data(), got, p)) continue;
         const duo::Event e = duo::interpret(p);
         if (e.kind == duo::Event::None) continue;
-        if (!group.take(e, GetTickCount64())) continue;
-        if (sink) sink(dev, e.kind == duo::Event::Fader ? 2 : 3, int(e.node), e.value);
+        duo::Event ev = e;
+        if (!group.take(ev, GetTickCount64())) continue;
+        if (sink) sink(dev, ev.kind == duo::Event::Fader ? 2 : 3, int(ev.node), ev.value);
     }
     if (ov.hEvent) CloseHandle(ov.hEvent);
     CloseHandle(h);

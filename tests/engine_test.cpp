@@ -585,11 +585,26 @@ int main(int argc, char** argv) {
                 std::memcpy(bad, fader, sizeof(fader));
                 bad[12] = 0x01; // junk in the name
                 CHECK(!jm::duo::parse(bad, sizeof(bad), p), "and so are ones with junk in the name");
-                jm::duo::Grouper g;
+                jm::duo::Grouper g(13);
                 int reported = 0;
-                for (uint32_t n = 0x4F; n <= 0x5B; ++n) reported += g.take({jm::duo::Event::Fader, n, 80}, 1000) ? 1 : 0;
-                reported += g.take({jm::duo::Event::Fader, 0x4F, 81}, 1016) ? 1 : 0;
-                CHECK(reported == 2, "one fader move (13 mix sends) counts once per step");
+                uint32_t node = 0;
+                auto burst = [&](uint32_t from, uint32_t to, int v, uint64_t ms) {
+                    for (uint32_t n = from; n <= to; ++n) {
+                        jm::duo::Event ev{jm::duo::Event::Fader, n, v};
+                        if (g.take(ev, ms)) { ++reported; node = ev.node; }
+                    }
+                };
+                burst(0x4F, 0x5B, 80, 1000);
+                burst(0x4F, 0x5B, 81, 1016);
+                CHECK(reported == 2 && node == 0x4F, "one fader move (13 mix sends) counts once per step, as its channel");
+                reported = 0;
+                burst(0x4F, 0x4F, 0, 2000); // one send changed on its own in the RODECaster app
+                CHECK(reported == 0, "a single send changing isn't a fader move");
+                burst(0x50, 0x5B, 70, 3000); // the fader, with that send unlinked
+                CHECK(reported == 1 && node == 0x4F, "a fader with an unlinked send still counts as the same channel");
+                reported = 0;
+                burst(0x105, 0x111, 90, 4000);
+                CHECK(reported == 1 && node == 0x105, "two-byte channel ids map to their block too");
 
                 const char* duoDev = "RODECaster Duo (USB)";
                 auto mp = [&](const char* type, int num, const char* action, const char* target, const char* mixv) {

@@ -30,6 +30,7 @@ private:
     std::thread thread;
     mutable std::mutex nameLock;
     std::string deviceName;
+    std::atomic<int> pid{0};
 };
 
 } // namespace jm::win
