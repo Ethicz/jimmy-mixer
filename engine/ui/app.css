@@ -699,3 +699,49 @@ body {
 /* checkboxes sit before their label, the Windows convention */
 .psec .row-flex.spread:has(> fluent-checkbox) { justify-content: flex-start; }
 .psec .row-flex.spread > fluent-checkbox, .fxc.fsw > fluent-checkbox, .send > fluent-checkbox { order: -1; }
+
+/* ---- gradient polish ------------------------------------------------------------------------
+   Subtle top-to-bottom shading on things you press or grab, like a 2020 desktop app. Light
+   comes from above: raised things are lighter at the top, recessed wells are darker at the top.
+   No glows, no colour washes. */
+:root {
+  --g-btn: linear-gradient(180deg, #36373d, #2a2b30);
+  --g-btn-hover: linear-gradient(180deg, #3f4047, #33343a);
+  --g-btn-down: linear-gradient(180deg, #2a2b30, #313238);
+  --g-accent: linear-gradient(180deg, #4a9be8, #317fcc);
+  --g-well: linear-gradient(180deg, #111215, #18191c);
+  --g-bar: linear-gradient(180deg, #1d1e21, #17181b);
+}
+.top { background: var(--g-bar); }
+.statusbar { background: linear-gradient(180deg, #17181b, #1b1c1f); }
+.thead { background: linear-gradient(180deg, #2a2b30, #242529); }
+.inspector .ph { background: linear-gradient(180deg, #2b2c31, #25262a); }
+.btn, .fxbtn, .mute, .seg2, .anabtn, .gatestate { background: var(--g-btn); }
+.btn:hover, .fxbtn:hover, .mute:hover, .anabtn:hover { background: var(--g-btn-hover); }
+.btn:active, .fxbtn:active, .mute:active { background: var(--g-btn-down); }
+.btn.primary, .segb.on, .fxbtn .n { background: var(--g-accent); }
+.mute.on { background: linear-gradient(180deg, #c8454a, #a32f34); }
+.gatestate.open { background: linear-gradient(180deg, #24452a, #1b3520); }
+fluent-button:not([appearance]) { background: var(--g-btn); }
+fluent-button:not([appearance]):hover { background: var(--g-btn-hover); }
+fluent-button[appearance="primary"] { background: var(--g-accent); }
+fluent-button[appearance="primary"]:hover { background: linear-gradient(180deg, #5aa5ec, #3a88d4); }
+/* faders: brushed caps, recessed grooves, fills that brighten toward the cap */
+.groove { background: var(--g-well); }
+.vf .groove, .vf .meter { background: linear-gradient(90deg, #111215, #18191c); }
+.fcap { background: linear-gradient(180deg, #73757d, #4b4d54 55%, #42444a); }
+.vf .fcap { background: linear-gradient(180deg, #73757d 0, #55575e 48%, #3e4046 52%, #4b4d54 100%); }
+.drag .fcap { background: linear-gradient(180deg, #7d7f87, #55575e); }
+.hf .glow { background: linear-gradient(90deg, color-mix(in srgb, var(--c) 55%, transparent), var(--c)); opacity: .85; }
+.vf .glow { background: linear-gradient(0deg, color-mix(in srgb, var(--c) 55%, transparent), var(--c)); opacity: .85; }
+/* knobs: lit from above */
+.kface::before { background: linear-gradient(180deg, #45464d, #2b2c31); }
+/* meters and graph wells */
+.meter, .fxm .bar { background: var(--g-well); }
+.strip { background: linear-gradient(180deg, #222327, #1e1f22 160px); }
+.strip:hover { background: linear-gradient(180deg, #26272b, #232428 160px); }
+.strip.sel { background: linear-gradient(180deg, #2f3e52, #2b3a4d 160px); }
+.strip.master { background: linear-gradient(180deg, #2a2b30, #25262a 160px); }
+.tr.ch.sel { background: linear-gradient(180deg, #2f3f53, #29384a); }
+.modal { background: linear-gradient(180deg, #2a2b30, #25262a 120px); }
+.menu { background: linear-gradient(180deg, #303136, #2d2e33 60px); }

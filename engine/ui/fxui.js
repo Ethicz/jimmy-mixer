@@ -159,6 +159,12 @@ export function createEditor(spec, plugin, ui) {
   const css = () => getComputedStyle(document.body);
   const ACC = () => css().getPropertyValue("--accent").trim() || "#3b8fe0";
   const WELL = "#141518"; // graph background, matches --well
+  function well(g, w, ht) { // recessed background: darker at the top, like the CSS wells
+    const gr = g.createLinearGradient(0, 0, 0, ht);
+    gr.addColorStop(0, "#111215"); gr.addColorStop(1, "#191a1d");
+    g.fillStyle = gr;
+    g.fillRect(0, 0, w, ht);
+  }
   const SVGNS = "http://www.w3.org/2000/svg";
   function shapeIcon(d) {
     const s = document.createElementNS(SVGNS, "svg");
@@ -191,8 +197,7 @@ export function createEditor(spec, plugin, ui) {
     const box = canvasBox("scope", (g, w, ht) => {
       const Y = (db) => 4 + (ht - 8) * (1 - (Math.max(lo, Math.min(0, db)) - lo) / -lo);
       const pw = w - GUT, step = pw / (N - 1), X = (i) => GUT + i * step;
-      g.fillStyle = WELL;
-      g.fillRect(0, 0, w, ht);
+      well(g, w, ht);
       g.font = "10px " + css().fontFamily;
       g.textAlign = "right";
       for (const d of [0, -12, -24, -36, -48]) {
@@ -295,8 +300,7 @@ export function createEditor(spec, plugin, ui) {
 
     const graph = canvasBox("eqgraph", (g, w, ht) => {
       const font = css().fontFamily, acc = ACC();
-      g.fillStyle = WELL;
-      g.fillRect(0, 0, w, ht);
+      well(g, w, ht);
       g.lineWidth = 1;
       g.font = "10px " + font;
       for (const f of [30, 50, 100, 200, 500, 1000, 2000, 5000, 10000]) {
@@ -513,8 +517,7 @@ export function createEditor(spec, plugin, ui) {
     });
     const curve = canvasBox("dyngraph", (g, w, ht) => {
       const X = (db) => (db - lo) / -lo * w, Y = (db) => ht - (db - lo) / -lo * ht;
-      g.fillStyle = WELL;
-      g.fillRect(0, 0, w, ht);
+      well(g, w, ht);
       g.strokeStyle = "rgba(255,255,255,.05)";
       for (let d = -50; d < 0; d += 10) {
         g.beginPath(); g.moveTo(X(d) + 0.5, 0); g.lineTo(X(d) + 0.5, ht); g.stroke();
