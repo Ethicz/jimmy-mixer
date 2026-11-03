@@ -1,6 +1,7 @@
 #include "MainWindow.h"
 
 #include "BinaryData.h"
+#include "BuildInfo.h"
 
 namespace jm {
 
@@ -56,7 +57,7 @@ public:
 };
 
 MainWindow::MainWindow(Engine& e)
-    : juce::DocumentWindow("Jimmy Mixer", juce::Colour(0xff0f0f13), juce::DocumentWindow::allButtons), engine(e) {
+    : juce::DocumentWindow(juce::String("Jimmy Mixer  -  ") + JM_BUILD_LABEL, juce::Colour(0xff0f0f13), juce::DocumentWindow::allButtons), engine(e) {
     // Each build gets its own WebView2 profile, so an update never shows the previous build's cached page.
     const juce::String build = juce::String(__DATE__ "-" __TIME__).retainCharacters("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-");
     const juce::File webDir = engine.dataDir().getChildFile("webview-" + build);

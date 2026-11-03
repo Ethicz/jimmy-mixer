@@ -42,7 +42,9 @@ jobs:
         run: nuget install Microsoft.Web.WebView2 -Version 1.0.1901.177 -OutputDirectory "$env:GITHUB_WORKSPACE\pkgs" -NonInteractive
       - name: Configure
         shell: pwsh
-        run: cmake -S . -B build -A x64 "-DJUCE_WEBVIEW2_PACKAGE_LOCATION=$env:GITHUB_WORKSPACE\pkgs"
+        env:
+          BUILD_NO: ${{ github.run_number }}
+        run: cmake -S . -B build -A x64 "-DJUCE_WEBVIEW2_PACKAGE_LOCATION=$env:GITHUB_WORKSPACE\pkgs" "-DJM_BUILD_LABEL=Build $env:BUILD_NO"
       - name: Build
         run: cmake --build build --config Release --parallel
       - name: Get VB-CABLE (VB-Audio, donationware, bundled with permission per vb-audio.com/Services/licensing.htm)
@@ -77,6 +79,8 @@ jobs:
           Move-Item dist\JimmyMixer.zip dist\JimmyMixer.streamDeckPlugin -Force
       - name: Package
         shell: pwsh
+        env:
+          BUILD_NO: ${{ github.run_number }}
         run: |
           New-Item -ItemType Directory dist | Out-Null
           Copy-Item build\JimmyMixer_artefacts\Release\JimmyMixer.exe dist\
@@ -86,11 +90,12 @@ jobs:
           New-Item -ItemType Directory dist\VB-CABLE | Out-Null
           Copy-Item vbcable\* dist\VB-CABLE\ -Recurse
           Copy-Item installer\VB-CABLE-README.txt dist\VB-CABLE\
+          Set-Content dist\BUILD.txt "Build $env:BUILD_NO" -NoNewline
           $root = (Resolve-Path dist).Path
           Get-ChildItem dist -File -Recurse | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  $($_.Path.Substring($root.Length + 1))" } | Set-Content dist\SHA256SUMS.txt
           Get-Content dist\SHA256SUMS.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: JimmyMixer-${{ github.sha }}
+          name: JimmyMixer-Build-${{ github.run_number }}
           path: dist
           retention-days: 30

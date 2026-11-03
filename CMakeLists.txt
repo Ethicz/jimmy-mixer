@@ -96,6 +96,9 @@ if(JM_WITH_RNNOISE)
   target_compile_definitions(JimmyMixer PRIVATE JM_HAVE_RNNOISE=1)
 endif()
 
+set(JM_BUILD_LABEL "dev build" CACHE STRING "Build name shown in the title bar, Settings and the installer")
+string(REGEX REPLACE "[^A-Za-z0-9 .-]" "" JM_BUILD_LABEL_SAFE "${JM_BUILD_LABEL}")
+target_compile_definitions(JimmyMixer PRIVATE "JM_BUILD_LABEL=\"${JM_BUILD_LABEL_SAFE}\"")
 target_compile_definitions(JimmyMixer PRIVATE
   JUCE_WEB_BROWSER=1
   JUCE_USE_WIN_WEBVIEW2_WITH_STATIC_LINKING=1

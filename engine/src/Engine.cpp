@@ -1,5 +1,6 @@
 #include "Engine.h"
 #include "win/Cable.h"
+#include "BuildInfo.h"
 
 #if JUCE_WINDOWS
 #include <juce_gui_basics/detail/juce_WindowingHelpers.h> // createIconForFile (JUCE 8 internal, pinned version)
@@ -927,7 +928,7 @@ juce::var Engine::view() {
     st->setProperty("autostart", false);
 #endif
     o->setProperty("status", var(st));
-    o->setProperty("version", ProjectInfo::versionString);
+    o->setProperty("version", juce::String(ProjectInfo::versionString) + ", " + JM_BUILD_LABEL);
     o->setProperty("cableBundled", win::bundledCableSetup().existsAsFile());
     o->setProperty("cableBusy", cableBusy.load());
     o->setProperty("iconsVersion", iconsVersion);

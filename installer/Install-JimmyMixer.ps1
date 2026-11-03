@@ -16,11 +16,19 @@ $deskLnk  = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Jimmy Mixer.lnk
 
 function Step($n, $text) { Write-Host ""; Write-Host "[$n] $text" -ForegroundColor Cyan }
 function Stop-Mixer {
-    # Closing the window only hides it to the tray, so stop the process and wait until Windows releases the file.
-    $procs = Get-Process JimmyMixer -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -like "$dest*" }
-    foreach ($p in $procs) {
-        try { Stop-Process -Id $p.Id -Force -ErrorAction Stop } catch { }
-        try { $p.WaitForExit(5000) | Out-Null } catch { }
+    # Stop every running Jimmy Mixer, wherever it was started from. Only one can run at a time, so an old copy
+    # left running (say, one opened straight from a Downloads folder) would otherwise just come back to the front
+    # when the new one starts. Closing the window only hides it to the tray, so stop the process itself.
+    for ($round = 1; $round -le 3; $round++) {
+        $procs = @(Get-Process JimmyMixer -ErrorAction SilentlyContinue)
+        if (-not $procs.Count) { return }
+        foreach ($p in $procs) {
+            try { Stop-Process -Id $p.Id -Force -ErrorAction Stop } catch { }
+            try { $p.WaitForExit(5000) | Out-Null } catch { }
+        }
+    }
+    if (@(Get-Process JimmyMixer -ErrorAction SilentlyContinue).Count) {
+        throw "An older Jimmy Mixer is still running and wouldn't close. Right-click its tray icon > Quit (or end JimmyMixer.exe in Task Manager), then run INSTALL again."
     }
 }
 function Copy-WithRetry($from, $to) {
@@ -41,10 +49,19 @@ if ($Uninstall) {
     exit 0
 }
 
-Step 1 'Checking the files are exactly what the build produced'
 $sums = Join-Path $here 'SHA256SUMS.txt'
 if (-not (Test-Path $sums)) { throw 'SHA256SUMS.txt is missing. Download the whole build folder again.' }
+$label = 'dev build'
+$buildFile = Join-Path $here 'BUILD.txt'
+if (Test-Path $buildFile) { $label = ((Get-Content $buildFile -Raw) -replace '[^A-Za-z0-9 .-]', '').Trim() }
+Write-Host ''
+Write-Host "  ==============================================" -ForegroundColor Magenta
+Write-Host "    Installing Jimmy Mixer  $label" -ForegroundColor Magenta
+Write-Host "  ==============================================" -ForegroundColor Magenta
+
+Step 1 'Checking the files are exactly what the build produced'
 $files = @('JimmyMixer.exe', 'jmctl.exe')
+if (Test-Path $buildFile) { $files += 'BUILD.txt' }
 if (Test-Path (Join-Path $here 'JimmyMixer.streamDeckPlugin')) { $files += 'JimmyMixer.streamDeckPlugin' }
 $expected = @{}
 foreach ($line in Get-Content $sums) { if ($line -match '^([0-9A-Fa-f]{64})\s+(\S+)$') { $expected[$Matches[2]] = $Matches[1].ToUpper() } }
@@ -74,6 +91,13 @@ foreach ($f in $files) {
     Copy-WithRetry (Join-Path $here $f) $dest
     Unblock-File (Join-Path $dest $f)   # checksum verified above, so clear the "downloaded from the internet" flag
 }
+# Prove the copy worked: the installed app must be byte-for-byte the one checked above.
+foreach ($f in $files) {
+    if ((Get-FileHash (Join-Path $dest $f) -Algorithm SHA256).Hash.ToUpper() -ne $expected[$f]) {
+        throw "The installed $f isn't the new one. Quit Jimmy Mixer from its tray icon, then run INSTALL again."
+    }
+}
+Write-Host "    Installed files match $label"
 Copy-Item $MyInvocation.MyCommand.Path (Join-Path $dest 'Install-JimmyMixer.ps1') -Force   # kept for -Uninstall
 if (Test-Path (Join-Path $here 'THIRD-PARTY-NOTICES.txt')) { Copy-Item (Join-Path $here 'THIRD-PARTY-NOTICES.txt') $dest -Force }
 
@@ -104,5 +128,10 @@ if ($cableOk) {
 Step 5 'Starting Jimmy Mixer'
 Start-Process $exe -WorkingDirectory $dest
 Write-Host ''
-Write-Host 'Done. The setup guide opens in the mixer window (Settings > Run setup again any time).' -ForegroundColor Green
+Write-Host "  ==============================================" -ForegroundColor Green
+Write-Host "    Installed: Jimmy Mixer  $label" -ForegroundColor Green
+Write-Host "    The mixer window's title bar says: Jimmy Mixer  -  $label" -ForegroundColor Green
+Write-Host "  ==============================================" -ForegroundColor Green
+Write-Host ''
+Write-Host 'The setup guide opens in the mixer window (Settings > Run setup again any time).'
 Write-Host "Stream Deck plugin: Settings in the mixer > Stream Deck > Add to Stream Deck (or double-click $(Join-Path $dest 'JimmyMixer.streamDeckPlugin'))"
