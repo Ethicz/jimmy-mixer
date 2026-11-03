@@ -63,6 +63,7 @@ int main(int argc, char** argv) {
 
     dspcheck::runAll(failures);
     dspcheck::writeReference(juce::File::getCurrentWorkingDirectory().getChildFile("eq_reference.json"));
+    juce::File::getCurrentWorkingDirectory().getChildFile("builtins.json").replaceWithText(juce::JSON::toString(jm::fx::describe())); // for UI previews
 
     const juce::File dir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("JimmyMixer");
     dir.deleteRecursively();

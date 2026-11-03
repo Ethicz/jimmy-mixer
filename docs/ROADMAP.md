@@ -24,7 +24,7 @@ Status key: Done, Next, Planned, Changed (why).
 |---|---|---|
 | VST3 | Done | |
 | CLAP | Planned | JUCE doesn't host CLAP, so this needs a small CLAP host using the official MIT-licensed SDK. After sandboxing, so CLAP plugins are isolated from day one. |
-| Built-in effects with visual editors | Planned | Parametric EQ with a draggable curve over a live spectrum (RTA), gate, compressor, limiter. Native, so they can draw curves and meters inline in the effects chain. |
+| Built-in effects with visual editors | Done | EQ (8 bands, draggable curve over a live analyzer), Gate, Compressor, Limiter, each with presets and live meters, inline in the effects panel. Designs, tests and sources: docs/EFFECTS.md. |
 | FX on mixes and outputs | Planned | e.g. a limiter on the Stream mix, an EQ profile on your headphones. |
 | Delay compensation | Planned | Plugins report their latency; other channels get matching micro-delays so every mix stays in sync. |
 

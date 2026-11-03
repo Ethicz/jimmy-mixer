@@ -4,3 +4,5 @@ pkgs/
 .vs/
 *.user
 eq_reference.json
+builtins.json
+engine/ui/builtins.preview.js

@@ -368,3 +368,48 @@ body:has(#inspector:not(.hidden)) .discover { right: 400px; }
 .tr.ch .nm { cursor: pointer; }
 .strip-head button.nm { background: none; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 body:has(#modalBack:not(.hidden)) .discover { display: none; }
+
+/* ---- built-in effect editors ------------------------------------------------------------ */
+.inspector.wide { width: 600px; }
+body:has(#inspector.wide:not(.hidden)) .discover { right: 616px; }
+.ins.builtin { cursor: pointer; }
+.ins.open { background: #1b1b1b; }
+.edrow { list-style: none; padding: 2px 12px 14px; border-bottom: 1px solid var(--line); background: #1b1b1b; }
+.fxhead { display: flex; align-items: center; gap: 6px; padding: 6px 0 8px; }
+.fxhead .grow { flex: 1; }
+fluent-dropdown.fxpreset { width: 240px; }
+.fxnote { color: var(--text-3); font-size: 11.5px; }
+.fxcv { display: block; width: 100%; height: 100%; touch-action: none; }
+.eqgraph { height: 220px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.eqgraph .fxcv:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.eqchips { display: flex; gap: 5px; margin: 10px 0 6px; }
+.eqchips .chip { width: 28px; height: 22px; padding: 0; border-radius: 4px; border: 1px solid var(--line-2); background: transparent; color: var(--text-3); font-weight: 600; font-size: 11.5px; }
+.eqchips .chip.on { color: #121212; background: var(--c); border-color: var(--c); }
+.eqchips .chip.sel { box-shadow: 0 0 0 2px #121212, 0 0 0 3px #fff; }
+.fxgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 18px; }
+.fxc { display: flex; align-items: center; gap: 8px; min-height: 32px; min-width: 0; }
+.fxc .k { width: 86px; flex: none; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fxc input[type="range"] { flex: 1; min-width: 0; }
+.fxc .v { width: 64px; flex: none; text-align: right; font-weight: 500; font-variant-numeric: tabular-nums; }
+.fxc .grow { flex: 1; }
+.fxc fluent-dropdown.fxdd { flex: 1; min-width: 0; }
+.fxc.dim { opacity: .45; }
+.fxhint { color: var(--text-3); margin: 8px 0 0; font-size: 11.5px; }
+.dynrow { display: flex; gap: 16px; margin-bottom: 10px; align-items: stretch; }
+.dyngraph { width: 190px; height: 190px; flex: none; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.fxmeters { display: flex; gap: 8px; }
+.fxm { display: flex; flex-direction: column; align-items: center; gap: 3px; width: 36px; }
+.fxm .bar { flex: 1; width: 10px; min-height: 140px; background: #202020; border-radius: 3px; position: relative; overflow: hidden; }
+.fxm .bar i { position: absolute; left: 0; right: 0; bottom: 0; height: 0; background: var(--m-green); transition: height 60ms linear; }
+.fxm.gr .bar i { top: 0; bottom: auto; background: var(--warn); }
+.fxm .bar i.hot { background: var(--m-red); }
+.fxm span { color: var(--text-3); font-size: 11px; }
+.fxm small { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--text-2); }
+.dynrow > .fxgrid { flex: 1; min-width: 0; }
+.lim .dynrow .fxgrid { grid-template-columns: 1fr; align-content: start; }
+.fxm { justify-content: flex-start; }
+.fxm .bar { flex: none; height: 150px; }
+.gatestate { font-size: 11.5px; padding: 1px 9px; border-radius: 10px; background: #2a2a2a; color: var(--text-3); }
+.gatestate.open { background: rgba(84, 176, 84, .18); color: var(--ok); }
+@media (prefers-reduced-motion: reduce) { .fxm .bar i { transition: none; } }
+.fxm small, .fxm span { white-space: nowrap; }

@@ -3,6 +3,7 @@
 // Rule for this file: text from the engine is only ever set with textContent, never parsed as HTML.
 import "./fluent.js";
 import { ICON_PATHS } from "./icons.js";
+import { createEditor } from "./fxui.js";
 
 // ============================================================================ bridge
 const backend = window.__JUCE__ && window.__JUCE__.backend;
@@ -136,6 +137,18 @@ let panel = null;                    // { kind: "fx", id } | { kind: "apps" } | 
 let insertAt = null, picking = false;
 let pluginFilter = "", pluginCat = "All types", appFilter = "";
 let chainClip = null;
+let fxOpen = null;                     // uid of the built-in effect whose editor is expanded
+const editors = new Map();             // uid -> editor (kept alive across re-renders so drags survive)
+let watched = "";                      // channel whose effect meters the engine is streaming
+const fxUi = () => ({ h, dropdown, button, iconButton, fswitch, toast, send: (uid, params) => jm("fx.set", { uid, params }) });
+function builtinSpec(pluginId) { return (S.builtins || []).find((b) => b.id === pluginId); }
+function editorFor(p) {
+  let ed = editors.get(p.uid);
+  const spec = builtinSpec(p.pluginId);
+  if (!spec || !p.params) return null;
+  if (!ed) { ed = createEditor(spec, p, fxUi()); editors.set(p.uid, ed); }
+  return ed;
+}
 const links = new Set(pref.get("links", []));
 let boardSig = "", panelSig = "";
 let setupShown = false;
@@ -558,9 +571,12 @@ function openApps() { togglePanel({ kind: "apps" }, true); }
 function closePanel() { panel = null; insertAt = null; picking = false; boardSig = ""; panelSig = ""; topSig = ""; render(); }
 function renderPanel() {
   const box = $("inspector");
-  if (!panel || page !== "mixer") { box.classList.add("hidden"); panelSig = ""; return; }
+  if (!panel || page !== "mixer") { box.classList.add("hidden"); box.classList.remove("wide"); panelSig = ""; watchFx(""); return; }
   box.classList.remove("hidden");
   if (panel.kind === "apps") renderAppsPanel(box); else if (panel.kind === "channel") renderChannelPanel(box); else renderFxPanel(box);
+  const ch = panel.kind === "fx" ? S.model.channels.find((x) => x.id === panel.id) : null;
+  box.classList.toggle("wide", !!(ch && fxOpen && ch.plugins.some((p) => p.uid === fxOpen && p.builtin)));
+  watchFx(ch ? ch.id : "");
 }
 /** Re-render without losing focus in a search box. */
 function keepFocus(box, fn) {
@@ -700,10 +716,17 @@ function renderChannelPanel(box) {
 }
 function fmtTrim(v) { return (v > 0 ? "+" : "") + Number(v).toFixed(1) + " dB"; }
 
+function watchFx(id) {
+  if (id === watched) return;
+  watched = id;
+  call({ cmd: "fx.watch", channel: id });
+}
 function renderFxPanel(box) {
   const c = S.model.channels.find((x) => x.id === panel.id);
   if (!c) return closePanel();
-  const sig = JSON.stringify(["fx", { ...c, fxLate: 0 }, insertAt, picking, pluginFilter, pluginCat, chainClip, S.plugins.length, S.scanning, S.scanProgress]);
+  // Built-in editors update in place; their settings stay out of the signature so a drag isn't interrupted.
+  for (const p of c.plugins) if (p.builtin && editors.has(p.uid)) editors.get(p.uid).update(p);
+  const sig = JSON.stringify(["fx", { ...c, fxLate: 0, plugins: c.plugins.map(({ params, ...rest }) => rest) }, fxOpen, (S.builtins || []).length, insertAt, picking, pluginFilter, pluginCat, chainClip, S.plugins.length, S.scanning, S.scanProgress]);
   if (sig === panelSig) return;
   panelSig = sig;
   const total = c.plugins.reduce((t, p) => t + (p.bypass ? 0 : p.latencyMs || 0), 0);
@@ -727,7 +750,10 @@ function renderFxPanel(box) {
   }
   body.append(h("div", { class: "inputline" }, h("span", { class: "k", text: "Input" }), h("div", { class: "meter" }, meterEl(c.id + ":in", true))));
   const list = h("ol", { class: "inserts" });
-  c.plugins.forEach((p, i) => list.append(insertRow(c, p, i)));
+  c.plugins.forEach((p, i) => {
+    list.append(insertRow(c, p, i));
+    if (p.builtin && fxOpen === p.uid) { const ed = editorFor(p); if (ed) list.append(h("li", { class: "edrow" }, ed.el)); }
+  });
   list.append(h("li", { class: "ins empty" }, h("span", { class: "n", text: String(c.plugins.length + 1) }),
     button("Add effect", () => { picking = !picking || insertAt !== null; insertAt = null; panelSig = ""; renderPanel(); }, { appearance: "subtle", ic: "plus" })));
   body.append(list);
@@ -745,7 +771,7 @@ function pickerEl(c) {
       const args = { channel: c.id, pluginId: p.id };
       if (insertAt !== null) args.index = insertAt;
       const r = await jm("plugin.add", args);
-      if (r.ok) { picking = false; insertAt = null; panelSig = ""; }
+      if (r.ok) { picking = false; insertAt = null; panelSig = ""; if (p.builtin) { fxOpen = r.uid; renderPanel(); } }
     } }, h("b", { text: p.name }), h("small", { text: p.vendor })));
   }
   if (!list.childNodes.length) list.append(h("div", { class: "pempty", text: S.plugins.length ? "No matches" : "No VST3 plugins found" }));
@@ -760,16 +786,26 @@ function insertRow(c, p, i) {
   const name = h("b", { text: p.name, title: p.name });
   name.addEventListener("dblclick", (e) => { e.stopPropagation(); inlineRename(name, p.name, (v) => jm("plugin.rename", { uid: p.uid, newName: v })); });
   const vendor = S.plugins.find((x) => x.id === p.pluginId)?.vendor || "";
-  const meta = p.error ? h("small", { class: "err", text: p.error, title: p.error }) : h("small", { text: [vendor, p.mono ? "mono" : ""].filter(Boolean).join(", ") });
+  const spec = p.builtin ? builtinSpec(p.pluginId) : null;
+  const meta = p.error ? h("small", { class: "err", text: p.error, title: p.error }) : h("small", { text: spec ? spec.blurb : [vendor, p.mono ? "mono" : ""].filter(Boolean).join(", ") });
+  const toggleEditor = () => { fxOpen = fxOpen === p.uid ? null : p.uid; panelSig = ""; renderPanel(); };
   const nameBox = h("div", { class: "nm", draggable: "true" }, name, meta);
   const row = h("li", { class: "ins" + (p.bypass ? " off" : "") },
     h("span", { class: "n", text: String(i + 1) }),
     fswitch(!p.bypass, (on) => jm("plugin.bypass", { uid: p.uid, bypass: !on }), `${p.name} active`),
     nameBox,
     p.latencyMs ? h("span", { class: "lat", text: `${p.latencyMs.toFixed(1)} ms` }) : null,
-    iconButton("open", "Open plugin window", () => jm("plugin.editor", { uid: p.uid }), { disabled: !!p.error }),
+    p.builtin
+      ? iconButton(fxOpen === p.uid ? "up" : "chev", fxOpen === p.uid ? `Close ${p.name} settings` : `Open ${p.name} settings`, toggleEditor, { disabled: !!p.error, pressed: fxOpen === p.uid })
+      : iconButton("open", "Open plugin window", () => jm("plugin.editor", { uid: p.uid }), { disabled: !!p.error }),
     iconButton("dots", `${p.name} options`, (e) => fxMenu(e, c, p, i, name)));
-  row.addEventListener("dblclick", (e) => { if (!p.error && !e.target.closest("fluent-switch, fluent-button, b")) jm("plugin.editor", { uid: p.uid }); });
+  if (p.builtin) row.classList.add("builtin");
+  if (fxOpen === p.uid) row.classList.add("open");
+  row.addEventListener("dblclick", (e) => {
+    if (p.error || e.target.closest("fluent-switch, fluent-button, b")) return;
+    if (p.builtin) toggleEditor(); else jm("plugin.editor", { uid: p.uid });
+  });
+  if (p.builtin) row.addEventListener("click", (e) => { if (!e.target.closest("fluent-switch, fluent-button, b") && !p.error && fxOpen !== p.uid) toggleEditor(); });
   nameBox.addEventListener("dragstart", (e) => { e.dataTransfer.setData("text/x-jm-fx", p.uid); e.dataTransfer.effectAllowed = "move"; row.classList.add("dragging"); });
   nameBox.addEventListener("dragend", () => row.classList.remove("dragging"));
   row.addEventListener("dragover", (e) => {
@@ -795,7 +831,8 @@ function insertRow(c, p, i) {
 }
 function fxMenu(e, c, p, i, nameEl) {
   menu(e, [
-    ["open", "Open plugin window", p.error ? null : () => jm("plugin.editor", { uid: p.uid })],
+    p.builtin ? ["edit", fxOpen === p.uid ? "Close settings" : "Settings", p.error ? null : () => { fxOpen = fxOpen === p.uid ? null : p.uid; panelSig = ""; renderPanel(); }]
+      : ["open", "Open plugin window", p.error ? null : () => jm("plugin.editor", { uid: p.uid })],
     ["edit", "Rename", () => inlineRename(nameEl, p.name, (v) => jm("plugin.rename", { uid: p.uid, newName: v }))],
     ["plus", "Insert effect above", () => { insertAt = i; picking = true; panelSig = ""; renderPanel(); }],
     null,
@@ -1067,7 +1104,35 @@ const mock = (() => {
       out[c.id] = [v, c.monitor.mute ? 0 : v * Math.pow(10, c.monitor.db / 20), c.stream.mute ? 0 : v * Math.pow(10, c.stream.db / 20)];
     }
     emit("meters", { ch: out, master: [0.35 + Math.random() * 0.2, 0.45 + Math.random() * 0.2] });
+    // built-in effect meters for the watched channel: a voice-like spectrum and some gain reduction
+    const wc = model.channels.find((x) => x.id === fxWatch);
+    if (wc) {
+      const slots = {}, t = performance.now() / 1000;
+      for (const p of wc.plugins) {
+        if (!p.builtin) continue;
+        const lvl = 0.12 + 0.18 * Math.abs(Math.sin(t * 2.3)) * Math.random();
+        const m = { in: lvl, out: lvl * 0.8, gr: p.pluginId === "builtin:eq" ? 0 : 2 + 5 * Math.abs(Math.sin(t * 1.7)), gate: Math.sin(t) > -0.3 ? 1 : 0, level: 20 * Math.log10(lvl) };
+        if (p.pluginId === "builtin:eq") m.spec = Array.from({ length: 64 }, (_, i) => { const f = 20 * Math.pow(1000, (i + 0.5) / 64); return -28 - 9 * Math.log2(Math.max(f, 120) / 300) ** 2 * 0.35 - (f < 90 ? (90 - f) * 0.4 : 0) + 6 * Math.random(); });
+        slots[p.uid] = m;
+      }
+      emit("fxMeters", { channel: wc.id, slots });
+    }
   }, 50);
+  let fxWatch = "";
+  const defaultsOf = (spec) => Object.fromEntries(spec.params.map((p) => [p.id, p.def]));
+  import("./builtins.preview.js").then((m) => { // preview only: specs exported by the engine test (absent in the app)
+    const list = m.default;
+    if (!list) return;
+    st.builtins = list;
+    st.plugins = [...list.map((b) => ({ id: b.id, name: b.name, vendor: "Jimmy Mixer", category: b.id === "builtin:eq" ? "Fx|EQ" : "Fx|Dynamics", file: "Built in", builtin: true })), ...st.plugins];
+    const mic = model.channels[0], preset = (id, name) => ({ ...defaultsOf(list.find((b) => b.id === id)), ...((list.find((b) => b.id === id).presets.find((p) => p.name === name) || {}).params || {}) });
+    mic.plugins = [mic.plugins[0],
+      { uid: "fx-eq", pluginId: "builtin:eq", name: "EQ", bypass: false, builtin: true, params: preset("builtin:eq", "Voice: clean and clear") },
+      { uid: "fx-comp", pluginId: "builtin:comp", name: "Compressor", bypass: false, builtin: true, params: preset("builtin:comp", "Voice: podcast") },
+      { uid: "fx-gate", pluginId: "builtin:gate", name: "Gate", bypass: false, builtin: true, params: preset("builtin:gate", "Voice: home studio") },
+      { uid: "fx-lim", pluginId: "builtin:limiter", name: "Limiter", bypass: false, builtin: true, latencyMs: 95 / 48, params: preset("builtin:limiter", "Streaming safe (-1 dB)") }];
+    emit("state", st);
+  }).catch(() => {});
   return {
     on(e, f) { (listeners[e] = listeners[e] || []).push(f); if (e === "state") setTimeout(() => f(st), 0); },
     async call(r) {
@@ -1085,13 +1150,15 @@ const mock = (() => {
         case "plugin.rename": { const [cc, i] = findFx(r.uid); if (cc) cc.plugins[i].name = r.newName; break; }
         case "plugin.remove": { const [cc, i] = findFx(r.uid); if (cc) cc.plugins.splice(i, 1); break; }
         case "plugin.move": { const [cc, i] = findFx(r.uid); if (cc) { const [p] = cc.plugins.splice(i, 1); cc.plugins.splice(r.index, 0, p); } break; }
-        case "plugin.add": { const cc = find(r.channel); const p = st.plugins.find((x) => x.id === r.pluginId); cc.plugins.splice(r.index ?? cc.plugins.length, 0, { uid: "fx-" + Math.random().toString(16).slice(2, 8), pluginId: p.id, name: p.name, bypass: false }); break; }
+        case "plugin.add": { const cc = find(r.channel); const p = st.plugins.find((x) => x.id === r.pluginId); const uid = "fx-" + Math.random().toString(16).slice(2, 8); const spec = (st.builtins || []).find((b) => b.id === p.id); cc.plugins.splice(r.index ?? cc.plugins.length, 0, { uid, pluginId: p.id, name: p.name, bypass: false, ...(spec ? { builtin: true, params: defaultsOf(spec) } : {}) }); emit("state", st); return { ok: true, uid }; }
         case "chain.bypass": { const cc = find(r.channel); const off = !cc.plugins.every((p) => p.bypass); cc.plugins.forEach((p) => (p.bypass = off)); break; }
         case "chain.copy": { const a = find(r.from), b = find(r.to); if (r.mode === "replace") b.plugins = []; b.plugins.push(...a.plugins.map((p) => ({ ...p, uid: "fx-" + Math.random().toString(16).slice(2, 8) }))); break; }
         case "channel.update": { const { cmd, id, ...rest } = r; Object.assign(c, rest); break; }
         case "channel.move": { const i = model.channels.findIndex((x) => x.id === r.id); const [x] = model.channels.splice(i, 1); model.channels.splice(r.index, 0, x); break; }
         case "preset.apply": model.activePreset = r.id; st.presetModified = false; break;
         case "plugin.editor": return { ok: false, error: "Plugin windows only open in the app." };
+        case "fx.watch": fxWatch = r.channel; return { ok: true };
+        case "fx.set": { const [cc, i] = findFx(r.uid); if (cc) Object.assign(cc.plugins[i].params, r.params); break; }
         case "chain.reload": { const c = model.channels.find((x) => x.id === r.channel); c.plugins.forEach((p) => { if (p.uid === c.fxCulprit) { p.bypass = true; p.error = "Switched off after it crashed. Turn it on to try it again."; } else delete p.error; }); delete c.fxCrashed; delete c.fxCulprit; break; }
         default: return { ok: true };
       }
@@ -1103,6 +1170,10 @@ const mock = (() => {
 
 // ============================================================================ boot
 on("state", (v) => { S = v; render(); });
+on("fxMeters", (d) => {
+  if (!d || d.channel !== watched || !d.slots) return;
+  for (const [uid, m] of Object.entries(d.slots)) { const ed = editors.get(uid); if (ed) ed.meters(m); }
+});
 on("profile", (d) => {
   if (!d.ok) return toast(d.error || "That didn't work.", true);
   toast(d.action === "export" ? `Saved ${d.file}` : `Imported ${d.file}`);
