@@ -91,6 +91,10 @@ export function createEditor(spec, plugin, ui) {
     return cell;
   }
 
+  /** A labelled group of knobs in fixed slots (see the layout rules in app.css). */
+  function group(title, ...cells) { return h("section", { class: "kgroup" }, h("h4", { text: title }), h("div", { class: "kslots" }, ...cells)); }
+  const groups = (...gs) => h("div", { class: "kgroups" }, ...gs);
+
   // ---- header: presets ----------------------------------------------------------------------
   function header(extra) {
     const opts = [{ value: "", text: "Presets" }, ...spec.presets.map((p, i) => ({ value: String(i), text: p.name }))];
@@ -338,9 +342,12 @@ export function createEditor(spec, plugin, ui) {
       gainRow.classList.toggle("off", !hasGain(t));
       qRow.classList.toggle("off", (t === 3 || t === 4) && Math.round(P[`b${sel}slope`]) !== 0);
     });
+    const bandTitle = h("h4");
+    redrawers.push(() => { bandTitle.textContent = `Band ${sel}: ${TYPE_TEXT[Math.round(P[`b${sel}type`])]}`; });
+    const bandGroup = h("section", { class: "kgroup" }, bandTitle, h("div", { class: "kslots" }, control(bandId("freq"), "Frequency", bandColor), gainRow, qRow));
     const bandBox = h("div", { class: "fxband" },
       h("div", { class: "fxopts" }, control(bandId("on"), "On"), control(bandId("type"), "Type"), slopeRow),
-      h("div", { class: "fxknobs" }, control(bandId("freq"), "Frequency", bandColor), gainRow, qRow, h("i", { class: "kdiv" }), control("output", "Output")));
+      groups(bandGroup, group("Output", control("output", "Level"))));
     const hint = h("p", { class: "fxhint", text: "Drag a point: frequency and gain. Scroll: width (Q). Double-click: add or remove a band. Shift: fine." });
     el = h("div", { class: "fxed eq" }, header(), graph.box, chips, bandBox, hint);
     // analyzer smoothing
@@ -410,11 +417,14 @@ export function createEditor(spec, plugin, ui) {
     const meters = h("div", { class: "fxmeters" }, meterBar("In", "in"), meterBar("GR", "gr"), meterBar("Out", "out"));
     const ids = comp ? ["thresh", "ratio", "knee", "attack", "release", "auto", "makeup", "mix", "schpf"] : ["thresh", "hyst", "range", "attack", "hold", "release", "schpf"];
     const cells = Object.fromEntries(ids.map((id) => [id, control(id)]));
-    const grid = h("div", { class: "fxknobs" }, ...ids.filter((id) => id !== "auto").map((id) => cells[id]));
+    // signal flow: what it listens to -> how it reacts -> what comes out
+    const grid = comp
+      ? groups(group("Detection", cells.schpf, cells.thresh, cells.ratio, cells.knee), group("Timing", cells.attack, cells.release), group("Output", cells.makeup, cells.mix))
+      : groups(group("Detection", cells.schpf, cells.thresh, cells.hyst), group("Timing", cells.attack, cells.hold, cells.release), group("Closed level", cells.range));
     if (comp) redrawers.push(() => cells.makeup.classList.toggle("off", P.auto > 0.5));
     const state = !comp ? h("span", { class: "gatestate" }) : null;
     if (state) meterBars.push(() => { state.textContent = M.gate > 0.5 ? "Open" : "Closed"; state.classList.toggle("open", M.gate > 0.5); });
-    el = h("div", { class: "fxed dyn" }, header(state), h("div", { class: "dynrow" }, curve.box, meters), grid, comp ? h("div", { class: "fxopts" }, cells.auto) : null,
+    el = h("div", { class: "fxed dyn" }, header(state), comp ? h("div", { class: "fxopts" }, cells.auto) : null, h("div", { class: "dynrow" }, curve.box, meters), grid,
       h("p", { class: "fxhint", text: comp ? "The dot shows your input level on the curve. Auto make-up keeps a -18 dB voice at -18 dB." : "Opens above the threshold, closes below the dotted line. Range is how quiet it gets when closed." }));
     var onMeters = () => curve.paint();
   }
@@ -422,7 +432,7 @@ export function createEditor(spec, plugin, ui) {
   // ============================================================================ Limiter
   else {
     const meters = h("div", { class: "fxmeters" }, meterBar("In", "in"), meterBar("GR", "gr"), meterBar("Out", "out"));
-    const grid = h("div", { class: "fxknobs" }, ...spec.params.map((p) => control(p.id)));
+    const grid = groups(group("Level", control("drive"), control("ceiling")), group("Timing", control("release")));
     el = h("div", { class: "fxed lim" }, header(h("span", { class: "fxnote", text: "2 ms look-ahead" })), h("div", { class: "dynrow" }, meters, grid),
       h("p", { class: "fxhint", text: "Nothing gets past the ceiling. -1 dB leaves room for streaming encoders." }));
     var onMeters = () => {};
