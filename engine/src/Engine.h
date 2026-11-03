@@ -1,0 +1,123 @@
+#pragma once
+// The brain: owns the settings (Model), the audio core, every device stream, the plugins and presets.
+// Everything here runs on the message thread except the audio callbacks it hands to the streams.
+// The UI and the Stream Deck pipe both talk to it through command(), which validates every field.
+
+#include <JuceHeader.h>
+
+#include <map>
+
+#include "AudioCore.h"
+#include "Model.h"
+#include "PluginHost.h"
+#include "win/WinAudio.h"
+
+namespace jm {
+
+class Engine : private juce::Timer {
+public:
+    enum class Origin { Ui, Pipe };
+
+    Engine();
+    ~Engine() override;
+
+    void start();
+    void shutdown();
+
+    /** Run one command ({"cmd": "...", ...}); always returns {"ok": bool, ...}. Message thread only. */
+    juce::var command(const juce::var& req, Origin origin);
+
+    /** UI hooks */
+    std::function<void(const juce::String& event, const juce::var& data)> emit;
+    std::function<void()> showWindow;
+    void setMetersWanted(bool on) { metersWanted = on; }
+
+    juce::var view();
+    juce::File dataDir() const { return dir; }
+
+private:
+    struct AppInfo {
+        uint32_t pid = 0;
+        juce::String exe, display, channel;
+        bool active = false;
+    };
+    struct SourceEntry {
+        std::shared_ptr<Source> src;
+        std::unique_ptr<win::CaptureStream> stream;
+        juce::String channel, descriptor;
+        uint32_t retryAt = 0, backoff = 1000;
+        uint32_t missingSince = 0;
+        juce::String error;
+    };
+
+    void timerCallback() override;
+
+    // structure
+    void syncAll();
+    void syncPlugins();
+    void syncSources();
+    void rebuildGraph();
+    void applyLevels();
+    void openOutputs();
+    void closeOutputs();
+    void startNullClock();
+    void pollSessions();
+    void checkStreams();
+    bool openStream(SourceEntry& e, const juce::String& key);
+    uint32_t sourceTarget() const;
+
+    // persistence
+    void load();
+    void markDirty();
+    void saveNow();
+    void loadPresets();
+    void savePresets();
+    Model withPluginStates() const;
+    bool presetMatches() const;
+
+    void changed(bool structural);
+    juce::String labelMute(const ChannelModel& c, int mix) const;
+
+    // commands
+    juce::var cmdChannelAdd(const juce::var& r);
+    juce::var cmdChannelUpdate(const juce::var& r);
+    juce::var cmdLevel(const juce::var& r, bool mute);
+    juce::var cmdAppAssign(const juce::String& exe, const juce::String& channel);
+    juce::var cmdAppCycle(const juce::String& exe);
+    juce::var cmdPlugin(const juce::String& cmd, const juce::var& r);
+    juce::var cmdPreset(const juce::String& cmd, const juce::var& r);
+    juce::var cmdSetDevice(const juce::var& r);
+    juce::var cmdStatus(const juce::var& r);
+
+    juce::File dir;
+    Model model;
+    std::vector<Preset> presets;
+    std::unique_ptr<PluginHost> host;
+    AudioCore core;
+
+    std::map<juce::String, std::shared_ptr<ChannelRt>> rts;
+    std::map<juce::String, std::shared_ptr<PluginSlot>> slots;            // by uid
+    std::map<juce::String, std::unique_ptr<PluginWindow>> windows;        // by uid
+    std::map<juce::String, std::unique_ptr<juce::AudioProcessorListener>> listeners;
+    std::map<juce::String, juce::String> slotErrors;                      // uid -> load error
+    std::map<juce::String, SourceEntry> sources;                          // by key
+    std::vector<AppInfo> apps;
+    bool perAppSupported = true;
+
+    std::unique_ptr<win::RenderStream> monitorOut, streamOut;
+    juce::String monitorErr, streamErr, monitorDevUsed;
+    std::unique_ptr<std::thread> nullClock;
+    std::atomic<bool> nullClockQuit{false};
+    uint32_t outputsRetryAt = 0;
+    std::unique_ptr<win::DeviceWatcher> watcher;
+    std::atomic<bool> devicesChanged{false};
+
+    std::atomic<bool> dirty{false};
+    uint32_t dirtySince = 0;
+    bool stateQueued = false;
+    uint32_t lastState = 0, lastPoll = 0, lastHealth = 0;
+    bool metersWanted = false;
+    bool started = false;
+};
+
+} // namespace jm

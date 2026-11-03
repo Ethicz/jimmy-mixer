@@ -1,0 +1,123 @@
+#include "MainWindow.h"
+
+#include "BinaryData.h"
+
+namespace jm {
+
+namespace {
+
+std::optional<juce::WebBrowserComponent::Resource> resource(const juce::String& url) {
+    // Only files compiled into the .exe are ever served. Unknown paths get nothing.
+    static const std::map<juce::String, std::pair<const char*, const char*>> files{
+        {"/", {"index_html", "text/html"}},
+        {"/index.html", {"index_html", "text/html"}},
+        {"/app.js", {"app_js", "text/javascript"}},
+        {"/app.css", {"app_css", "text/css"}},
+    };
+    const juce::String path = url.upToFirstOccurrenceOf("?", false, false);
+    const auto it = files.find(path);
+    if (it == files.end()) return std::nullopt;
+    int size = 0;
+    const char* data = BinaryData::getNamedResource(it->second.first, size);
+    if (!data) return std::nullopt;
+    juce::WebBrowserComponent::Resource r;
+    r.data.resize(size_t(size));
+    std::memcpy(r.data.data(), data, size_t(size));
+    r.mimeType = it->second.second;
+    return r;
+}
+
+juce::Image trayImage() {
+    juce::Image img(juce::Image::ARGB, 64, 64, true);
+    juce::Graphics g(img);
+    g.setColour(juce::Colour(0xff7c5cff));
+    g.fillRoundedRectangle(2, 2, 60, 60, 14);
+    g.setColour(juce::Colours::white);
+    const float heights[] = {22, 38, 30, 44};
+    for (int i = 0; i < 4; ++i) g.fillRoundedRectangle(12.0f + i * 11.0f, 52.0f - heights[i], 7.0f, heights[i], 3.0f);
+    return img;
+}
+
+} // namespace
+
+class MixerBrowser : public juce::WebBrowserComponent {
+public:
+    using juce::WebBrowserComponent::WebBrowserComponent;
+    bool pageAboutToLoad(const juce::String& url) override {
+        // Never navigate anywhere except our own embedded page.
+        return url.startsWith(getResourceProviderRoot());
+    }
+    void newWindowAttemptingToLoad(const juce::String&) override {}
+};
+
+MainWindow::MainWindow(Engine& e)
+    : juce::DocumentWindow("Jimmy Mixer", juce::Colour(0xff0f0f13), juce::DocumentWindow::allButtons), engine(e) {
+    using Options = juce::WebBrowserComponent::Options;
+    auto opts = Options()
+                    .withBackend(Options::Backend::webview2)
+                    .withWinWebView2Options(Options::WinWebView2()
+                                                .withUserDataFolder(engine.dataDir().getChildFile("webview"))
+                                                .withStatusBarDisabled()
+                                                .withBuiltInErrorPageDisabled()
+                                                .withBackgroundColour(juce::Colour(0xff0f0f13)))
+                    .withNativeIntegrationEnabled()
+                    .withKeepPageLoadedWhenBrowserIsHidden()
+                    .withResourceProvider([](const juce::String& url) { return resource(url); })
+                    .withNativeFunction("jm", [this](const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion done) {
+                        juce::var req = args.isEmpty() ? juce::var() : args[0];
+                        if (req.isString() && req.toString().length() < 1024 * 1024) req = juce::JSON::parse(req.toString());
+                        done(engine.command(req, Engine::Origin::Ui));
+                    });
+    browser = std::make_unique<MixerBrowser>(opts);
+    setUsingNativeTitleBar(true);
+    setContentNonOwned(browser.get(), false);
+    setResizable(true, false);
+    setResizeLimits(960, 620, 10000, 10000);
+    centreWithSize(1360, 860);
+
+    engine.emit = [this](const juce::String& ev, const juce::var& data) {
+        if (browser && isVisible()) browser->emitEventIfBrowserIsVisible(ev, data);
+    };
+    browser->goToURL(juce::WebBrowserComponent::getResourceProviderRoot());
+}
+
+MainWindow::~MainWindow() {
+    engine.emit = nullptr;
+    clearContentComponent();
+    browser.reset();
+}
+
+void MainWindow::closeButtonPressed() {
+    engine.setMetersWanted(false);
+    setVisible(false);
+}
+
+void MainWindow::showAndFocus() {
+    setVisible(true);
+    setMinimised(false);
+    toFront(true);
+    if (browser) browser->emitEventIfBrowserIsVisible("state", engine.view());
+}
+
+TrayIcon::TrayIcon(std::function<void()> open) : onOpen(std::move(open)) {
+    const auto img = trayImage();
+    setIconImage(img, img);
+    setIconTooltip("Jimmy Mixer");
+}
+
+void TrayIcon::mouseDown(const juce::MouseEvent& e) {
+    if (!e.mods.isPopupMenu()) {
+        if (onOpen) onOpen();
+        return;
+    }
+    juce::PopupMenu m;
+    m.addItem(1, "Open Jimmy Mixer");
+    m.addSeparator();
+    m.addItem(2, "Quit");
+    m.showMenuAsync(juce::PopupMenu::Options(), [this](int r) {
+        if (r == 1 && onOpen) onOpen();
+        if (r == 2) juce::JUCEApplication::getInstance()->systemRequestedQuit();
+    });
+}
+
+} // namespace jm

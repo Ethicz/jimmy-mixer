@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <!-- Everything is served from inside JimmyMixer.exe. Nothing may load from, or talk to, the network. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Jimmy Mixer</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><span class="logo" aria-hidden="true"></span><span>Jimmy Mixer</span></div>
+    <div class="presets" id="presets"></div>
+    <div class="top-right">
+      <div class="pills" id="pills"></div>
+      <button class="icon-btn" id="settingsBtn" title="Settings" aria-label="Settings"></button>
+    </div>
+  </header>
+
+  <main class="board">
+    <section class="strips" id="strips" aria-label="Channels"></section>
+    <section class="masters" id="masters" aria-label="Mixes"></section>
+  </main>
+
+  <div class="banner hidden" id="banner" role="status"></div>
+  <aside class="drawer hidden" id="drawer" aria-label="Effects"></aside>
+  <div class="modal-back hidden" id="modalBack"><div class="modal" id="modal" role="dialog" aria-modal="true"></div></div>
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,73 @@
+# Jimmy Mixer installer (per-user, no admin).
+#  1. Checks every file against SHA256SUMS.txt from the build, refuses to continue on any mismatch
+#  2. Copies the app to %LOCALAPPDATA%\Programs\JimmyMixer
+#  3. Adds Start menu + desktop shortcuts and starts it with Windows (in the tray)
+#  4. Launches it
+# Run with -Uninstall to remove it (your settings stay in %LOCALAPPDATA%\JimmyMixer unless you add -Purge).
+param([switch]$Uninstall, [switch]$Purge, [switch]$NoAutostart)
+$ErrorActionPreference = 'Stop'
+$here    = Split-Path -Parent $MyInvocation.MyCommand.Path
+$dest    = Join-Path $env:LOCALAPPDATA 'Programs\JimmyMixer'
+$data    = Join-Path $env:LOCALAPPDATA 'JimmyMixer'
+$runKey  = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$startLnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'Jimmy Mixer.lnk'
+$deskLnk  = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Jimmy Mixer.lnk'
+
+function Step($n, $text) { Write-Host ""; Write-Host "[$n] $text" -ForegroundColor Cyan }
+function Stop-Mixer {
+    Get-Process JimmyMixer -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dest*" } | ForEach-Object {
+        $_.CloseMainWindow() | Out-Null; Start-Sleep -Milliseconds 800
+        if (-not $_.HasExited) { $_.Kill() }
+    }
+}
+
+if ($Uninstall) {
+    Step 1 'Stopping Jimmy Mixer'; Stop-Mixer
+    Step 2 'Removing files and shortcuts'
+    Remove-ItemProperty -Path $runKey -Name JimmyMixer -ErrorAction SilentlyContinue
+    Remove-Item $startLnk, $deskLnk -ErrorAction SilentlyContinue
+    Remove-Item $dest -Recurse -Force -ErrorAction SilentlyContinue
+    if ($Purge) { Remove-Item $data -Recurse -Force -ErrorAction SilentlyContinue; Write-Host '    Settings and presets removed too.' }
+    Write-Host ''; Write-Host 'Jimmy Mixer is uninstalled.' -ForegroundColor Green
+    exit 0
+}
+
+Step 1 'Checking the files are exactly what the build produced'
+$sums = Join-Path $here 'SHA256SUMS.txt'
+if (-not (Test-Path $sums)) { throw 'SHA256SUMS.txt is missing. Download the whole build folder again.' }
+$files = @('JimmyMixer.exe', 'jmctl.exe')
+$expected = @{}
+foreach ($line in Get-Content $sums) { if ($line -match '^([0-9A-Fa-f]{64})\s+(\S+)$') { $expected[$Matches[2]] = $Matches[1].ToUpper() } }
+foreach ($f in $files) {
+    $p = Join-Path $here $f
+    if (-not (Test-Path $p)) { throw "$f is missing." }
+    $actual = (Get-FileHash $p -Algorithm SHA256).Hash.ToUpper()
+    if ($expected[$f] -ne $actual) { throw "$f does not match its checksum. Don't run it; download the build again." }
+    Write-Host "    $f  OK"
+}
+
+Step 2 "Copying to $dest"
+Stop-Mixer
+New-Item -ItemType Directory -Force -Path $dest | Out-Null
+foreach ($f in $files) {
+    Copy-Item (Join-Path $here $f) $dest -Force
+    Unblock-File (Join-Path $dest $f)   # checksum verified above, so clear the "downloaded from the internet" flag
+}
+Copy-Item $MyInvocation.MyCommand.Path (Join-Path $dest 'Install-JimmyMixer.ps1') -Force   # kept for -Uninstall
+
+Step 3 'Adding shortcuts'
+$exe = Join-Path $dest 'JimmyMixer.exe'
+$shell = New-Object -ComObject WScript.Shell
+foreach ($lnk in @($startLnk, $deskLnk)) {
+    $s = $shell.CreateShortcut($lnk); $s.TargetPath = $exe; $s.WorkingDirectory = $dest; $s.Description = 'Jimmy Mixer'; $s.Save()
+}
+if (-not $NoAutostart) {
+    Set-ItemProperty -Path $runKey -Name JimmyMixer -Value "`"$exe`" --hidden"
+    Write-Host '    Starts with Windows (in the tray). Turn this off in Settings any time.'
+}
+
+Step 4 'Starting Jimmy Mixer'
+Start-Process $exe -WorkingDirectory $dest
+Write-Host ''
+Write-Host 'Done. The setup guide opens in the mixer window.' -ForegroundColor Green
+Write-Host "Stream Deck / Companion helper: $(Join-Path $dest 'jmctl.exe')"

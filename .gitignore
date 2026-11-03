@@ -1,0 +1,5 @@
+build/
+dist/
+pkgs/
+.vs/
+*.user

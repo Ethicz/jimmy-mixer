@@ -1,0 +1,1060 @@
+#include "Engine.h"
+
+#include <chrono>
+#include <set>
+#include <unordered_map>
+
+namespace jm {
+
+using juce::String;
+using juce::var;
+
+namespace {
+
+uint32_t nowMs() { return juce::Time::getMillisecondCounter(); }
+
+var ok(var extra = {}) {
+    auto* o = extra.getDynamicObject();
+    if (!o) {
+        o = new juce::DynamicObject();
+        extra = var(o);
+    }
+    o->setProperty("ok", true);
+    return extra;
+}
+
+var okLabel(const String& label) {
+    auto* o = new juce::DynamicObject();
+    o->setProperty("ok", true);
+    o->setProperty("label", label);
+    return var(o);
+}
+
+var fail(const String& msg) {
+    auto* o = new juce::DynamicObject();
+    o->setProperty("ok", false);
+    o->setProperty("error", msg);
+    return var(o);
+}
+
+String dbLabel(float db) { return (db > 0 ? "+" : "") + String(db, 1) + " dB"; }
+
+std::wstring w(const String& s) { return win::widen(s.toStdString()); }
+String s(const std::wstring& x) { return String(juce::CharPointer_UTF8(win::narrow(x).c_str())); }
+
+/** Optional number field: true if present and finite. */
+bool num(const var& r, const char* k, double& out) {
+    if (!r.hasProperty(k)) return false;
+    const var v = r[k];
+    if (!(v.isDouble() || v.isInt() || v.isInt64() || v.isString())) return false;
+    out = double(v);
+    return std::isfinite(out);
+}
+
+bool flag(const var& r, const char* k, bool& out) {
+    if (!r.hasProperty(k)) return false;
+    const var v = r[k];
+    if (v.isBool() || v.isInt()) {
+        out = bool(v);
+        return true;
+    }
+    const String t = v.toString();
+    if (t == "on" || t == "true" || t == "1") return out = true, true;
+    if (t == "off" || t == "false" || t == "0") return out = false, true;
+    return false;
+}
+
+const juce::StringArray kPipeAllowed{"channel.level", "channel.mute", "master.level", "master.mute", "app.assign", "app.cycle",
+                                     "plugin.bypass", "plugin.editor", "preset.apply", "window.show", "status"};
+
+struct DirtyListener final : juce::AudioProcessorListener {
+    explicit DirtyListener(std::atomic<bool>& d) : dirty(d) {}
+    void audioProcessorParameterChanged(juce::AudioProcessor*, int, float) override { dirty = true; }
+    void audioProcessorChanged(juce::AudioProcessor*, const ChangeDetails& d) override {
+        if (d.parameterInfoChanged || d.programChanged || d.nonParameterStateChanged) dirty = true;
+    }
+    std::atomic<bool>& dirty;
+};
+
+} // namespace
+
+// =============================================================================================
+Engine::Engine() {
+#if JUCE_WINDOWS
+    dir = juce::File::getSpecialLocation(juce::File::windowsLocalAppData).getChildFile("JimmyMixer");
+#else
+    dir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("JimmyMixer");
+#endif
+    dir.createDirectory();
+    host = std::make_unique<PluginHost>(dir);
+}
+
+Engine::~Engine() { shutdown(); }
+
+void Engine::start() {
+    load();
+    loadPresets();
+    watcher = std::make_unique<win::DeviceWatcher>([this] { devicesChanged = true; });
+    openOutputs();
+    pollSessions();
+    syncAll();
+    started = true;
+    startTimerHz(30);
+    if (host->known.getNumTypes() == 0) host->scan(model.pluginFolders, [this](int, int) { changed(false); });
+}
+
+void Engine::shutdown() {
+    if (!started) return;
+    started = false;
+    stopTimer();
+    if (dirty) saveNow();
+    windows.clear();
+    closeOutputs();
+    sources.clear(); // joins capture threads
+    watcher.reset();
+}
+
+uint32_t Engine::sourceTarget() const {
+    static const uint32_t t[] = {720, 1200, 2400};
+    return t[juce::jlimit(0, 2, model.latency)];
+}
+
+// ---- structure -------------------------------------------------------------------------------
+void Engine::syncAll() {
+    syncPlugins();
+    syncSources();
+    rebuildGraph();
+    applyLevels();
+}
+
+void Engine::syncPlugins() {
+    std::set<String> wanted;
+    for (auto& c : model.channels)
+        for (auto& p : c.plugins) {
+            wanted.insert(p.uid);
+            auto it = slots.find(p.uid);
+            if (it != slots.end() && it->second->pluginId == p.pluginId) continue;
+            String err;
+            auto slot = host->create(p.pluginId, err);
+            if (!slot) {
+                slotErrors[p.uid] = err;
+                if (it != slots.end()) slots.erase(it);
+                continue;
+            }
+            slot->uid = p.uid;
+            if (p.name.isEmpty()) p.name = slot->name;
+            PluginHost::loadState(*slot->instance, p.state);
+            slot->bypass = p.bypass;
+            auto l = std::make_unique<DirtyListener>(dirty);
+            slot->instance->addListener(l.get());
+            listeners[p.uid] = std::move(l);
+            slots[p.uid] = slot;
+            slotErrors.erase(p.uid);
+        }
+    for (auto it = slots.begin(); it != slots.end();) {
+        if (wanted.count(it->first)) {
+            ++it;
+            continue;
+        }
+        windows.erase(it->first);
+        if (auto l = listeners.find(it->first); l != listeners.end()) {
+            it->second->instance->removeListener(l->second.get());
+            listeners.erase(l);
+        }
+        it = slots.erase(it);
+    }
+    for (auto it = slotErrors.begin(); it != slotErrors.end();) it = wanted.count(it->first) ? std::next(it) : slotErrors.erase(it);
+}
+
+bool Engine::openStream(SourceEntry& e, const String& key) {
+    Source* src = e.src.get();
+    auto sink = [src](const float* f, uint32_t n, bool silent) {
+        if (silent) src->ring.writeSilence(n);
+        else src->ring.write(f, n);
+    };
+    const String d = e.descriptor;
+    if (d.startsWith("in:")) e.stream = win::CaptureStream::device(w(d.substring(3)), sink);
+    else if (d.startsWith("lb:")) e.stream = win::CaptureStream::loopback(w(d.substring(3)), sink);
+    else if (d.startsWith("pid:")) e.stream = win::CaptureStream::process(uint32_t(d.substring(4).getLargeIntValue()), sink);
+    juce::ignoreUnused(key);
+    return e.stream != nullptr;
+}
+
+void Engine::syncSources() {
+    std::map<String, std::pair<String, String>> wanted; // key -> (channel, descriptor)
+    for (auto& c : model.channels) {
+        if (c.device.isEmpty()) continue;
+        if (c.kind == Kind::Input) wanted["ch:" + c.id] = {c.id, "in:" + c.device};
+        if (c.kind == Kind::Loopback) wanted["ch:" + c.id] = {c.id, "lb:" + c.device};
+    }
+    if (perAppSupported)
+        for (auto& a : apps)
+            if (a.channel.isNotEmpty()) wanted["pid:" + String(a.pid)] = {a.channel, "pid:" + String(a.pid)};
+
+    for (auto it = sources.begin(); it != sources.end();) it = wanted.count(it->first) ? std::next(it) : sources.erase(it);
+
+    for (auto& [key, cd] : wanted) {
+        auto it = sources.find(key);
+        if (it != sources.end() && it->second.descriptor == cd.second) {
+            it->second.channel = cd.first;
+            continue;
+        }
+        if (it != sources.end()) sources.erase(it);
+        SourceEntry e;
+        e.src = std::make_shared<Source>(key, sourceTarget());
+        e.channel = cd.first;
+        e.descriptor = cd.second;
+        auto& ref = sources[key] = std::move(e);
+        openStream(ref, key);
+    }
+}
+
+void Engine::rebuildGraph() {
+    auto g = std::make_unique<Graph>();
+    std::set<String> ids;
+    for (auto& c : model.channels) {
+        ids.insert(c.id);
+        auto& rt = rts[c.id];
+        if (!rt) rt = std::make_shared<ChannelRt>(c.id);
+        Graph::Chan gc;
+        gc.rt = rt.get();
+        g->keepChannels.push_back(rt);
+        for (auto& [key, e] : sources)
+            if (e.channel == c.id) {
+                gc.sources.push_back(e.src.get());
+                g->keepSources.push_back(e.src);
+            }
+        for (auto& p : c.plugins)
+            if (auto it = slots.find(p.uid); it != slots.end()) {
+                gc.chain.push_back(it->second.get());
+                g->keepPlugins.push_back(it->second);
+            }
+        g->channels.push_back(std::move(gc));
+    }
+    for (auto it = rts.begin(); it != rts.end();) it = ids.count(it->first) ? std::next(it) : rts.erase(it);
+    core.publish(std::move(g));
+}
+
+void Engine::applyLevels() {
+    for (auto& c : model.channels) {
+        if (auto it = rts.find(c.id); it != rts.end()) {
+            it->second->trim = juce::Decibels::decibelsToGain(c.trim);
+            for (int m = 0; m < MixCount; ++m) it->second->gain[m] = dbToGain(c.mix[m].db, c.mix[m].mute);
+        }
+        for (auto& p : c.plugins)
+            if (auto it = slots.find(p.uid); it != slots.end()) it->second->bypass = p.bypass;
+    }
+    for (int m = 0; m < MixCount; ++m) core.setMaster(m, dbToGain(model.master[m].db, model.master[m].mute));
+    core.setClipGuard(model.clipGuard);
+}
+
+void Engine::closeOutputs() {
+    streamOut.reset();
+    core.setStreamEnabled(false);
+    monitorOut.reset();
+    if (nullClock) {
+        nullClockQuit = true;
+        nullClock->join();
+        nullClock.reset();
+    }
+}
+
+void Engine::startNullClock() {
+    if (nullClock) return;
+    nullClockQuit = false;
+    nullClock = std::make_unique<std::thread>([this] {
+        std::vector<float> buf(480 * 2);
+        auto next = std::chrono::steady_clock::now();
+        while (!nullClockQuit) {
+            next += std::chrono::milliseconds(10);
+            core.render(buf.data(), 480);
+            std::this_thread::sleep_until(next);
+        }
+    });
+}
+
+void Engine::openOutputs() {
+    closeOutputs();
+    static const uint32_t bufMs[] = {10, 20, 40};
+    const uint32_t ms = bufMs[juce::jlimit(0, 2, model.latency)];
+    monitorErr = streamErr = {};
+
+    String mon = model.monitor.isNotEmpty() ? model.monitor : s(win::defaultDevice(false));
+    if (mon.isNotEmpty() && mon == model.sink) {
+        monitorErr = "Your Monitor output can't be the same device apps play into. Pick a different one.";
+        mon = {};
+    }
+    monitorDevUsed = mon;
+    if (mon.isNotEmpty()) monitorOut = win::RenderStream::open(w(mon), [this](float* o, uint32_t n) { core.render(o, n); }, ms);
+    else {
+        startNullClock(); // no headphones: keep the clock ticking so the stream mix still works
+    }
+
+    if (model.stream.isNotEmpty()) {
+        if (model.stream == model.sink) streamErr = "The Stream output can't be the device apps play into.";
+        else if (model.stream == mon) streamErr = "The Stream output can't be your Monitor output.";
+        else {
+            core.streamTargetFrames = sourceTarget();
+            core.streamReader.setTarget(core.streamTargetFrames);
+            streamOut = win::RenderStream::open(w(model.stream), [this](float* o, uint32_t n) { core.streamReader.pull(o, n); }, ms);
+            core.setStreamEnabled(true);
+        }
+    }
+    outputsRetryAt = 0;
+}
+
+void Engine::pollSessions() {
+    std::vector<AppInfo> next;
+    if (model.sink.isNotEmpty()) {
+        const auto sessions = win::listSessions(w(model.sink));
+        std::unordered_map<uint32_t, uint32_t> parent;
+        for (auto& [p, pp] : win::processParents()) parent[p] = pp;
+        std::set<uint32_t> pids;
+        for (auto& ss : sessions) pids.insert(ss.pid);
+        for (auto& ss : sessions) {
+            // Skip a session whose parent process also has one: capturing the parent's tree already includes it.
+            bool covered = false;
+            uint32_t p = ss.pid;
+            for (int depth = 0; depth < 8 && !covered; ++depth) {
+                auto it = parent.find(p);
+                if (it == parent.end() || it->second == 0 || it->second == p) break;
+                p = it->second;
+                covered = pids.count(p) > 0;
+            }
+            if (covered) continue;
+            AppInfo a;
+            a.pid = ss.pid;
+            a.exe = cleanExe(s(ss.exe));
+            if (a.exe.isEmpty()) continue;
+            a.display = cleanName(s(ss.display));
+            a.active = ss.active;
+            a.channel = model.channelForApp(a.exe);
+            next.push_back(std::move(a));
+        }
+        std::sort(next.begin(), next.end(), [](const AppInfo& x, const AppInfo& y) { return x.exe < y.exe; });
+    }
+    auto sig = [](const std::vector<AppInfo>& v, bool withActive) {
+        String out;
+        for (auto& a : v) out << String(a.pid) << a.channel << (withActive && a.active ? "*" : "") << ";";
+        return out;
+    };
+    const bool structural = sig(next, false) != sig(apps, false);
+    const bool cosmetic = sig(next, true) != sig(apps, true);
+    apps = std::move(next);
+    if (structural && started) {
+        syncSources();
+        rebuildGraph();
+    }
+    if (cosmetic) stateQueued = true;
+}
+
+void Engine::checkStreams() {
+    const uint32_t now = nowMs();
+    bool any = false;
+    for (auto& [key, e] : sources) {
+        if (e.stream && e.stream->failed()) {
+            e.error = String(e.stream->error());
+            e.stream.reset();
+            e.retryAt = now + e.backoff;
+            e.backoff = std::min<uint32_t>(e.backoff * 2, 30000);
+            if (e.descriptor.startsWith("pid:") && (e.error.contains("0x80004001") || e.error.contains("0x80070057") || e.error.contains("0x80040154")))
+                perAppSupported = false; // this Windows build has no per-app capture
+            any = true;
+        } else if (!e.stream && now >= e.retryAt) {
+            openStream(e, key);
+        } else if (e.stream && e.stream->running() && e.error.isNotEmpty()) {
+            e.error = {};
+            e.backoff = 1000;
+            any = true;
+        }
+    }
+    const bool monFailed = monitorOut && monitorOut->failed();
+    const bool strFailed = streamOut && streamOut->failed();
+    if (monFailed || strFailed) {
+        if (monFailed) monitorErr = String(monitorOut->error());
+        if (strFailed) streamErr = String(streamOut->error());
+        outputsRetryAt = now + 3000;
+        if (monFailed) { // keep audio moving while we wait for the device to come back
+            monitorOut.reset();
+            startNullClock();
+        }
+        if (strFailed) {
+            streamOut.reset();
+            core.setStreamEnabled(false);
+        }
+        any = true;
+    }
+    if (outputsRetryAt && now >= outputsRetryAt) openOutputs();
+    if (any) stateQueued = true;
+}
+
+// ---- timer -----------------------------------------------------------------------------------
+void Engine::timerCallback() {
+    const uint32_t now = nowMs();
+    core.collectGarbage();
+
+    if (metersWanted && emit) {
+        auto* m = new juce::DynamicObject();
+        auto* ch = new juce::DynamicObject();
+        for (auto& [id, rt] : rts) {
+            juce::Array<var> v;
+            v.add(rt->peakIn.take());
+            v.add(rt->peakOut[Monitor].take());
+            v.add(rt->peakOut[Stream].take());
+            ch->setProperty(id, v);
+        }
+        m->setProperty("ch", var(ch));
+        juce::Array<var> master;
+        master.add(core.takeMasterPeak(Monitor));
+        master.add(core.takeMasterPeak(Stream));
+        m->setProperty("master", master);
+        emit("meters", var(m));
+    }
+    if (now - lastPoll >= 1000) {
+        lastPoll = now;
+        pollSessions();
+    }
+    if (now - lastHealth >= 1000) {
+        lastHealth = now;
+        checkStreams();
+    }
+    if (devicesChanged.exchange(false)) {
+        if (model.monitor.isEmpty() && monitorDevUsed != s(win::defaultDevice(false))) openOutputs(); // "default" moved
+        for (auto& [key, e] : sources) e.retryAt = 0;
+        stateQueued = true;
+    }
+    if (dirty) {
+        if (dirtySince == 0) dirtySince = now;
+        else if (now - dirtySince > 2000) saveNow();
+    }
+    if (stateQueued && emit && now - lastState >= 100) {
+        stateQueued = false;
+        lastState = now;
+        emit("state", view());
+    }
+}
+
+void Engine::changed(bool structural) {
+    if (structural) syncAll();
+    else applyLevels();
+    dirty = true;
+    stateQueued = true;
+}
+
+// ---- persistence -----------------------------------------------------------------------------
+void Engine::load() {
+    const juce::File f = dir.getChildFile("state.json");
+    if (f.existsAsFile() && f.getSize() < 64 * 1024 * 1024) model = modelFromVar(juce::JSON::parse(f));
+    else {
+        model = defaultModel();
+        if (auto* mic = model.find("mic")) mic->device = s(win::defaultDevice(true));
+    }
+}
+
+Model Engine::withPluginStates() const {
+    Model m = model;
+    for (auto& c : m.channels)
+        for (auto& p : c.plugins)
+            if (auto it = slots.find(p.uid); it != slots.end() && it->second->instance) p.state = PluginHost::saveState(*it->second->instance);
+    return m;
+}
+
+void Engine::saveNow() {
+    dirty = false;
+    dirtySince = 0;
+    const String json = juce::JSON::toString(toVar(withPluginStates(), true), true);
+    dir.getChildFile("state.json").replaceWithText(json, false, false, "\n");
+}
+
+void Engine::loadPresets() {
+    presets.clear();
+    const juce::File f = dir.getChildFile("presets.json");
+    if (!f.existsAsFile() || f.getSize() > 256 * 1024 * 1024) return;
+    if (auto* arr = juce::JSON::parse(f).getArray())
+        for (auto& v : *arr) {
+            Preset p;
+            if (presetFromVar(v, p) && int(presets.size()) < limits::maxPresets) presets.push_back(std::move(p));
+        }
+}
+
+void Engine::savePresets() {
+    juce::Array<var> arr;
+    for (auto& p : presets) arr.add(toVar(p, true));
+    dir.getChildFile("presets.json").replaceWithText(juce::JSON::toString(var(arr), true), false, false, "\n");
+}
+
+bool Engine::presetMatches() const {
+    const Preset* p = nullptr;
+    for (auto& x : presets)
+        if (x.id == model.activePreset) p = &x;
+    if (!p || p->channels.size() != model.channels.size()) return false;
+    for (int m = 0; m < MixCount; ++m)
+        if (p->master[m].db != model.master[m].db || p->master[m].mute != model.master[m].mute) return false;
+    for (size_t i = 0; i < model.channels.size(); ++i) {
+        const auto& a = model.channels[i];
+        const auto& b = p->channels[i];
+        if (a.id != b.id || a.trim != b.trim || a.apps != b.apps || a.plugins.size() != b.plugins.size()) return false;
+        for (int m = 0; m < MixCount; ++m) {
+            if (a.mix[m].db != b.mix[m].db) return false;
+            const bool micMute = a.kind == Kind::Input && m == Stream; // never part of a preset
+            if (!micMute && a.mix[m].mute != b.mix[m].mute) return false;
+        }
+        for (size_t j = 0; j < a.plugins.size(); ++j)
+            if (a.plugins[j].uid != b.plugins[j].uid || a.plugins[j].bypass != b.plugins[j].bypass) return false;
+    }
+    return true;
+}
+
+// ---- view ------------------------------------------------------------------------------------
+juce::var Engine::view() {
+    auto* o = new juce::DynamicObject();
+    var model_ = toVar(model, false);
+    // decorate channels with live status
+    if (auto* chans = model_["channels"].getArray())
+        for (auto& cv : *chans) {
+            auto* co = cv.getDynamicObject();
+            const String id = cv["id"].toString();
+            String status = "ok";
+            const ChannelModel* c = model.find(id);
+            if (c && (c->kind == Kind::Input || c->kind == Kind::Loopback)) {
+                if (c->device.isEmpty()) status = "Pick a device";
+                else if (auto it = sources.find("ch:" + id); it != sources.end() && it->second.error.isNotEmpty()) status = it->second.error;
+                else if (s(win::deviceName(w(c->device))).isEmpty()) status = "Device not connected";
+            }
+            co->setProperty("status", status);
+            if (auto* plugins = cv["plugins"].getArray())
+                for (auto& pv : *plugins) {
+                    const String uid = pv["uid"].toString();
+                    auto* po = pv.getDynamicObject();
+                    if (auto e = slotErrors.find(uid); e != slotErrors.end()) po->setProperty("error", e->second);
+                    if (auto sl = slots.find(uid); sl != slots.end() && sl->second->instance) {
+                        po->setProperty("latencyMs", double(sl->second->instance->getLatencySamples()) / kRate * 1000.0);
+                        po->setProperty("mono", sl->second->channels == 1);
+                    }
+                }
+        }
+    o->setProperty("model", model_);
+
+    auto devs = [](bool capture) {
+        juce::Array<var> arr;
+        for (auto& d : win::listDevices(capture)) {
+            auto* x = new juce::DynamicObject();
+            x->setProperty("id", s(d.id));
+            x->setProperty("name", s(d.name));
+            x->setProperty("default", d.isDefault);
+            arr.add(var(x));
+        }
+        return arr;
+    };
+    auto* devices = new juce::DynamicObject();
+    devices->setProperty("capture", devs(true));
+    devices->setProperty("render", devs(false));
+    o->setProperty("devices", var(devices));
+
+    juce::Array<var> appArr;
+    for (auto& a : apps) {
+        auto* x = new juce::DynamicObject();
+        x->setProperty("exe", a.exe);
+        x->setProperty("name", a.display.isNotEmpty() ? a.display : a.exe.upToLastOccurrenceOf(".exe", false, true));
+        x->setProperty("channel", a.channel);
+        x->setProperty("active", a.active);
+        appArr.add(var(x));
+    }
+    o->setProperty("apps", appArr);
+
+    juce::Array<var> presetArr;
+    for (auto& p : presets) {
+        auto* x = new juce::DynamicObject();
+        x->setProperty("id", p.id);
+        x->setProperty("name", p.name);
+        presetArr.add(var(x));
+    }
+    o->setProperty("presets", presetArr);
+    o->setProperty("presetModified", model.activePreset.isNotEmpty() && !presetMatches());
+    o->setProperty("plugins", host->listVar());
+    o->setProperty("scanning", host->isScanning());
+    o->setProperty("scanProgress", host->scanProgress());
+
+    auto* st = new juce::DynamicObject();
+    st->setProperty("monitor", monitorErr.isNotEmpty() ? monitorErr : (monitorOut ? "ok" : "No output"));
+    st->setProperty("monitorDevice", monitorDevUsed);
+    st->setProperty("stream", model.stream.isEmpty() ? "off" : (streamErr.isNotEmpty() ? streamErr : "ok"));
+    const String defOut = s(win::defaultDevice(false));
+    st->setProperty("sink", model.sink.isEmpty() ? "Pick the device apps play into" : (defOut == model.sink ? "ok" : "notDefault"));
+    st->setProperty("perApp", perAppSupported);
+#if JUCE_WINDOWS
+    st->setProperty("autostart", juce::WindowsRegistry::valueExists("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\JimmyMixer"));
+#else
+    st->setProperty("autostart", false);
+#endif
+    o->setProperty("status", var(st));
+    o->setProperty("version", ProjectInfo::versionString);
+    return var(o);
+}
+
+String Engine::labelMute(const ChannelModel& c, int mix) const {
+    if (mix == 2) return (c.mix[Monitor].mute && c.mix[Stream].mute) ? "MUTED" : (c.mix[Monitor].mute || c.mix[Stream].mute ? "PART" : "LIVE");
+    return c.mix[mix].mute ? "MUTED" : "LIVE";
+}
+
+// ---- commands --------------------------------------------------------------------------------
+juce::var Engine::command(const juce::var& r, Origin origin) {
+    if (!r.isObject()) return fail("Bad request");
+    const String cmd = r["cmd"].toString();
+    if (origin == Origin::Pipe && !kPipeAllowed.contains(cmd)) return fail("Not allowed from outside the app: " + cmd);
+
+    if (cmd == "state") return ok(view());
+    if (cmd == "window.show") {
+        if (showWindow) showWindow();
+        return okLabel("OK");
+    }
+    if (cmd == "meters") {
+        bool on = false;
+        flag(r, "on", on);
+        metersWanted = on;
+        return ok();
+    }
+    if (cmd == "device.set") return cmdSetDevice(r);
+    if (cmd == "sink.makeDefault") {
+        if (model.sink.isEmpty()) return fail("Pick the device apps play into first.");
+        if (!win::setDefaultDevice(w(model.sink))) return fail("Windows refused to change the default device.");
+        stateQueued = true;
+        return ok();
+    }
+    if (cmd == "setup.done") {
+        model.setupDone = true;
+        changed(false);
+        return ok();
+    }
+    if (cmd == "settings") {
+        bool b;
+        double d;
+        bool reopen = false;
+        if (flag(r, "clipGuard", b)) model.clipGuard = b;
+        if (num(r, "latency", d)) {
+            const int l = juce::jlimit(0, 2, int(d));
+            reopen = l != model.latency;
+            model.latency = l;
+        }
+        if (reopen) {
+            openOutputs();
+            for (auto& [k, e] : sources) e.src->reader.setTarget(sourceTarget()); // takes effect as rings refill
+        }
+        changed(false);
+        return ok();
+    }
+    if (cmd == "autostart") {
+#if JUCE_WINDOWS
+        bool on = false;
+        if (!flag(r, "on", on)) return fail("on: true or false");
+        const String key = "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\JimmyMixer";
+        if (on) juce::WindowsRegistry::setValue(key, "\"" + juce::File::getSpecialLocation(juce::File::currentExecutableFile).getFullPathName() + "\" --hidden");
+        else juce::WindowsRegistry::deleteValue(key);
+#endif
+        stateQueued = true;
+        return ok();
+    }
+    if (cmd == "channel.add") return cmdChannelAdd(r);
+    if (cmd == "channel.update") return cmdChannelUpdate(r);
+    if (cmd == "channel.remove") {
+        const String id = r["id"].toString();
+        auto it = std::find_if(model.channels.begin(), model.channels.end(), [&](const ChannelModel& c) { return c.id == id; });
+        if (it == model.channels.end()) return fail("No such channel");
+        if (it->kind == Kind::System) return fail("The System channel catches every other app, so it can't be removed.");
+        model.channels.erase(it);
+        for (auto& a : apps) a.channel = model.channelForApp(a.exe);
+        changed(true);
+        return ok();
+    }
+    if (cmd == "channel.move") {
+        const String id = r["id"].toString();
+        double idx = 0;
+        if (!num(r, "index", idx)) return fail("index required");
+        auto it = std::find_if(model.channels.begin(), model.channels.end(), [&](const ChannelModel& c) { return c.id == id; });
+        if (it == model.channels.end()) return fail("No such channel");
+        ChannelModel c = *it;
+        model.channels.erase(it);
+        const int i = juce::jlimit(0, int(model.channels.size()), int(idx));
+        model.channels.insert(model.channels.begin() + i, std::move(c));
+        changed(true);
+        return ok();
+    }
+    if (cmd == "channel.level") return cmdLevel(r, false);
+    if (cmd == "channel.mute") return cmdLevel(r, true);
+    if (cmd == "master.level" || cmd == "master.mute") {
+        const int mix = mixFromName(r["mix"].toString());
+        if (mix < 0 || mix > 1) return fail("mix: monitor or stream");
+        auto& L = model.master[mix];
+        if (cmd == "master.mute") {
+            bool m;
+            L.mute = flag(r, "mute", m) ? m : !L.mute;
+            changed(false);
+            return okLabel(L.mute ? "MUTED" : "LIVE");
+        }
+        double d;
+        if (num(r, "db", d)) L.db = clampDb(float(d));
+        else if (num(r, "delta", d)) L.db = clampDb(L.db + float(juce::jlimit(-12.0, 12.0, d)));
+        else return fail("db or delta required");
+        changed(false);
+        return okLabel(dbLabel(L.db));
+    }
+    if (cmd == "app.assign") return cmdAppAssign(cleanExe(r["exe"].toString()), r["channel"].toString());
+    if (cmd == "app.cycle") return cmdAppCycle(cleanExe(r["exe"].toString()));
+    if (cmd.startsWith("plugin.")) return cmdPlugin(cmd, r);
+    if (cmd.startsWith("preset.")) return cmdPreset(cmd, r);
+    if (cmd == "status") return cmdStatus(r);
+    return fail("Unknown command: " + cmd.substring(0, 40));
+}
+
+juce::var Engine::cmdSetDevice(const juce::var& r) {
+    const String role = r["role"].toString();
+    const String id = r["id"].toString();
+    const bool capture = role == "channel";
+    if (id.isNotEmpty()) {
+        bool found = false;
+        for (auto& d : win::listDevices(capture)) found = found || s(d.id) == id;
+        if (!found) return fail("That device isn't connected.");
+    }
+    if (role == "sink") {
+        model.sink = id;
+        if (id.isNotEmpty() && id == model.monitor) model.monitor = {};
+        if (id.isNotEmpty() && id == model.stream) model.stream = {};
+        openOutputs();
+        pollSessions();
+    } else if (role == "monitor") {
+        model.monitor = id;
+        openOutputs();
+    } else if (role == "stream") {
+        model.stream = id;
+        openOutputs();
+    } else return fail("role: sink, monitor or stream");
+    changed(true);
+    return ok();
+}
+
+juce::var Engine::cmdChannelAdd(const juce::var& r) {
+    if (int(model.channels.size()) >= limits::maxChannels) return fail("That's the maximum number of channels.");
+    ChannelModel c;
+    Kind k;
+    if (!kindFromName(r["kind"].toString(), k) || k == Kind::System) return fail("kind: input, loopback or apps");
+    c.kind = k;
+    c.name = cleanName(r["name"].toString());
+    if (c.name.isEmpty()) c.name = k == Kind::Input ? "Input" : k == Kind::Loopback ? "Loopback" : "Apps";
+    c.id = newId("ch");
+    c.icon = k == Kind::Input ? "mic" : k == Kind::Loopback ? "speaker" : "app";
+    static const char* palette[] = {"#ff5c7a", "#7c5cff", "#2ec4b6", "#ffb020", "#4d9fff", "#e05cff", "#5cd65c", "#ff8a3d"};
+    c.color = palette[model.channels.size() % 8];
+    if (k == Kind::Input) c.mix[Monitor].mute = true;
+    model.channels.push_back(c);
+    var upd = r.clone();
+    if (auto* o = upd.getDynamicObject()) o->setProperty("id", c.id);
+    const var res = cmdChannelUpdate(upd);
+    if (!bool(res["ok"])) {
+        model.channels.pop_back();
+        changed(true);
+        return res;
+    }
+    auto* o = new juce::DynamicObject();
+    o->setProperty("id", c.id);
+    return ok(var(o));
+}
+
+juce::var Engine::cmdChannelUpdate(const juce::var& r) {
+    ChannelModel* c = model.find(r["id"].toString());
+    if (!c) return fail("No such channel");
+    bool structural = false;
+    if (r.hasProperty("name")) {
+        const String n = cleanName(r["name"].toString());
+        if (n.isNotEmpty()) c->name = n;
+    }
+    if (r.hasProperty("color") && validColor(r["color"].toString())) c->color = r["color"].toString().toLowerCase();
+    if (r.hasProperty("icon")) {
+        ChannelModel probe;
+        auto t = toVar(*c, false);
+        t.getDynamicObject()->setProperty("icon", r["icon"]);
+        if (channelFromVar(t, probe)) c->icon = probe.icon;
+    }
+    double d;
+    if (num(r, "trim", d)) c->trim = juce::jlimit(limits::minTrim, limits::maxTrim, std::round(float(d) * 2.0f) / 2.0f);
+    if (r.hasProperty("device") && (c->kind == Kind::Input || c->kind == Kind::Loopback)) {
+        const String id = r["device"].toString();
+        bool found = id.isEmpty();
+        for (auto& dv : win::listDevices(c->kind == Kind::Input)) found = found || s(dv.id) == id;
+        if (!found) return fail("That device isn't connected.");
+        if (c->kind == Kind::Loopback && id.isNotEmpty() && (id == model.monitor || id == monitorDevUsed || id == model.stream))
+            return fail("Capturing the mixer's own output would loop it back on itself.");
+        c->device = id;
+        structural = true;
+    }
+    changed(structural);
+    return ok();
+}
+
+juce::var Engine::cmdLevel(const juce::var& r, bool mute) {
+    ChannelModel* c = model.find(r["id"].toString());
+    if (!c) return fail("No such channel");
+    const int mix = mixFromName(r["mix"].toString());
+    if (mix < 0) return fail("mix: monitor, stream or both");
+    const int from = mix == 2 ? 0 : mix, to = mix == 2 ? 1 : mix;
+    if (mute) {
+        bool m;
+        const bool target = flag(r, "mute", m) ? m : !(mix == 2 ? (c->mix[0].mute && c->mix[1].mute) : c->mix[mix].mute);
+        for (int i = from; i <= to; ++i) c->mix[i].mute = target;
+        changed(false);
+        return okLabel(labelMute(*c, mix));
+    }
+    double d;
+    const bool abs = num(r, "db", d);
+    double delta = 0;
+    if (!abs && !num(r, "delta", delta)) return fail("db or delta required");
+    for (int i = from; i <= to; ++i) c->mix[i].db = clampDb(abs ? float(d) : c->mix[i].db + float(juce::jlimit(-12.0, 12.0, delta)));
+    changed(false);
+    return okLabel(dbLabel(c->mix[from].db));
+}
+
+juce::var Engine::cmdAppAssign(const String& exe, const String& channel) {
+    if (exe.isEmpty()) return fail("exe: an app file name like discord.exe");
+    ChannelModel* target = model.find(channel);
+    if (!target || (target->kind != Kind::Apps && target->kind != Kind::System)) return fail("Apps can go on an apps channel or System.");
+    for (auto& c : model.channels) c.apps.removeString(exe);
+    if (target->kind == Kind::Apps) {
+        if (target->apps.size() >= limits::maxApps) return fail("That channel is full.");
+        target->apps.add(exe);
+    }
+    for (auto& a : apps) a.channel = model.channelForApp(a.exe);
+    syncSources();
+    rebuildGraph();
+    changed(false);
+    return okLabel(target->name.toUpperCase());
+}
+
+juce::var Engine::cmdAppCycle(const String& exe) {
+    if (exe.isEmpty()) return fail("exe: an app file name like discord.exe");
+    std::vector<const ChannelModel*> order;
+    for (auto& c : model.channels)
+        if (c.kind == Kind::Apps || c.kind == Kind::System) order.push_back(&c);
+    if (order.empty()) return fail("No app channels");
+    const String cur = model.channelForApp(exe);
+    size_t i = 0;
+    while (i < order.size() && order[i]->id != cur) ++i;
+    const String next = order[(i + 1) % order.size()]->id;
+    return cmdAppAssign(exe, next);
+}
+
+juce::var Engine::cmdPlugin(const String& cmd, const juce::var& r) {
+    if (cmd == "plugin.scan") {
+        if (host->isScanning()) return fail("Already scanning");
+        host->scan(model.pluginFolders, [this](int found, int failedCount) {
+            if (emit) {
+                auto* o = new juce::DynamicObject();
+                o->setProperty("found", found);
+                o->setProperty("failed", failedCount);
+                emit("scanDone", var(o));
+            }
+            changed(true); // plugins that failed to load before may load now
+        });
+        stateQueued = true;
+        return ok();
+    }
+    if (cmd == "plugin.folders") {
+        juce::StringArray folders;
+        if (auto* arr = r["folders"].getArray())
+            for (auto& f : *arr) {
+                const String p = f.toString();
+                if (!juce::File::isAbsolutePath(p) || !juce::File(p).isDirectory()) return fail("Not a folder: " + p.substring(0, 120));
+                if (folders.size() < 16) folders.addIfNotAlreadyThere(juce::File(p).getFullPathName());
+            }
+        model.pluginFolders = folders;
+        changed(false);
+        return ok();
+    }
+
+    // Find the slot by uid (and its channel), or by channel + plugin name for Stream Deck keys.
+    ChannelModel* c = nullptr;
+    PluginModel* p = nullptr;
+    const String uid = r["uid"].toString(), chId = r["channel"].toString(), name = r["name"].toString();
+    for (auto& ch : model.channels)
+        for (auto& pm : ch.plugins)
+            if ((uid.isNotEmpty() && pm.uid == uid) || (uid.isEmpty() && name.isNotEmpty() && ch.id == chId && pm.name.equalsIgnoreCase(name))) {
+                c = &ch;
+                p = &pm;
+            }
+
+    if (cmd == "plugin.add") {
+        ChannelModel* ch = model.find(chId);
+        if (!ch) return fail("No such channel");
+        if (int(ch->plugins.size()) >= limits::maxPlugins) return fail("That channel already has the maximum number of effects.");
+        PluginModel pm;
+        pm.uid = newId("fx");
+        pm.pluginId = r["pluginId"].toString().substring(0, 512);
+        auto desc = host->known.getTypeForIdentifierString(pm.pluginId);
+        if (!desc) return fail("Unknown plugin. Scan for plugins first.");
+        pm.name = cleanName(desc->name);
+        double idx = -1;
+        num(r, "index", idx);
+        const int at = idx < 0 ? int(ch->plugins.size()) : juce::jlimit(0, int(ch->plugins.size()), int(idx));
+        ch->plugins.insert(ch->plugins.begin() + at, pm);
+        changed(true);
+        if (auto e = slotErrors.find(pm.uid); e != slotErrors.end()) {
+            const String err = e->second;
+            ch = model.find(chId);
+            ch->plugins.erase(std::remove_if(ch->plugins.begin(), ch->plugins.end(), [&](const PluginModel& x) { return x.uid == pm.uid; }), ch->plugins.end());
+            changed(true);
+            return fail(err);
+        }
+        auto* o = new juce::DynamicObject();
+        o->setProperty("uid", pm.uid);
+        return ok(var(o));
+    }
+    if (!c || !p) return fail("No such effect");
+    if (cmd == "plugin.remove") {
+        const String u = p->uid;
+        c->plugins.erase(std::remove_if(c->plugins.begin(), c->plugins.end(), [&](const PluginModel& x) { return x.uid == u; }), c->plugins.end());
+        changed(true);
+        return ok();
+    }
+    if (cmd == "plugin.move") {
+        double idx = 0;
+        if (!num(r, "index", idx)) return fail("index required");
+        PluginModel copy = *p;
+        c->plugins.erase(std::remove_if(c->plugins.begin(), c->plugins.end(), [&](const PluginModel& x) { return x.uid == copy.uid; }), c->plugins.end());
+        const int at = juce::jlimit(0, int(c->plugins.size()), int(idx));
+        c->plugins.insert(c->plugins.begin() + at, copy);
+        changed(true);
+        return ok();
+    }
+    if (cmd == "plugin.bypass") {
+        bool b;
+        p->bypass = flag(r, "bypass", b) ? b : !p->bypass;
+        changed(false);
+        return okLabel(p->bypass ? "OFF" : "ON");
+    }
+    if (cmd == "plugin.editor") {
+        auto it = slots.find(p->uid);
+        if (it == slots.end() || !it->second->instance) return fail("That effect isn't loaded.");
+        auto& win = windows[p->uid];
+        if (!win) win = std::make_unique<PluginWindow>(*it->second->instance, p->name + "  |  " + c->name);
+        win->setVisible(true);
+        win->toFront(true);
+        return okLabel("OK");
+    }
+    return fail("Unknown command: " + cmd);
+}
+
+juce::var Engine::cmdPreset(const String& cmd, const juce::var& r) {
+    const String id = r["id"].toString();
+    auto findPreset = [&](const String& key) -> Preset* {
+        for (auto& p : presets)
+            if (p.id == key) return &p;
+        for (auto& p : presets)
+            if (p.name.equalsIgnoreCase(key)) return &p;
+        return nullptr;
+    };
+
+    if (cmd == "preset.save") {
+        // New preset from the current mix, or overwrite an existing one with the current mix.
+        Preset* existing = id.isNotEmpty() ? findPreset(id) : nullptr;
+        if (id.isNotEmpty() && !existing) return fail("No such preset");
+        if (!existing && int(presets.size()) >= limits::maxPresets) return fail("That's the maximum number of presets.");
+        String name = cleanName(r["name"].toString());
+        if (name.isEmpty()) name = existing ? existing->name : String();
+        if (name.isEmpty()) return fail("Give the preset a name.");
+        for (auto& p : presets)
+            if (&p != existing && p.name.equalsIgnoreCase(name)) return fail("There's already a preset called " + name);
+        const Model full = withPluginStates();
+        Preset p;
+        p.id = existing ? existing->id : newId("p");
+        p.name = name;
+        p.channels = full.channels;
+        for (int m = 0; m < MixCount; ++m) p.master[m] = full.master[m];
+        if (existing) *existing = p;
+        else presets.push_back(p);
+        savePresets();
+        model.activePreset = p.id;
+        changed(false);
+        auto* o = new juce::DynamicObject();
+        o->setProperty("id", p.id);
+        return ok(var(o));
+    }
+    Preset* p = findPreset(id.isNotEmpty() ? id : r["name"].toString());
+    if (!p) return fail("No such preset");
+    if (cmd == "preset.rename") {
+        const String name = cleanName(r["name"].toString());
+        if (name.isEmpty()) return fail("Give the preset a name.");
+        for (auto& x : presets)
+            if (&x != p && x.name.equalsIgnoreCase(name)) return fail("There's already a preset called " + name);
+        p->name = name;
+        savePresets();
+        stateQueued = true;
+        return ok();
+    }
+    if (cmd == "preset.delete") {
+        const String pid = p->id;
+        presets.erase(std::remove_if(presets.begin(), presets.end(), [&](const Preset& x) { return x.id == pid; }), presets.end());
+        if (model.activePreset == pid) model.activePreset = {};
+        savePresets();
+        changed(false);
+        return ok();
+    }
+    if (cmd == "preset.apply") {
+        std::vector<ChannelModel> next = p->channels;
+        for (auto& c : next) {
+            const ChannelModel* cur = model.find(c.id);
+            if (cur && cur->kind == c.kind && (c.kind == Kind::Input || c.kind == Kind::Loopback)) c.device = cur->device; // keep your hardware
+            if (cur && c.kind == Kind::Input) c.mix[Stream].mute = cur->mix[Stream].mute; // never unmute (or mute) your mic
+        }
+        // Reused effects get the preset's settings; new ones load them in syncPlugins().
+        for (auto& c : next)
+            for (auto& pm : c.plugins)
+                if (auto it = slots.find(pm.uid); it != slots.end() && it->second->pluginId == pm.pluginId && it->second->instance)
+                    PluginHost::loadState(*it->second->instance, pm.state);
+        model.channels = std::move(next);
+        if (!model.system()) {
+            ChannelModel sys;
+            sys.id = model.find("system") ? newId("system") : String("system");
+            sys.name = "System";
+            sys.kind = Kind::System;
+            sys.icon = "system";
+            model.channels.push_back(sys);
+        }
+        for (int m = 0; m < MixCount; ++m) model.master[m] = p->master[m];
+        model.activePreset = p->id;
+        for (auto& a : apps) a.channel = model.channelForApp(a.exe);
+        changed(true);
+        return okLabel(p->name.toUpperCase());
+    }
+    return fail("Unknown command: " + cmd);
+}
+
+juce::var Engine::cmdStatus(const juce::var& r) {
+    const String what = r["what"].toString();
+    if (what == "preset") {
+        for (auto& p : presets)
+            if (p.id == model.activePreset) return okLabel(p.name.toUpperCase() + (presetMatches() ? "" : "*"));
+        return okLabel("-");
+    }
+    if (what == "app") {
+        const String exe = cleanExe(r["exe"].toString());
+        const ChannelModel* c = model.find(model.channelForApp(exe));
+        return okLabel(c ? c->name.toUpperCase() : "-");
+    }
+    if (what == "master") {
+        const int mix = mixFromName(r["mix"].toString());
+        if (mix < 0 || mix > 1) return fail("mix: monitor or stream");
+        return okLabel(model.master[mix].mute ? "MUTED" : dbLabel(model.master[mix].db));
+    }
+    const ChannelModel* c = model.find(r["id"].toString());
+    if (!c) return fail("No such channel");
+    const int mix = mixFromName(r["mix"].toString());
+    if (mix < 0) return fail("mix: monitor, stream or both");
+    if (what == "mute") return okLabel(labelMute(*c, mix));
+    if (what == "level") return okLabel(dbLabel(c->mix[mix == 2 ? 0 : mix].db));
+    if (what == "plugin") {
+        for (auto& p : c->plugins)
+            if (p.name.equalsIgnoreCase(r["name"].toString())) return okLabel(p.bypass ? "OFF" : "ON");
+        return fail("No such effect");
+    }
+    return fail("what: mute, level, plugin, app, preset or master");
+}
+
+} // namespace jm
