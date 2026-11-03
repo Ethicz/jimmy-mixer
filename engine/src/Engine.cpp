@@ -887,6 +887,10 @@ juce::var Engine::command(const juce::var& r, Origin origin) {
         stateQueued = true;
         return ok();
     }
+    if (cmd == "open.vbaudio") { // fixed address only: never opens a URL that came from the UI
+        juce::URL("https://shop.vb-audio.com/en/win-apps/11-vb-cable.html").launchInDefaultBrowser();
+        return ok();
+    }
     if (cmd == "fx.watch") { // the effects panel is open on this channel ("" = closed)
         const String id = r["channel"].toString();
         fxWatch = model.find(id) ? id : String();

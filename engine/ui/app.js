@@ -88,8 +88,9 @@ function dropdown(options, value, onchange, { label, placeholder, cls } = {}) {
   dd.addEventListener("change", () => onchange && onchange(dd.value));
   return dd;
 }
+/** On/off control. A plain checkbox (not a toggle switch), like a 2020 desktop app. */
 function fswitch(checked, onchange, label) {
-  const s = h("fluent-switch", { "aria-label": label, title: label });
+  const s = h("fluent-checkbox", { "aria-label": label, title: label });
   s.checked = !!checked;
   s.addEventListener("change", () => onchange(s.checked));
   return s;
@@ -155,7 +156,7 @@ function trimKnob(c, size) {
   return knob({ label: "Trim", min: -24, max: 24, step: 0.5, def: 0, value: c.trim, size, color: c.color, format: (v) => (v > 0 ? "+" : "") + v.toFixed(1),
     onChange: (v, final) => { const now = performance.now(); if (final || now - last > 60) { last = now; call({ cmd: "channel.update", id: c.id, trim: v }); } } }).el;
 }
-const fxUi = () => ({ h, dropdown, button, iconButton, fswitch, toast, knob, send: (uid, params) => jm("fx.set", { uid, params }) });
+const fxUi = () => ({ h, dropdown, button, iconButton, fswitch, toast, knob, icon, send: (uid, params) => jm("fx.set", { uid, params }) });
 function builtinSpec(pluginId) { return (S.builtins || []).find((b) => b.id === pluginId); }
 function editorFor(p) {
   let ed = editors.get(p.uid);
@@ -396,18 +397,22 @@ function presetMenu(e, p) {
 let bannerSig = "";
 function renderBanner() {
   const st = S.status;
-  let msg = null, action = null;
+  let msg = null, action = null, action2 = null;
   if (!S.model.sink) msg = "No device selected for apps to play into.", action = ["Set up", () => openSetup(0)];
   else if (st.sink === "notDefault") msg = "Windows isn't using the mixer as its default output, so new apps will skip it.", action = ["Make default", () => jm("sink.makeDefault").then((r) => r.ok && toast("Default output changed"))];
   else if (!st.perApp) msg = "Per-app capture needs Windows 11, or Windows 10 build 20348 or newer.";
   else if (st.monitor !== "ok") msg = st.monitor, action = ["Settings", openSettings];
+  else if (S.model.setupDone && !S.model.streamDevice && cableInput() && cableInput().id !== S.model.sink && !pref.get("cableOfferDone", false))
+    msg = "VB-CABLE is installed. Send the Stream mix to it so OBS, Discord or Zoom can use it as a microphone (CABLE Output).",
+    action = ["Use VB-CABLE", () => jm("device.set", { role: "stream", id: cableInput().id }).then((r) => { if (r.ok) { pref.set("cableOfferDone", true); toast("Stream mix goes to VB-CABLE"); } })],
+    action2 = ["Not now", () => { pref.set("cableOfferDone", true); bannerSig = ""; renderBanner(); }];
   const sig = msg || "";
   if (sig === bannerSig) return;
   bannerSig = sig;
   const b = $("banner");
   if (!msg) { b.replaceChildren(); b.classList.add("hidden"); return; }
   b.replaceChildren(h("fluent-message-bar", { intent: "warning", layout: "singleline", shape: "square" }, msg,
-    action ? h("div", { slot: "actions" }, button(action[0], action[1])) : null));
+    action ? h("div", { slot: "actions" }, button(action[0], action[1]), action2 ? button(action2[0], action2[1], { appearance: "subtle" }) : null) : null));
   b.classList.remove("hidden");
 }
 function renderStatus() {
@@ -838,10 +843,10 @@ function insertRow(c, p, i) {
   if (p.builtin) row.classList.add("builtin");
   if (fxOpen === p.uid) row.classList.add("open");
   row.addEventListener("dblclick", (e) => {
-    if (p.error || e.target.closest("fluent-switch, fluent-button, b")) return;
+    if (p.error || e.target.closest("fluent-checkbox, fluent-button, b")) return;
     if (p.builtin) toggleEditor(); else jm("plugin.editor", { uid: p.uid });
   });
-  if (p.builtin) row.addEventListener("click", (e) => { if (!e.target.closest("fluent-switch, fluent-button, b") && !p.error && fxOpen !== p.uid) toggleEditor(); });
+  if (p.builtin) row.addEventListener("click", (e) => { if (!e.target.closest("fluent-checkbox, fluent-button, b") && !p.error && fxOpen !== p.uid) toggleEditor(); });
   nameBox.addEventListener("dragstart", (e) => { e.dataTransfer.setData("text/x-jm-fx", p.uid); e.dataTransfer.effectAllowed = "move"; row.classList.add("dragging"); });
   nameBox.addEventListener("dragend", () => row.classList.remove("dragging"));
   row.addEventListener("dragover", (e) => {
@@ -1005,7 +1010,9 @@ function openSettings() {
     field("Apps play into", "A virtual device nobody listens to directly, like VB-CABLE Input. The mixer captures each app from it." + (st.sink === "notDefault" ? " It isn't the Windows default yet." : ""),
       h("div", { class: "row-flex" }, devicePicker("render", m.sink, { noneLabel: "Not set" }, set("sink")), button("Make default", () => jm("sink.makeDefault").then((r) => r.ok && toast("Default output changed"))))),
     field("Monitor output", "Your headphones or speakers.", devicePicker("render", m.monitorDevice, { noneLabel: "Windows default" }, set("monitor"))),
-    field("Stream output", "A second virtual device. Pick its recording side as the microphone in OBS, Discord or Zoom.", devicePicker("render", m.streamDevice, { noneLabel: "None" }, set("stream"))),
+    field("Stream output", "A virtual cable like VB-CABLE: pick CABLE Input here and CABLE Output as the microphone in OBS, Discord or Zoom.", devicePicker("render", m.streamDevice, { noneLabel: "None" }, set("stream"))),
+    h("div", { class: "credit" }, h("span", { text: "VB-CABLE is a free virtual cable by VB-Audio Software (donationware), bundled with their permission." }),
+      button("Support VB-Audio", () => jm("open.vbaudio"), { appearance: "subtle" })),
     h("div", { class: "section", text: "Audio" }),
     field("Latency", "Use Safe if you hear crackles.", latency),
     switchRow("Clip guard", "Soft-limits both outputs so peaks don't distort.", m.clipGuard, (v) => jm("settings", { clipGuard: v })),
@@ -1024,6 +1031,16 @@ function openSettings() {
     h("div", { class: "row-flex spread", style: { marginTop: "18px" } }, h("span", { class: "hint", text: "Jimmy Mixer " + S.version }),
       h("div", { class: "row-flex" }, button("Run setup again", () => { closeModal(); setupShown = true; openSetup(0); }), button("Done", closeModal, { appearance: "primary" }))));
 }
+/** VB-CABLE's playback side, if it's installed. */
+function cableInput() { return (S.devices.render || []).find((d) => /cable input/i.test(d.name) && /vb-audio/i.test(d.name)); }
+/** An output nobody is likely listening to: Steam Streaming Speakers, unused digital or HDMI/DisplayPort audio. */
+function silentOutputGuess() {
+  const used = new Set([S.status.monitorDevice, S.model.monitorDevice, S.model.streamDevice].filter(Boolean));
+  const free = (S.devices.render || []).filter((d) => !used.has(d.id) && !d.default && !/cable|vb-audio|voicemeeter/i.test(d.name));
+  const rank = [/steam streaming speakers/i, /s\/?pdif|digital output|optical/i, /hdmi|displayport|display audio|high definition audio/i];
+  for (const re of rank) { const d = free.find((x) => re.test(x.name)); if (d) return d; }
+  return null;
+}
 function openSetup(step) {
   const steps = 4;
   const bar = h("div", { class: "steps" }, ...Array.from({ length: steps }, (_, i) => h("i", { class: i <= step ? "on" : "" })));
@@ -1034,10 +1051,11 @@ function openSetup(step) {
       if (step + 1 < steps) openSetup(step + 1); else finishSetup();
     }, { appearance: "primary" }));
   if (step === 0) {
-    const guess = S.devices.render.find((d) => /cable input|virtual|voicemeeter|vb-audio/i.test(d.name));
+    const guess = silentOutputGuess();
     const dd = devicePicker("render", S.model.sink || (guess && guess.id) || "", { noneLabel: "Select a device" });
     modal(bar, h("h2", { text: "Where should apps play?" }),
-      h("p", { class: "lead", text: "Pick a virtual playback device nobody listens to directly, such as CABLE Input from VB-CABLE or a virtual device from your interface. Apps play into it and Jimmy Mixer captures each one separately." }),
+      h("p", { class: "lead", text: "Pick an output nobody listens to, like an unused HDMI or digital (S/PDIF) output, or Steam Streaming Speakers. Apps play into it silently and Jimmy Mixer captures each one. Keep VB-CABLE free for the Stream output." }),
+      guess && !S.model.sink ? h("p", { class: "hint", text: `Suggested: ${guess.name}` }) : null,
       field("Apps play into", "", dd), nav(dd, (id) => (id ? jm("device.set", { role: "sink", id }) : (toast("Select a device first", true), { ok: false }))));
   } else if (step === 1) {
     const dd = devicePicker("render", S.model.monitorDevice, { noneLabel: "Windows default", exclude: [S.model.sink] });
@@ -1048,9 +1066,12 @@ function openSetup(step) {
     modal(bar, h("h2", { text: "Which microphone?" }), h("p", { class: "lead", text: "It feeds the Mic channel. You can add more inputs later." }), field("Microphone", "", dd),
       nav(dd, (id) => (mic ? jm("channel.update", { id: mic.id, device: id }) : jm("channel.add", { kind: "input", name: "Mic", device: id }))));
   } else {
-    const dd = devicePicker("render", S.model.streamDevice, { noneLabel: "Skip for now", exclude: [S.model.sink, S.status.monitorDevice] });
+    const cable = cableInput();
+    const dd = devicePicker("render", S.model.streamDevice || (cable && cable.id !== S.model.sink ? cable.id : ""), { noneLabel: "Skip for now", exclude: [S.model.sink, S.status.monitorDevice] });
     modal(bar, h("h2", { text: "Stream output (optional)" }),
-      h("p", { class: "lead", text: "Pick a second virtual device, then choose its recording side as the microphone in OBS, Discord or Zoom. They get the Stream mix while you hear the Monitor mix." }),
+      h("p", { class: "lead", text: cable
+        ? "Pick CABLE Input here. Then in OBS, Discord or Zoom choose CABLE Output as the microphone. They get the Stream mix while you hear the Monitor mix."
+        : "Jimmy Mixer's installer can add VB-CABLE, a free virtual cable by VB-Audio. Pick it here, then choose CABLE Output as the microphone in OBS, Discord or Zoom." }),
       field("Stream output", "", dd), nav(dd, (id) => jm("device.set", { role: "stream", id })));
   }
 }
@@ -1101,7 +1122,7 @@ function toast(text, err = false) {
 const mock = (() => {
   const listeners = {};
   const cap = [{ id: "{0.0.1.00000000}.{mic}", name: "Fader1 (RØDECaster)", default: true }, { id: "{0.0.1.00000000}.{cab}", name: "CABLE Output (VB-Audio)", default: false }];
-  const ren = [{ id: "{0.0.0.00000000}.{sys}", name: "System (RØDECaster)", default: false }, { id: "{0.0.0.00000000}.{rt}", name: "Realtek Digital Output", default: true }, { id: "{0.0.0.00000000}.{va}", name: "Virtual A (RØDECaster)", default: false }];
+  const ren = [{ id: "{0.0.0.00000000}.{sys}", name: "System (RØDECaster)", default: false }, { id: "{0.0.0.00000000}.{rt}", name: "Realtek Digital Output", default: true }, { id: "{0.0.0.00000000}.{va}", name: "Virtual A (RØDECaster)", default: false }, { id: "{0.0.0.00000000}.{cab}", name: "CABLE Input (VB-Audio Virtual Cable)", default: false }];
   const lvl = (db = 0, mute = false) => ({ db, mute });
   const ch = (id, name, kind, color, icon_, extra = {}) => ({ id, name, kind, device: "", color, icon: icon_, trim: 0, channels: "stereo", invert: false, sources: 1, sourcesLive: 1, apps: [], monitor: lvl(), stream: lvl(), plugins: [], status: "ok", ...extra });
   const model = {

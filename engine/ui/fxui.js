@@ -155,103 +155,251 @@ export function createEditor(spec, plugin, ui) {
   }
   const decay = (prev, next, rate) => Math.max(next, prev - rate);
 
+  // ---- shared drawing helpers --------------------------------------------------------------------
+  const css = () => getComputedStyle(document.body);
+  const ACC = () => css().getPropertyValue("--accent").trim() || "#3b8fe0";
+  const WELL = "#141518"; // graph background, matches --well
+  const SVGNS = "http://www.w3.org/2000/svg";
+  function shapeIcon(d) {
+    const s = document.createElementNS(SVGNS, "svg");
+    s.setAttribute("viewBox", "0 0 24 16");
+    s.setAttribute("aria-hidden", "true");
+    s.classList.add("shape");
+    const p = document.createElementNS(SVGNS, "path");
+    p.setAttribute("d", d);
+    s.append(p);
+    return s;
+  }
+  /** Segmented control (radio group). items: [{ value, label, icon? }] */
+  function segmented(label, items, get, pick) {
+    const box = h("div", { class: "seg2", role: "radiogroup", "aria-label": label });
+    const btns = items.map((it) => {
+      const b = h("button", { class: "segb", role: "radio", title: it.label, "aria-label": it.label, onclick: () => pick(it.value) }, it.icon ? shapeIcon(it.icon) : it.label);
+      box.append(b);
+      return [it.value, b];
+    });
+    const sync = () => btns.forEach(([v, b]) => { const on = get() === v; b.classList.toggle("on", on); b.setAttribute("aria-checked", String(on)); });
+    redrawers.push(sync);
+    sync();
+    return box;
+  }
+  /** Scrolling level history (LSP / ZL style): input area, output line, gain reduction from the top. */
+  function historyScope(opts) {
+    const N = 160, lo = -60, GUT = 28; // ~5 s of history; GUT = left gutter for the dB scale
+    const silent = { in: -120, out: -120, gr: 0, open: true };
+    const hist = Array.from({ length: N }, () => silent); // starts full, so new audio scrolls in from the right
+    const box = canvasBox("scope", (g, w, ht) => {
+      const Y = (db) => 4 + (ht - 8) * (1 - (Math.max(lo, Math.min(0, db)) - lo) / -lo);
+      const pw = w - GUT, step = pw / (N - 1), X = (i) => GUT + i * step;
+      g.fillStyle = WELL;
+      g.fillRect(0, 0, w, ht);
+      g.font = "10px " + css().fontFamily;
+      g.textAlign = "right";
+      for (const d of [0, -12, -24, -36, -48]) {
+        const y = Math.round(Y(d)) + 0.5;
+        g.strokeStyle = "rgba(255,255,255,.05)";
+        g.beginPath(); g.moveTo(GUT, y); g.lineTo(w, y); g.stroke();
+        g.fillStyle = "#5d616b";
+        g.fillText(String(d), GUT - 6, y + 3.5);
+      }
+      g.textAlign = "left";
+      g.save();
+      g.beginPath(); g.rect(GUT, 0, pw, ht); g.clip();
+      if (opts.gate) { // shade the moments the gate was closed
+        g.fillStyle = "rgba(242, 85, 90, .08)";
+        hist.forEach((pt, i) => { if (!pt.open) g.fillRect(X(i) - step / 2, 0, step + 0.5, ht); });
+      }
+      g.beginPath(); // input: soft filled area
+      g.moveTo(GUT, ht);
+      hist.forEach((pt, i) => g.lineTo(X(i), Y(pt.in)));
+      g.lineTo(w, ht);
+      g.closePath();
+      g.fillStyle = "rgba(180, 186, 200, .18)";
+      g.fill();
+      g.beginPath(); // output: bright line
+      let pen = false; // silence leaves a gap instead of a line along the floor
+      hist.forEach((pt, i) => {
+        if (pt.out <= lo) { pen = false; return; }
+        pen ? g.lineTo(X(i), Y(pt.out)) : g.moveTo(X(i), Y(pt.out));
+        pen = true;
+      });
+      g.strokeStyle = ACC();
+      g.lineWidth = 1.6;
+      g.lineJoin = "round";
+      g.stroke();
+      if (opts.gr) { // gain reduction hangs from the top edge: 0 dB at the top, 24 dB at 40 % of the height
+        const gy = (gr) => Math.min(24, gr) / 24 * ht * 0.4;
+        g.beginPath();
+        g.moveTo(GUT, 0);
+        hist.forEach((pt, i) => g.lineTo(X(i), gy(pt.gr)));
+        g.lineTo(w, 0);
+        g.closePath();
+        g.fillStyle = "rgba(255, 138, 76, .14)";
+        g.fill();
+        g.beginPath();
+        hist.forEach((pt, i) => (i ? g.lineTo(X(i), gy(pt.gr)) : g.moveTo(X(i), gy(pt.gr))));
+        g.strokeStyle = "#ff8a4c";
+        g.lineWidth = 1.4;
+        g.stroke();
+      }
+      g.lineWidth = 1;
+      g.restore();
+      for (const line of opts.lines ? opts.lines() : []) { // threshold / ceiling, labelled at the right end
+        const y = Math.round(Y(line.db)) + 0.5;
+        g.setLineDash(line.dash || [5, 4]);
+        g.strokeStyle = line.color;
+        g.beginPath(); g.moveTo(GUT, y); g.lineTo(w, y); g.stroke();
+        g.setLineDash([]);
+        const tw = g.measureText(line.label).width;
+        g.fillStyle = "rgba(11,11,14,.85)";
+        const ty = y < 18 ? y + 4 : y - 15; // below the line when it sits near the top
+        g.fillRect(w - tw - 12, ty, tw + 8, 13);
+        g.fillStyle = line.color;
+        g.fillText(line.label, w - tw - 8, ty + 10);
+      }
+    });
+    const legend = h("div", { class: "legend" }, h("span", { class: "li l-in", text: "Input" }), h("span", { class: "li l-out", text: "Output" }), opts.gr ? h("span", { class: "li l-gr", text: "Gain reduction" }) : null);
+    return {
+      el: h("div", { class: "scopewrap" }, box.box, legend),
+      push(m) {
+        const db = (x) => (x > 0 ? 20 * Math.log10(x) : -120);
+        hist.push({ in: db(m.in), out: db(m.out), gr: m.gr || 0, open: !(m.gate <= 0.5) });
+        hist.shift();
+        box.paint();
+      },
+      paint: box.paint,
+    };
+  }
+
   let el;
-  // ============================================================================ EQ
+  let onMeters = () => {};
+  // ============================================================================ EQ (ZL Equalizer / Pro-Q pattern)
   if (spec.id === "builtin:eq") {
     let sel = (eqBands(P).find((b) => b.on) || { i: 1 }).i;
-    let drag = null;
+    let drag = null, showAnalyzer = true;
     const fx = (f, w) => Math.log(f / F_MIN) / Math.log(F_MAX / F_MIN) * w;
     const fInv = (x, w) => F_MIN * Math.pow(F_MAX / F_MIN, Math.min(1, Math.max(0, x / w)));
-    const gy = (db, ht) => ht / 2 - db / EQ_RANGE * (ht / 2 - 10);
-    const gInv = (y, ht) => (ht / 2 - y) / (ht / 2 - 10) * EQ_RANGE;
+    const PADB = 18; // room for the frequency labels
+    const gy = (db, ht) => (ht - PADB) / 2 - db / EQ_RANGE * ((ht - PADB) / 2 - 12);
+    const gInv = (y, ht) => ((ht - PADB) / 2 - y) / ((ht - PADB) / 2 - 12) * EQ_RANGE;
     const hasGain = (t) => t <= 2;
     const nodeY = (b, ht) => hasGain(b.type) ? gy(b.gain, ht) : gy(0, ht);
+    const SHAPES = [
+      { value: 3, label: "Low cut", icon: "M3 14 C5 6 8 5 11 5 H23" },
+      { value: 1, label: "Low shelf", icon: "M1 4 H7 C10 4 12 12 15 12 H23" },
+      { value: 0, label: "Bell", icon: "M1 12 C7 12 8 3 12 3 S17 12 23 12" },
+      { value: 5, label: "Notch", icon: "M1 5 H9 C11 5 11 14 12 14 C13 14 13 5 15 5 H23" },
+      { value: 2, label: "High shelf", icon: "M1 12 H9 C12 12 14 4 17 4 H23" },
+      { value: 4, label: "High cut", icon: "M1 5 H13 C16 5 19 6 21 14" },
+    ];
 
     const graph = canvasBox("eqgraph", (g, w, ht) => {
-      const css = getComputedStyle(document.body);
-      // grid
-      g.fillStyle = "#151515";
+      const font = css().fontFamily, acc = ACC();
+      g.fillStyle = WELL;
       g.fillRect(0, 0, w, ht);
-      g.strokeStyle = "#262626";
       g.lineWidth = 1;
-      g.font = "10px " + css.fontFamily;
-      g.fillStyle = "#6f6f6f";
-      for (const f of [50, 100, 200, 500, 1000, 2000, 5000, 10000]) {
+      g.font = "10px " + font;
+      for (const f of [30, 50, 100, 200, 500, 1000, 2000, 5000, 10000]) {
         const x = Math.round(fx(f, w)) + 0.5;
-        g.beginPath(); g.moveTo(x, 0); g.lineTo(x, ht); g.stroke();
-        g.fillText(f >= 1000 ? f / 1000 + "k" : String(f), x + 3, ht - 4);
+        g.strokeStyle = "rgba(255,255,255,.045)";
+        g.beginPath(); g.moveTo(x, 0); g.lineTo(x, ht - PADB); g.stroke();
+        g.fillStyle = "#5d616b";
+        g.fillText(f >= 1000 ? f / 1000 + "k" : String(f), x - 8, ht - 5);
       }
       for (const db of [-12, -6, 0, 6, 12]) {
         const y = Math.round(gy(db, ht)) + 0.5;
-        g.strokeStyle = db === 0 ? "#383838" : "#232323";
-        g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke();
-        if (db) g.fillText((db > 0 ? "+" : "") + db, 4, y - 3);
+        g.strokeStyle = db === 0 ? "rgba(255,255,255,.13)" : "rgba(255,255,255,.045)";
+        g.beginPath(); g.moveTo(0, y); g.lineTo(w - 26, y); g.stroke();
+        g.fillStyle = db === 0 ? "#9aa0aa" : "#5d616b";
+        g.fillText((db > 0 ? "+" : "") + db, w - 22, y + 3); // dB scale on the right, like ZL / Pro-Q
       }
-      // analyzer (input to the EQ)
-      if (M.spec) {
+      if (showAnalyzer && M.spec) {
         const n = M.spec.length, pts = [];
-        for (let i = 0; i < n; i++) {
-          const f = 20 * Math.pow(1000, (i + 0.5) / n);
-          const y = ht - Math.max(0, Math.min(1, (M.spec[i] + 90) / 84)) * ht;
-          pts.push([fx(f, w), y]);
-        }
+        for (let i = 0; i < n; i++) pts.push([fx(20 * Math.pow(1000, (i + 0.5) / n), w), (ht - PADB) - Math.max(0, Math.min(1, (M.spec[i] + 90) / 84)) * (ht - PADB)]);
         g.beginPath();
-        g.moveTo(0, ht);
-        pts.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.lineTo(0, y));
+        g.moveTo(0, ht - PADB);
+        pts.forEach(([x, y]) => g.lineTo(x, y));
         g.lineTo(w, pts[n - 1][1]);
-        g.lineTo(w, ht);
+        g.lineTo(w, ht - PADB);
         g.closePath();
-        g.fillStyle = "rgba(160, 180, 210, 0.10)";
+        g.fillStyle = "rgba(150, 156, 170, .16)";
         g.fill();
-        g.strokeStyle = "rgba(170, 190, 220, 0.28)";
-        g.beginPath();
-        pts.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y));
-        g.stroke();
       }
       const bands = eqBands(P);
-      // selected band's own curve
       const sb = bands[sel - 1];
-      if (sb && sb.on) { // its own contribution, as a soft fill against 0 dB
+      if (sb && sb.on) {
         const y0 = gy(0, ht);
         g.beginPath();
         g.moveTo(0, y0);
         for (let x = 0; x <= w; x += 2) g.lineTo(x, Math.max(-50, Math.min(ht + 50, gy(bandDb(sb, fInv(x, w)), ht))));
         g.lineTo(w, y0);
         g.closePath();
-        g.fillStyle = BAND_COLORS[sel - 1] + "26";
+        g.fillStyle = BAND_COLORS[sel - 1] + "2a";
         g.fill();
       }
-      // total curve
+      // total curve with a light fill
+      const pts = [];
+      for (let x = 0; x <= w; x += 1.5) pts.push([x, gy(totalDb(bands, fInv(x, w), P.output || 0), ht)]);
+      const y0 = gy(0, ht);
       g.beginPath();
-      for (let x = 0; x <= w; x += 1.5) { const y = gy(totalDb(bands, fInv(x, w), P.output || 0), ht); x ? g.lineTo(x, y) : g.moveTo(x, y); }
-      g.strokeStyle = css.getPropertyValue("--accent").trim() || "#479ef5";
+      g.moveTo(0, y0);
+      pts.forEach(([x, y]) => g.lineTo(x, y));
+      g.lineTo(w, y0);
+      g.closePath();
+      g.fillStyle = acc + "14";
+      g.fill();
+      g.beginPath();
+      pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
+      g.strokeStyle = acc;
       g.lineWidth = 2;
       g.stroke();
-      // nodes
       for (const b of bands) {
         if (!b.on && b.i !== sel) continue;
-        const x = fx(b.freq, w), y = nodeY(b, ht);
+        const x = fx(b.freq, w), y = nodeY(b, ht), isSel = b.i === sel, col = BAND_COLORS[b.i - 1];
+        if (isSel) { g.beginPath(); g.arc(x, y, 13, 0, Math.PI * 2); g.fillStyle = col + "33"; g.fill(); }
         g.beginPath();
-        g.arc(x, y, b.i === sel ? 8 : 6.5, 0, Math.PI * 2);
-        g.fillStyle = b.on ? BAND_COLORS[b.i - 1] : "#151515";
+        g.arc(x, y, 7.5, 0, Math.PI * 2);
+        g.fillStyle = b.on ? col : WELL;
         g.fill();
-        g.lineWidth = b.i === sel ? 2 : 1;
-        g.strokeStyle = b.on ? (b.i === sel ? "#fff" : "#151515") : BAND_COLORS[b.i - 1];
+        g.lineWidth = isSel ? 2 : 1.5;
+        g.strokeStyle = b.on ? (isSel ? "#fff" : "rgba(0,0,0,.6)") : col;
         g.stroke();
-        g.fillStyle = b.on ? "#111" : BAND_COLORS[b.i - 1];
-        g.font = "600 10px " + css.fontFamily;
+        g.fillStyle = b.on ? WELL : col;
+        g.font = "700 10px " + font;
         g.textAlign = "center";
         g.textBaseline = "middle";
         g.fillText(String(b.i), x, y + 0.5);
         g.textAlign = "start";
         g.textBaseline = "alphabetic";
       }
+      placeToolbar(w, ht);
     });
+    // floating toolbar beside the selected node (ZL Equalizer's quick panel)
+    const tb = h("div", { class: "nodebar" });
+    const tbPower = h("button", { class: "nb", title: "Band on / off", "aria-label": "Band on or off", onclick: () => set({ [`b${sel}on`]: P[`b${sel}on`] > 0.5 ? 0 : 1 }) }, ui.icon ? ui.icon("power") : "On");
+    const tbDel = h("button", { class: "nb", title: "Remove band", "aria-label": "Remove band", onclick: () => set({ [`b${sel}on`]: 0 }) }, ui.icon ? ui.icon("x") : "x");
+    const tbName = h("span", { class: "nbt" });
+    tb.append(tbPower, tbName, tbDel);
+    graph.box.append(tb);
+    function placeToolbar(w, ht) {
+      const b = eqBands(P)[sel - 1];
+      tb.classList.toggle("hidden", !b);
+      if (!b) return;
+      tbName.textContent = `${TYPE_TEXT[b.type]}  ${b.freq >= 1000 ? (b.freq / 1000).toFixed(2) + " kHz" : Math.round(b.freq) + " Hz"}`;
+      tbPower.classList.toggle("on", b.on);
+      const x = fx(b.freq, w), y = nodeY(b, ht);
+      const bw = tb.offsetWidth || 150;
+      tb.style.left = Math.max(6, Math.min(w - bw - 6, x - bw / 2)) + "px";
+      tb.style.top = (y > 60 ? y - 46 : y + 18) + "px";
+    }
+    const anaBtn = h("button", { class: "anabtn on", title: "Show or hide the analyzer", onclick: () => { showAnalyzer = !showAnalyzer; anaBtn.classList.toggle("on", showAnalyzer); graph.paint(); } }, "Analyzer");
+    graph.box.append(anaBtn);
+
     graph.cv.tabIndex = 0;
     graph.cv.setAttribute("aria-label", "EQ curve. Drag a numbered point to change frequency and gain, scroll to change its width, double-click to add or remove a band.");
     const hit = (x, y) => {
       const [w, ht] = graph.size();
-      let best = null, bd = 14;
+      let best = null, bd = 15;
       for (const b of eqBands(P)) {
         if (!b.on && b.i !== sel) continue;
         const d = Math.hypot(fx(b.freq, w) - x, nodeY(b, ht) - y);
@@ -276,10 +424,8 @@ export function createEditor(spec, plugin, ui) {
       if (!drag) { graph.cv.style.cursor = hit(x, y) ? "grab" : "crosshair"; return; }
       const [w, ht] = graph.size();
       const fine = e.shiftKey ? 0.2 : 1;
-      const f = fInv(fx(drag.f0, w) + (x - drag.x0) * fine, w);
-      const ch = { [`b${drag.i}freq`]: Math.round(f * 10) / 10 };
-      const t = Math.round(P[`b${drag.i}type`]);
-      if (hasGain(t)) ch[`b${drag.i}gain`] = Math.round(Math.max(-24, Math.min(24, drag.g0 + (gInv(y, ht) - gInv(drag.y0, ht)) * fine)) * 10) / 10;
+      const ch = { [`b${drag.i}freq`]: Math.round(fInv(fx(drag.f0, w) + (x - drag.x0) * fine, w) * 10) / 10 };
+      if (hasGain(Math.round(P[`b${drag.i}type`]))) ch[`b${drag.i}gain`] = Math.round(Math.max(-24, Math.min(24, drag.g0 + (gInv(y, ht) - gInv(drag.y0, ht)) * fine)) * 10) / 10;
       set(ch);
     });
     const end = () => { drag = null; };
@@ -291,8 +437,7 @@ export function createEditor(spec, plugin, ui) {
       if (!b || !b.on) return;
       e.preventDefault();
       sel = b.i;
-      const q = Math.max(0.1, Math.min(18, b.q * Math.exp(-e.deltaY * 0.0015)));
-      set({ [`b${b.i}q`]: Math.round(q * 100) / 100 });
+      set({ [`b${b.i}q`]: Math.round(Math.max(0.1, Math.min(18, b.q * Math.exp(-e.deltaY * 0.0015))) * 100) / 100 });
     }, { passive: false });
     graph.cv.addEventListener("dblclick", (e) => {
       const [x, y] = local(e);
@@ -319,40 +464,35 @@ export function createEditor(spec, plugin, ui) {
       e.preventDefault();
     });
 
-    // band picker + selected band controls
-    const chips = h("div", { class: "eqchips", role: "tablist", "aria-label": "EQ bands" });
-    const drawChips = () => {
-      const bands = eqBands(P);
-      chips.replaceChildren(...bands.map((b) => h("button", {
-        class: "chip" + (b.on ? " on" : "") + (b.i === sel ? " sel" : ""), role: "tab", "aria-selected": String(b.i === sel),
-        style: { "--c": BAND_COLORS[b.i - 1] }, title: `Band ${b.i}: ${TYPE_TEXT[b.type]}${b.on ? "" : " (off)"}`,
-        onclick: () => { sel = b.i; syncControls(); redraw(); },
-      }, String(b.i))));
-    };
-    redrawers.push(drawChips);
-    drawChips();
+    // bottom panel for the selected band (ZL: left panel = the band)
+    const pick = (d) => { sel = ((sel - 1 + d + 8) % 8) + 1; syncControls(); redraw(); };
+    const dots = h("div", { class: "banddots" });
+    redrawers.push(() => dots.replaceChildren(...eqBands(P).map((b) => h("button", { class: "bdot" + (b.on ? " on" : "") + (b.i === sel ? " sel" : ""), style: { "--c": BAND_COLORS[b.i - 1] }, title: `Band ${b.i}`, "aria-label": `Band ${b.i}`, onclick: () => { sel = b.i; syncControls(); redraw(); } }))));
+    const bandName = h("b", { class: "bandname" });
+    redrawers.push(() => { bandName.textContent = `Band ${sel}`; bandName.style.color = BAND_COLORS[sel - 1]; });
+    const switcher = h("div", { class: "bandsw" },
+      h("button", { class: "nb", "aria-label": "Previous band", onclick: () => pick(-1) }, ui.icon ? ui.icon("chevl") : "<"), bandName,
+      h("button", { class: "nb", "aria-label": "Next band", onclick: () => pick(1) }, ui.icon ? ui.icon("chevr") : ">"), dots);
+    const shapeSeg = segmented("Filter shape", SHAPES, () => Math.round(P[`b${sel}type`]), (v) => set({ [`b${sel}type`]: v, [`b${sel}on`]: 1 }));
+    const slopeSeg = segmented("Slope", [{ value: 0, label: "12" }, { value: 1, label: "24" }, { value: 2, label: "48" }], () => Math.round(P[`b${sel}slope`]), (v) => set({ [`b${sel}slope`]: v }));
+    const slopeWrap = h("div", { class: "slopewrap" }, h("span", { class: "k", text: "dB/oct" }), slopeSeg);
     const bandId = (k) => () => `b${sel}${k}`;
     const bandColor = () => BAND_COLORS[sel - 1];
-    const slopeRow = control(bandId("slope"), "Slope");
     const qRow = control(bandId("q"), "Q", bandColor);
     const gainRow = control(bandId("gain"), "Gain", bandColor);
     redrawers.push(() => {
       const t = Math.round(P[`b${sel}type`]);
-      slopeRow.classList.toggle("hidden", !(t === 3 || t === 4));
+      slopeWrap.classList.toggle("off", !(t === 3 || t === 4));
       gainRow.classList.toggle("off", !hasGain(t));
       qRow.classList.toggle("off", (t === 3 || t === 4) && Math.round(P[`b${sel}slope`]) !== 0);
     });
-    const bandTitle = h("h4");
-    redrawers.push(() => { bandTitle.textContent = `Band ${sel}: ${TYPE_TEXT[Math.round(P[`b${sel}type`])]}`; });
-    const bandGroup = h("section", { class: "kgroup" }, bandTitle, h("div", { class: "kslots" }, control(bandId("freq"), "Frequency", bandColor), gainRow, qRow));
-    const bandBox = h("div", { class: "fxband" },
-      h("div", { class: "fxopts" }, control(bandId("on"), "On"), control(bandId("type"), "Type"), slopeRow),
-      groups(bandGroup, group("Output", control("output", "Level"))));
-    const hint = h("p", { class: "fxhint", text: "Drag a point: frequency and gain. Scroll: width (Q). Double-click: add or remove a band. Shift: fine." });
-    el = h("div", { class: "fxed eq" }, header(), graph.box, chips, bandBox, hint);
-    // analyzer smoothing
+    const bandPanel = h("div", { class: "bandpanel" },
+      h("div", { class: "bandtop" }, switcher, h("span", { class: "grow" }), shapeSeg, slopeWrap),
+      groups(group("Band", control(bandId("freq"), "Frequency", bandColor), gainRow, qRow), group("Output", control("output", "Level"))));
+    el = h("div", { class: "fxed eq" }, header(), graph.box, bandPanel,
+      h("p", { class: "fxhint", text: "Drag a point for frequency and gain, scroll for width. Double-click to add or remove a band. Shift for fine moves." }));
     let shown = null;
-    var onMeters = (m) => {
+    onMeters = (m) => {
       if (m.spec) {
         shown = shown ? m.spec.map((v, i) => decay(shown[i], v, 1.2)) : m.spec.slice();
         M.spec = shown;
@@ -361,47 +501,41 @@ export function createEditor(spec, plugin, ui) {
     };
   }
 
-  // ============================================================================ Compressor / Gate
+  // ============================================================================ Compressor / Gate (LSP / ZL pattern)
   else if (spec.id === "builtin:comp" || spec.id === "builtin:gate") {
     const comp = spec.id === "builtin:comp";
     const lo = -60;
+    const scope = historyScope({
+      gr: true, gate: !comp,
+      lines: () => comp
+        ? [{ db: P.thresh, label: "Threshold", color: "rgba(255, 196, 80, .75)" }]
+        : [{ db: P.thresh, label: "Opens", color: "rgba(255, 196, 80, .75)", dash: [] }, { db: P.thresh - P.hyst, label: "Closes", color: "rgba(255, 196, 80, .45)", dash: [2, 4] }],
+    });
     const curve = canvasBox("dyngraph", (g, w, ht) => {
-      const css = getComputedStyle(document.body);
       const X = (db) => (db - lo) / -lo * w, Y = (db) => ht - (db - lo) / -lo * ht;
-      g.fillStyle = "#151515";
+      g.fillStyle = WELL;
       g.fillRect(0, 0, w, ht);
-      g.strokeStyle = "#252525";
+      g.strokeStyle = "rgba(255,255,255,.05)";
       for (let d = -50; d < 0; d += 10) {
         g.beginPath(); g.moveTo(X(d) + 0.5, 0); g.lineTo(X(d) + 0.5, ht); g.stroke();
         g.beginPath(); g.moveTo(0, Y(d) + 0.5); g.lineTo(w, Y(d) + 0.5); g.stroke();
       }
       g.setLineDash([3, 3]);
-      g.strokeStyle = "#3a3a3a";
+      g.strokeStyle = "rgba(255,255,255,.12)";
       g.beginPath(); g.moveTo(0, ht); g.lineTo(w, 0); g.stroke();
       g.setLineDash([]);
       const T = P.thresh;
       const outOf = comp
         ? (x) => compCurve(x, T, P.ratio, P.knee) + (P.auto > 0.5 ? compAutoMakeup(T, P.ratio, P.knee) : P.makeup)
         : (x) => gateCurve(x, T, P.range);
-      // threshold (and close threshold for the gate)
-      g.strokeStyle = "rgba(250, 160, 107, 0.55)";
+      g.strokeStyle = "rgba(255, 196, 80, .55)";
       g.beginPath(); g.moveTo(X(T) + 0.5, 0); g.lineTo(X(T) + 0.5, ht); g.stroke();
-      if (!comp && P.hyst > 0) {
-        g.setLineDash([2, 3]);
-        g.beginPath(); g.moveTo(X(T - P.hyst) + 0.5, 0); g.lineTo(X(T - P.hyst) + 0.5, ht); g.stroke();
-        g.setLineDash([]);
-      }
       g.beginPath();
-      for (let px = 0; px <= w; px++) {
-        const x = lo + (px / w) * -lo;
-        const y = Y(Math.max(lo - 20, outOf(x)));
-        px ? g.lineTo(px, y) : g.moveTo(px, y);
-      }
-      g.strokeStyle = css.getPropertyValue("--accent").trim() || "#479ef5";
+      for (let px = 0; px <= w; px++) { const x = lo + (px / w) * -lo; const y = Y(Math.max(lo - 20, outOf(x))); px ? g.lineTo(px, y) : g.moveTo(px, y); }
+      g.strokeStyle = ACC();
       g.lineWidth = 2;
       g.stroke();
       g.lineWidth = 1;
-      // live input level
       if (M.level > lo) {
         const x = Math.min(0, M.level);
         g.beginPath();
@@ -409,33 +543,35 @@ export function createEditor(spec, plugin, ui) {
         g.fillStyle = "#fff";
         g.fill();
       }
-      g.fillStyle = "#6f6f6f";
-      g.font = "10px " + css.fontFamily;
-      g.fillText("in", w - 14, ht - 4);
-      g.fillText("out", 4, 11);
     });
-    const meters = h("div", { class: "fxmeters" }, meterBar("In", "in"), meterBar("GR", "gr"), meterBar("Out", "out"));
+    const grBar = meterBar("GR", "gr");
     const ids = comp ? ["thresh", "ratio", "knee", "attack", "release", "auto", "makeup", "mix", "schpf"] : ["thresh", "hyst", "range", "attack", "hold", "release", "schpf"];
     const cells = Object.fromEntries(ids.map((id) => [id, control(id)]));
-    // signal flow: what it listens to -> how it reacts -> what comes out
-    const grid = comp
+    const knobs = comp
       ? groups(group("Detection", cells.schpf, cells.thresh, cells.ratio, cells.knee), group("Timing", cells.attack, cells.release), group("Output", cells.makeup, cells.mix))
       : groups(group("Detection", cells.schpf, cells.thresh, cells.hyst), group("Timing", cells.attack, cells.hold, cells.release), group("Closed level", cells.range));
     if (comp) redrawers.push(() => cells.makeup.classList.toggle("off", P.auto > 0.5));
+    redrawers.push(scope.paint);
     const state = !comp ? h("span", { class: "gatestate" }) : null;
     if (state) meterBars.push(() => { state.textContent = M.gate > 0.5 ? "Open" : "Closed"; state.classList.toggle("open", M.gate > 0.5); });
-    el = h("div", { class: "fxed dyn" }, header(state), comp ? h("div", { class: "fxopts" }, cells.auto) : null, h("div", { class: "dynrow" }, curve.box, meters), grid,
-      h("p", { class: "fxhint", text: comp ? "The dot shows your input level on the curve. Auto make-up keeps a -18 dB voice at -18 dB." : "Opens above the threshold, closes below the dotted line. Range is how quiet it gets when closed." }));
-    var onMeters = () => curve.paint();
+    el = h("div", { class: "fxed dyn" }, header(state),
+      comp ? h("div", { class: "fxopts" }, cells.auto) : null,
+      h("div", { class: "dynrow" }, scope.el, h("div", { class: "curvecol" }, curve.box), h("div", { class: "fxmeters" }, grBar)),
+      knobs,
+      h("p", { class: "fxhint", text: comp ? "The history shows input, output and how much is being turned down. The dot rides the curve at your current level." : "Shaded spans are where the gate was closed. It opens above the solid line and closes below the dotted one." }));
+    onMeters = (m) => { scope.push(m); curve.paint(); };
   }
 
   // ============================================================================ Limiter
   else {
+    const scope = historyScope({ gr: true, lines: () => [{ db: P.ceiling, label: "Ceiling", color: "rgba(242, 85, 90, .8)", dash: [] }] });
     const meters = h("div", { class: "fxmeters" }, meterBar("In", "in"), meterBar("GR", "gr"), meterBar("Out", "out"));
-    const grid = groups(group("Level", control("drive"), control("ceiling")), group("Timing", control("release")));
-    el = h("div", { class: "fxed lim" }, header(h("span", { class: "fxnote", text: "2 ms look-ahead" })), h("div", { class: "dynrow" }, meters, grid),
+    redrawers.push(scope.paint);
+    el = h("div", { class: "fxed lim" }, header(h("span", { class: "fxnote", text: "2 ms look-ahead" })),
+      h("div", { class: "dynrow" }, scope.el, meters),
+      groups(group("Level", control("drive"), control("ceiling")), group("Timing", control("release"))),
       h("p", { class: "fxhint", text: "Nothing gets past the ceiling. -1 dB leaves room for streaming encoders." }));
-    var onMeters = () => {};
+    onMeters = (m) => scope.push(m);
   }
 
   syncControls();

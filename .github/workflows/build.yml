@@ -50,7 +50,7 @@ jobs:
         env:
           # Pinned: the build fails if VB-Audio's download ever changes. Update deliberately after checking the new pack.
           VBCABLE_URL: https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip
-          VBCABLE_SHA256: ""
+          VBCABLE_SHA256: "B950E39F01AF1D04EA623C8F6D8EB9B6EA5C477C637295FABF20631C85116BFB"
         run: |
           $zip = "$env:RUNNER_TEMP\vbcable.zip"
           Invoke-WebRequest -Uri $env:VBCABLE_URL -OutFile $zip -UseBasicParsing

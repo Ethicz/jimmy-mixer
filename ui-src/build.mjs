@@ -6,7 +6,7 @@ const ICONS = {
   mic: "mic", headphones: "headphones", broadcast: "live", app: "app_generic", game: "games", music: "music_note_2",
   chat: "chat", browser: "globe", system: "desktop", video: "video", speaker: "speaker_2", muted: "speaker_mute",
   fx: "options", gear: "settings", plus: "add", x: "dismiss", dots: "more_horizontal", grip: "re_order_dots_vertical",
-  up: "chevron_up", down: "chevron_down", chev: "chevron_down", open: "open", trash: "delete", save: "save",
+  up: "chevron_up", down: "chevron_down", chev: "chevron_down", chevl: "chevron_left", chevr: "chevron_right", open: "open", trash: "delete", save: "save",
   refresh: "arrow_sync", edit: "edit", alert: "warning", bars: "data_bar_vertical", power: "power", link: "link",
   copy: "copy", paste: "clipboard_paste", rows: "list", console: "data_bar_vertical", apps: "apps", output: "arrow_export_ltr",
   search: "search", library: "apps_list",
