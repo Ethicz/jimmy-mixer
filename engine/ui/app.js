@@ -176,6 +176,7 @@ function editorFor(p) {
 const links = new Set(pref.get("links", []));
 let boardSig = "", panelSig = "";
 let setupShown = false;
+let settingsOpen = false, settingsSig = "", settingsTab = pref.get("settingsTab", "devices"); // the settings window (see "settings window" below)
 let appIcons = {}, iconsVersion = -1; // exe -> PNG data URI (from the engine, which reads them from the .exe)
 function appIcon(exe, cls = "aico") {
   const uri = appIcons[exe];
@@ -338,6 +339,10 @@ function render() {
   }
   if (!S.model.setupDone && !setupShown) { setupShown = true; openWizard(pref.get("wizStep", "welcome")); }
   wizOnState();
+  if (settingsOpen && settingsTab !== "controls") { // keep the open settings page in step (devices plugged in, defaults changed)
+    const sig = JSON.stringify([settingsTab, S.devices, S.model.sink, S.model.monitorDevice, S.model.streamDevice, S.model.latency, S.model.clipGuard, S.model.askNewApps, S.model.pluginFolders, S.status.autostart, S.status.sink, S.deckPlugin, S.version]);
+    if (sig !== settingsSig) { settingsSig = sig; renderSettings(); }
+  }
   if (ctl && !ctl.learn) { const sig = JSON.stringify([S.model.midiMaps, S.midiDevices, S.midiBusy, S.controls, S.model.oscPort, S.model.oscLan, S.model.serialPorts, S.model.serialBaud]); if (sig !== ctl.sig) { ctl.sig = sig; drawControllers(); } }
 }
 // ---- new app prompt: "Discovered VALORANT. Send it to Game?" ----------------------------------
@@ -583,7 +588,7 @@ function channelSub(c) {
   if (c.kind === "apps" || c.kind === "system") {
     const names = S.apps.filter((a) => a.channel === c.id && a.active).map((a) => a.name);
     if (names.length) return names.length > 2 ? `${names.slice(0, 2).join(", ")} +${names.length - 2}` : names.join(", ");
-    return c.kind === "system" ? "Everything else" : "Drop an app here";
+    return c.kind === "system" ? "Everything else" : "";
   }
   if (c.status !== "ok") return c.status;
   return deviceName(c.kind === "input" ? "capture" : "render", c.device) || "No device";
@@ -1049,6 +1054,8 @@ function modal(...content) {
 }
 function closeModal() {
   if (typeof ctl !== "undefined" && ctl) { ctl = null; call({ cmd: "midi.monitor", on: false }); call({ cmd: "midi.learn", on: false }); }
+  settingsOpen = false;
+  $("modal").classList.remove("settings-win");
   $("modalBack").classList.add("hidden");
   $("modal").replaceChildren();
 }
@@ -1125,45 +1132,104 @@ function openEditChannel(c) {
     field("Input trim", "Boost or cut the signal before the effects.", h("div", { class: "row-flex" }, trim, trimOut)),
     actions(button("Cancel", closeModal), button("Save", save, { appearance: "primary" })));
 }
-function openSettings() {
+// ============================================================================ settings window
+// One window, a page per topic, picked from the list on the left (like Discord, Wave Link or Windows Settings).
+// Every change applies right away; there's no Save. Hardware controls lives here too.
+const SETTINGS_PAGES = [
+  { id: "devices", name: "Devices", ic: "speaker", lead: "Where sound comes from and where each mix goes." },
+  { id: "audio", name: "Audio", ic: "bars", lead: "How the mixer processes sound." },
+  { id: "controls", name: "Hardware controls", ic: "fx", lead: "Faders, buttons and knobs on your gear, mapped to the mixer." },
+  { id: "streamdeck", name: "Stream Deck", ic: "apps", lead: "Jimmy Mixer's keys and dials in the Stream Deck app." },
+  { id: "general", name: "General", ic: "gear", lead: "Startup and how new apps are handled." },
+  { id: "backup", name: "Backup", ic: "save", lead: "Your whole setup as one file." },
+  { id: "plugins", name: "Plugins", ic: "library", lead: "Where VST3 effects are found." },
+  { id: "about", name: "About", ic: "alert", lead: "" },
+];
+/** A setting: name and explanation on the left, its control on the right. */
+function srow(label, hint, control, { wide = false } = {}) {
+  return h("div", { class: "srow" + (wide ? " wide" : "") },
+    h("div", { class: "stext" }, h("div", { class: "sname", text: label }), hint ? h("div", { class: "shint", text: hint }) : null),
+    control ? h("div", { class: "sctl" }, control) : null);
+}
+const sgroup = (title, ...rows) => h("section", { class: "sgroup" }, title ? h("h4", { text: title }) : null, ...rows.filter(Boolean));
+function openSettings(tab) {
+  if (typeof tab === "string") settingsTab = tab;
+  settingsOpen = true;
+  $("modal").classList.add("settings-win");
+  renderSettings();
+}
+function renderSettings() {
+  if (!settingsOpen) return;
+  if (!SETTINGS_PAGES.some((p) => p.id === settingsTab)) settingsTab = "devices";
+  // Hardware controls listens to your devices only while its page is showing.
+  if (settingsTab === "controls" && !ctl) { ctl = { log: [], learn: null, waiting: false }; call({ cmd: "midi.monitor", on: true }); }
+  if (settingsTab !== "controls" && ctl) { ctl = null; call({ cmd: "midi.monitor", on: false }); call({ cmd: "midi.learn", on: false }); }
+  const prev = $("modal").querySelector(".spage");
+  const scroll = prev && prev.dataset.tab === settingsTab ? prev.scrollTop : 0;
+  const page = SETTINGS_PAGES.find((p) => p.id === settingsTab);
+  const nav = h("nav", { class: "snav", "aria-label": "Settings" }, h("div", { class: "stitle", text: "Settings" }),
+    ...SETTINGS_PAGES.map((p) => h("button", { class: "stab" + (p.id === settingsTab ? " on" : ""), "aria-current": p.id === settingsTab ? "page" : null,
+      onclick: () => { settingsTab = p.id; pref.set("settingsTab", p.id); renderSettings(); } }, icon(p.ic), h("span", { text: p.name }))));
+  const body = h("div", { class: "spage", "data-tab": settingsTab },
+    h("header", { class: "shead" }, h("div", {}, h("h3", { text: page.name }), page.lead ? h("p", { text: page.lead }) : null),
+      iconButton("x", "Close settings", closeModal)),
+    h("div", { class: "sbody" }, ...settingsPage(settingsTab)));
+  modal(h("div", { class: "swin" }, nav, body));
+  body.scrollTop = scroll;
+}
+function settingsPage(id) {
   const m = S.model, st = S.status;
   const set = (role) => (v) => jm("device.set", { role, id: v || "" });
-  const latency = dropdown([{ value: "0", text: "Low" }, { value: "1", text: "Normal" }, { value: "2", text: "Safe" }], String(m.latency), (v) => jm("settings", { latency: Number(v) }), { label: "Latency", cls: "wide" });
-  const switchRow = (label, hint, on_, cb) => h("div", { class: "field" }, h("div", { class: "row-flex spread" }, h("label", { text: label }), fswitch(on_, cb, label)), hint ? h("div", { class: "hint", text: hint }) : null);
-  const folderIn = textInput({ placeholder: "D:\\Plugins\\VST3", label: "Plugin folder" });
-  const folders = h("div", {}, ...m.pluginFolders.map((f) => h("div", { class: "folder" }, h("span", { text: f, title: f }), iconButton("x", "Remove folder", async () => { await jm("plugin.folders", { folders: m.pluginFolders.filter((x) => x !== f) }); openSettings(); }))));
-  const addFolder = async () => { const v = String(folderIn.value || "").trim(); if (!v) return; const r = await jm("plugin.folders", { folders: [...m.pluginFolders, v] }); if (r.ok) { await jm("plugin.scan"); openSettings(); } };
-  modal(h("h2", { text: "Settings" }),
-    h("div", { class: "section first", text: "Devices" }),
-    field("Apps play into", "A virtual device nobody listens to directly, like VB-CABLE Input. The mixer captures each app from it." + (st.sink === "notDefault" ? " It isn't the Windows default yet." : ""),
-      h("div", { class: "row-flex" }, devicePicker("render", m.sink, { noneLabel: "Not set" }, set("sink")), button("Make default", () => jm("sink.makeDefault").then((r) => r.ok && toast("Default output changed"))))),
-    field("Monitor output", "Your headphones or speakers.", devicePicker("render", m.monitorDevice, { noneLabel: "Windows default" }, set("monitor"))),
-    field("Stream output", "A virtual cable like VB-CABLE: pick CABLE Input here and CABLE Output as the microphone in OBS, Discord or Zoom.", devicePicker("render", m.streamDevice, { noneLabel: "None" }, set("stream"))),
-    h("div", { class: "credit" }, h("span", { text: "VB-CABLE is a free virtual cable by VB-Audio Software (donationware), bundled with their permission." }),
-      button("Support VB-Audio", () => jm("open.vbaudio"), { appearance: "subtle" })),
-    h("div", { class: "section", text: "Audio" }),
-    field("Latency", "Use Safe if you hear crackles.", latency),
-    switchRow("Clip guard", "Soft-limits both outputs so peaks don't distort.", m.clipGuard, (v) => jm("settings", { clipGuard: v })),
-    h("div", { class: "section", text: "General" }),
-    switchRow("Start with Windows", "Opens in the tray when you sign in.", st.autostart, (v) => jm("autostart", { on: v })),
-    switchRow("Ask where new apps go", "When an app plays sound for the first time, offer to send it to a channel.", m.askNewApps !== false, (v) => jm("settings", { askNewApps: v })),
-    h("div", { class: "section", text: "Hardware controls" }),
-    h("p", { class: "hint", text: "Use your RØDECaster faders, MIDI gear, game controllers and button boxes, phone apps (OSC) or Arduino boards (serial) to control Jimmy Mixer." }),
-    h("div", { class: "row-flex" }, button("Controllers...", openControllers, { ic: "fx" })),
-    h("div", { class: "section", text: "Stream Deck" }),
-    h("p", { class: "hint", text: "Adds Jimmy Mixer's actions to the Stream Deck app: Volume (keys and Stream Deck + dials), Mute, Output switch, Preset and Effects on/off. Find them under Jimmy Mixer in the actions list." }),
-    h("div", { class: "row-flex" }, button("Add to Stream Deck", () => jm("open.streamdeck").then((r) => r.ok && toast("Stream Deck will ask to install it")), { ic: "plus", disabled: !S.deckPlugin })),
-    h("div", { class: "section", text: "Backup" }),
-    h("p", { class: "hint", text: "Save your whole setup (channels, apps, levels, effects and their settings, presets) as one file. Put it in OneDrive or Google Drive to keep it safe or move it to another PC." }),
-    h("div", { class: "row-flex" },
-      button("Export profile...", () => jm("profile.export"), { ic: "save" }),
-      button("Import profile...", () => confirmBox("Import a profile?", "It replaces your channels, effects and presets. Your current setup is backed up first.", "Choose file", () => jm("profile.import")), { ic: "output" })),
-    h("div", { class: "section", text: "Plugin folders" }),
-    h("p", { class: "hint", text: "C:\\Program Files\\Common Files\\VST3 is always scanned. Only add folders you trust." }),
-    folders,
-    h("div", { class: "row-flex" }, folderIn, button("Add", addFolder, { ic: "plus" })),
-    h("div", { class: "row-flex spread", style: { marginTop: "18px" } }, h("span", { class: "hint", text: "Jimmy Mixer " + S.version }),
-      h("div", { class: "row-flex" }, button("Run setup again", () => openWizard("welcome")), button("Done", closeModal, { appearance: "primary" }))));
+  const toggle = (on, cb, label) => fswitch(on, cb, label);
+  if (id === "devices") {
+    return [
+      sgroup("Inputs and outputs",
+        srow("Apps play into", "A device nobody listens to directly. Apps play into it and the mixer picks each one up from there." + (st.sink === "notDefault" ? " It isn't the Windows default yet." : ""),
+          h("div", { class: "row-flex" }, devicePicker("render", m.sink, { noneLabel: "Not set" }, set("sink")),
+            button("Make default", () => jm("sink.makeDefault").then((r) => r.ok && toast("Default output changed")), { disabled: st.sink === "ok" })), { wide: true }),
+        srow("Me (what you hear)", "Your headphones or speakers.", devicePicker("render", m.monitorDevice, { noneLabel: "Windows default" }, set("monitor")), { wide: true }),
+        srow("Stream (what OBS and Discord hear)", "Pick CABLE Input here, then CABLE Output as the microphone in OBS, Discord or Zoom.", devicePicker("render", m.streamDevice, { noneLabel: "None" }, set("stream")), { wide: true })),
+      sgroup("",
+        srow("Set it all up again", "The setup guide walks through these one at a time, with a test sound and a mic check.", button("Run setup again", () => openWizard("welcome"))),
+        h("div", { class: "credit" }, h("span", { text: "VB-CABLE is a free virtual cable by VB-Audio Software (donationware), bundled with their permission." }),
+          button("Support VB-Audio", () => jm("open.vbaudio"), { appearance: "subtle" }))),
+    ];
+  }
+  if (id === "audio") {
+    const latency = dropdown([{ value: "0", text: "Low" }, { value: "1", text: "Normal" }, { value: "2", text: "Safe" }], String(m.latency), (v) => jm("settings", { latency: Number(v) }), { label: "Latency" });
+    return [sgroup("Processing",
+      srow("Latency", "Low is quickest. Use Safe if you hear crackles or dropouts.", latency),
+      srow("Clip guard", "Soft-limits every output so loud peaks don't distort.", toggle(m.clipGuard, (v) => jm("settings", { clipGuard: v }), "Clip guard")))];
+  }
+  if (id === "controls") return controlsBody();
+  if (id === "streamdeck") {
+    return [sgroup("Plugin",
+      srow("Add to Stream Deck", "Installs Jimmy Mixer's actions in Elgato's Stream Deck app: Volume (keys and Stream Deck + dials), Mute, Output switch, Preset and Effects on/off. Find them under Jimmy Mixer in the actions list. Your other Stream Deck actions keep working.",
+        button("Add to Stream Deck", () => jm("open.streamdeck").then((r) => r.ok && toast("Stream Deck will ask to install it")), { ic: "plus", appearance: "primary", disabled: !S.deckPlugin })))];
+  }
+  if (id === "general") {
+    return [sgroup("Startup",
+      srow("Start with Windows", "Opens in the tray when you sign in.", toggle(st.autostart, (v) => jm("autostart", { on: v }), "Start with Windows"))),
+      sgroup("Apps",
+        srow("Ask where new apps go", "When an app plays sound for the first time, offer to send it to a channel.", toggle(m.askNewApps !== false, (v) => jm("settings", { askNewApps: v }), "Ask where new apps go")))];
+  }
+  if (id === "backup") {
+    return [sgroup("Profile",
+      srow("Export", "Saves channels, apps, levels, effects with their settings, mappings and presets. Keep it in OneDrive or Google Drive, or move it to another PC.", button("Export profile...", () => jm("profile.export"), { ic: "save" })),
+      srow("Import", "Replaces your current setup. It's backed up first.", button("Import profile...", () => confirmBox("Import a profile?", "It replaces your channels, effects and presets. Your current setup is backed up first.", "Choose file", () => jm("profile.import")), { ic: "output" })))];
+  }
+  if (id === "plugins") {
+    const folderIn = textInput({ placeholder: "D:\\Plugins\\VST3", label: "Plugin folder" });
+    const addFolder = async () => { const v = String(folderIn.value || "").trim(); if (!v) return; const r = await jm("plugin.folders", { folders: [...m.pluginFolders, v] }); if (r.ok) { await jm("plugin.scan"); renderSettings(); } };
+    return [sgroup("VST3 folders",
+      srow("Always scanned", "C:\\Program Files\\Common Files\\VST3. Windows only lets administrators change it.", null),
+      ...m.pluginFolders.map((f) => srow(f, "", iconButton("trash", "Remove folder", async () => { await jm("plugin.folders", { folders: m.pluginFolders.filter((x) => x !== f) }); renderSettings(); }))),
+      srow("Add a folder", "Only add folders you trust. Each new plugin is checked in a separate process before it's used.", h("div", { class: "row-flex" }, folderIn, button("Add", addFolder, { ic: "plus" })), { wide: true }))];
+  }
+  // about
+  return [sgroup("",
+    h("div", { class: "sabout" }, h("div", { class: "logo" }, icon("bars")), h("div", {}, h("div", { class: "sname", text: "Jimmy Mixer" }), h("div", { class: "shint", text: S.version || "" }))),
+    srow("Open-source parts", "JUCE, RNNoise, SDL, Microsoft Fluent UI and VB-CABLE. Their licenses are in THIRD-PARTY-NOTICES.txt in the install folder.", null))];
 }
 /** VB-CABLE's playback side, if it's installed. */
 function cableInput() { return (S.devices.render || []).find((d) => /cable input/i.test(d.name) && /vb-audio/i.test(d.name)); }
@@ -1249,42 +1315,42 @@ function checkList(opts, selected, label) {
 function connectionsSection() {
   const c = S.controls || {};
   const m = S.model;
-  const out = [h("div", { class: "section", text: "Other kinds of controllers" })];
-  out.push(field("Game controllers, joysticks, button boxes", c.pads ? "Plugged-in ones show up in Found above and work right away. Use Add a control, then move a stick or press a button." : "Not available in this build.", null));
   // OSC
   const oscOn = m.oscPort > 0;
   const port = textInput({ value: String(m.oscPort || 9000), label: "OSC port", maxlength: 5 });
+  port.classList.add("port");
   const applyOsc = (on, lan) => jm("controls.set", { oscPort: on ? Number(port.value) || 9000 : 0, oscLan: lan }).then((r) => { if (!r.ok) toast(r.error, true); });
-  out.push(field("OSC (phone and tablet apps like TouchOSC, Wi-Fi boards like ESP32)", `${c.osc || "Off"}. In the app, send to this PC's address and this port. Faders send 0 to 1, buttons 0 or 1.`,
-    h("div", {},
-      h("div", { class: "row-flex" }, fswitch(oscOn, (on) => applyOsc(on, m.oscLan), "Listen for OSC"), h("span", { text: "Listen for OSC on port" }), port, button("Apply", () => applyOsc(true, m.oscLan), { appearance: "subtle" })),
-      h("div", { class: "row-flex" }, fswitch(m.oscLan, (lan) => applyOsc(oscOn, lan), "Allow other devices on my home network"), h("span", { text: "Allow phones and tablets on my home network (Windows may ask about the firewall)" })))));
   // Serial
   const ports = c.serial || [];
   const picked = new Set(m.serialPorts || []);
   const baud = dropdown([9600, 19200, 38400, 57600, 115200, 230400].map((b) => ({ value: String(b), text: `${b} baud` })), String(m.serialBaud || 115200), (v) => jm("controls.set", { serialBaud: Number(v) }), { label: "Speed" });
-  const rows = ports.length
-    ? ports.map((p) => h("div", { class: "check" },
-        fswitch(picked.has(p.port), (on) => { on ? picked.add(p.port) : picked.delete(p.port); jm("controls.set", { serialPorts: [...picked] }); }, p.name),
-        h("span", { text: p.name + (p.state ? ` (${p.state.toLowerCase()})` : "") })))
-    : [h("span", { class: "hint", text: "No COM ports found. Plug in your board." })];
-  out.push(field("Serial (Arduino and other boards)", "Only the ports you tick are opened, so printers and other serial devices are never touched. Each line the board sends is one control: \"knob1 512\" (0 to 1023), \"fader 0.5\", or \"btn1 1\" and \"btn1 0\".",
-    h("div", {}, h("div", { class: "checks one" }, ...rows), h("div", { class: "row-flex" }, h("span", { text: "Speed" }), baud))));
-  return out;
+  return [
+    sgroup("Game controllers, joysticks and button boxes",
+      srow(c.pads ? "Ready" : "Not available in this build", c.pads ? "Plug one in and it appears under Connected. Click Add a control, then move a stick or press a button. Works while a game has focus." : "", null)),
+    sgroup("OSC: phone and tablet apps, Wi-Fi boards",
+      srow("Listen for OSC", c.osc && c.osc !== "Off" ? c.osc : "Off. Apps like TouchOSC send to this PC's address and a port. Faders send 0 to 1, buttons 0 or 1.",
+        h("div", { class: "row-flex" }, port, button(oscOn ? "Apply" : "Turn on", () => applyOsc(true, m.oscLan), { appearance: oscOn ? "secondary" : "primary" }),
+          oscOn ? button("Turn off", () => applyOsc(false, m.oscLan), { appearance: "subtle" }) : null)),
+      srow("Allow phones and tablets on my home network", "Off: only apps on this PC. On: devices on your home network too (never the internet). Windows may ask about the firewall: allow Private networks only.",
+        fswitch(m.oscLan, (lan) => applyOsc(oscOn, lan), "Allow phones and tablets on my home network"))),
+    sgroup("Serial: Arduino and other boards",
+      ...(ports.length
+        ? ports.map((p) => srow(p.name, p.state ? p.state : picked.has(p.port) ? "Opening..." : "Not used",
+            fswitch(picked.has(p.port), (on) => { on ? picked.add(p.port) : picked.delete(p.port); jm("controls.set", { serialPorts: [...picked] }); }, p.name)))
+        : [srow("No COM ports found", "Plug in your board. It shows up here within a few seconds.", null)]),
+      srow("Speed", "Match the board's Serial.begin(). Each line it sends is one control: \"knob1 512\" (0 to 1023), \"fader 0.5\", or \"btn1 1\" and \"btn1 0\". Only the ports you switch on are opened, so printers and other serial devices are left alone.", baud)),
+  ];
 }
-function openControllers() {
-  ctl = { log: [], learn: null, waiting: false };
-  call({ cmd: "midi.monitor", on: true });
-  drawControllers();
-}
+function openControllers() { openSettings("controls"); }
 function closeControllers() { closeModal(); }
-function drawControllers() {
-  if (!ctl) return;
+function drawControllers() { if (ctl && settingsOpen && settingsTab === "controls") renderSettings(); }
+/** The Hardware controls page. */
+function controlsBody() {
   const devs = S.midiDevices || [];
   const busy = S.midiBusy || [];
   const maps = S.model.midiMaps || [];
-  const body = [h("h2", { text: "Hardware controls" }),
-    h("p", { class: "lead", text: devs.length ? `Found: ${devs.join(", ")}.` : "No MIDI devices found. Plug in your RØDECaster (or any MIDI controller). If it's plugged in, turn MIDI on in its settings." }),
+  const body = [
+    h("div", { class: "sfound" + (devs.length ? "" : " none") }, h("span", { class: "dot" }), h("span", { text: devs.length ? `Connected: ${devs.join(", ")}` : "Nothing connected yet. Plug in your RØDECaster, a MIDI controller or a game controller." })),
     busy.length ? h("p", { class: "wiz-warn", text: `Can't listen to ${busy.join(", ")}: another app is using it. Windows lets only one app open a MIDI device at a time. Close the other app (a Stream Deck plugin for your RØDECaster, Bitfocus Companion, or a DAW) and it connects by itself within a few seconds.` }) : null];
   if (ctl.learn) {
     const m = ctl.learn;
@@ -1313,19 +1379,19 @@ function drawControllers() {
       const r = await jm("midi.map", { map });
       if (r.ok && ctl) { ctl.learn = null; ctl.sig = ""; drawControllers(); toast("Control mapped"); }
     };
-    body.push(h("div", { class: "section first", text: `New control: ${ctlName(m)} on ${m.device}` }), form,
-      actions(button("Cancel", () => { ctl.learn = null; drawControllers(); }), button("Save", save, { appearance: "primary" })));
+    body.push(h("section", { class: "sgroup" }, h("h4", { text: `New control: ${ctlName(m)} on ${m.device}` }), h("div", { class: "sform" }, form,
+      actions(button("Cancel", () => { ctl.learn = null; drawControllers(); }), button("Save", save, { appearance: "primary" })))));
   } else {
-    body.push(h("div", { class: "section first", text: "Your controls" }),
-      maps.length ? h("div", { class: "maps" }, ...maps.map((mm, i) => h("div", { class: "kv" }, h("span", { text: `${ctlName({ ...mm, type: mm.type })}${mm.device ? " on " + mm.device : ""}` }), h("b", { text: describeMap(mm) }),
-        iconButton("trash", "Remove", () => jm("midi.unmap", { index: i }))))) : h("p", { class: "hint", text: "None yet." }),
-      h("div", { class: "row-flex" }, button(ctl.waiting ? "Now press, move or turn it..." : "Add a control", () => { ctl.waiting = true; call({ cmd: "midi.learn", on: true }); drawControllers(); }, { appearance: ctl.waiting ? "secondary" : "primary", ic: "plus" })),
-      h("div", { class: "section", text: "What the devices are sending" }),
-      h("div", { class: "midilog" }, ...(ctl.log.length ? ctl.log.map((x) => h("div", { text: `${x.device}: ${ctlName(x)} = ${x.value}` })) : [h("span", { class: "hint", text: "Press a button or move a fader on your device. If nothing appears, it isn't sending anything for that control." })])),
+    body.push(
+      sgroup("Your controls",
+        ...maps.map((mm, i) => srow(describeMap(mm), `${ctlName({ ...mm, type: mm.type })}${mm.device ? " on " + mm.device : ""}`, iconButton("trash", "Remove", () => jm("midi.unmap", { index: i })))),
+        srow(maps.length ? "Add another" : "Add your first control", ctl.waiting ? "Now press, move or turn the control on your device." : "Click, then touch the fader, knob or button you want to use.",
+          button(ctl.waiting ? "Waiting..." : "Add a control", () => { ctl.waiting = true; call({ cmd: "midi.learn", on: true }); drawControllers(); }, { appearance: ctl.waiting ? "secondary" : "primary", ic: "plus" }))),
+      sgroup("What your devices are sending",
+        h("div", { class: "midilog flat" }, ...(ctl.log.length ? ctl.log.map((x) => h("div", { text: `${x.device}: ${ctlName(x)} = ${x.value}` })) : [h("span", { class: "hint", text: "Touch a control on any connected device. If nothing appears here, it isn't sending anything for that control." })]))),
       ...connectionsSection());
-    body.push(actions(button("Done", closeControllers, { appearance: "primary" })));
   }
-  modal(...body);
+  return body;
 }
 function onMidi(d) {
   if (!ctl) return;
