@@ -167,6 +167,11 @@ private:
         void handleIncomingMidiMessage(juce::MidiInput* src, const juce::MidiMessage& m) override;
     };
     MidiIn midiIn;
+    struct ProbeShared { std::mutex lock; std::vector<float> peaks; bool fresh = false; };
+    std::shared_ptr<ProbeShared> probeShared = std::make_shared<ProbeShared>();
+    std::unique_ptr<win::CaptureStream> probe;
+    juce::String probeDevice;
+    uint32_t probeUntil = 0;
     std::vector<std::unique_ptr<juce::MidiInput>> midiInputs;
     juce::StringArray midiNames;
     uint32_t lastMidiScan = 0;

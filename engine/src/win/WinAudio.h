@@ -20,6 +20,7 @@ struct DeviceInfo {
     std::wstring id;   // stable endpoint id, what we store in settings
     std::wstring name; // "Headphones (RODECaster Duo)"
     bool isDefault = false;
+    int channels = 2;  // capture devices: how many channels the device delivers (multitrack interfaces have more)
 };
 
 /** Active endpoints. capture = microphones/inputs, otherwise playback devices. */
@@ -58,7 +59,12 @@ public:
     using Sink = std::function<void(const float* frames, uint32_t count, bool silent)>;
     enum class Kind { Device, Loopback, Process };
 
-    static std::unique_ptr<CaptureStream> device(const std::wstring& id, Sink sink);
+    /** first < 0: the device's channels mixed down to stereo (Windows does it). Otherwise take `count` (1 or 2)
+     *  channels starting at `first` (0-based), e.g. one mic on a multitrack interface. */
+    static std::unique_ptr<CaptureStream> device(const std::wstring& id, Sink sink, int first = -1, int count = 2);
+    /** Every channel of a device, as peaks about 10 times a second (for "which channel is my mic?"). */
+    using Peaks = std::function<void(const std::vector<float>& peaks)>;
+    static std::unique_ptr<CaptureStream> probe(const std::wstring& id, Peaks peaks);
     static std::unique_ptr<CaptureStream> loopback(const std::wstring& renderId, Sink sink);
     static std::unique_ptr<CaptureStream> process(uint32_t pid, Sink sink);
     ~CaptureStream();
@@ -68,13 +74,17 @@ public:
     const std::string& error() const { return err; }
 
 private:
-    CaptureStream(Kind k, std::wstring id, uint32_t pid, Sink s);
+    CaptureStream(Kind k, std::wstring id, uint32_t pid, Sink s, int first = -1, int count = 2, Peaks peaks = {});
+    std::vector<float> probePk;
+    uint32_t probeFrames = 0;
     void run();
 
     Kind kind;
     std::wstring id;
     uint32_t pid;
     Sink sink;
+    int first = -1, count = 2;
+    Peaks peaks;
     std::atomic<int> state{0}; // 0 starting, 1 running, 2 failed/stopped
     std::atomic<bool> quit{false};
     std::string err;

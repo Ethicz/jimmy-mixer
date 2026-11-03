@@ -14,6 +14,7 @@ static const std::wstring kPhones = L"{0.0.0.00000000}.{bbbb}";
 static const std::wstring kSink = L"{0.0.0.00000000}.{cccc}";
 static const std::wstring kCable = L"{0.0.0.00000000}.{dddd}";
 static const std::wstring kSpeakers = L"{0.0.0.00000000}.{eeee}";
+static const std::wstring kMulti = L"{0.0.1.00000000}.{ffff}"; // a 6-channel "multitrack" input
 
 std::atomic<float> stubMonitorPeak{0}, stubStreamPeak{0}, stubSpeakersPeak{0};
 
@@ -23,7 +24,7 @@ std::string narrow(const std::wstring& w) { return std::string(w.begin(), w.end(
 std::wstring widen(const std::string& s) { return std::wstring(s.begin(), s.end()); }
 
 std::vector<DeviceInfo> listDevices(bool capture) {
-    if (capture) return {{kMic, L"Test Mic", true}};
+    if (capture) return {{kMic, L"Test Mic", true, 2}, {kMulti, L"Test Multitrack", false, 6}};
     return {{kPhones, L"Test Headphones", true}, {kSink, L"Test Sink", false}, {kCable, L"Test Cable", false}, {kSpeakers, L"Test Speakers", false}};
 }
 std::wstring defaultDevice(bool capture) { return capture ? kMic : kPhones; }
@@ -45,10 +46,12 @@ uint32_t parentPid(uint32_t) { return 0; }
 std::wstring exeForPid(uint32_t) { return {}; }
 std::wstring exePathForPid(uint32_t) { return {}; }
 
-CaptureStream::CaptureStream(Kind k, std::wstring i, uint32_t p, Sink s) : kind(k), id(std::move(i)), pid(p), sink(std::move(s)) {
+CaptureStream::CaptureStream(Kind k, std::wstring i, uint32_t p, Sink s, int f, int n, Peaks pk)
+    : kind(k), id(std::move(i)), pid(p), sink(std::move(s)), first(f), count(n), peaks(std::move(pk)) {
     thread = std::thread([this] { run(); });
 }
-std::unique_ptr<CaptureStream> CaptureStream::device(const std::wstring& id, Sink s) { return std::unique_ptr<CaptureStream>(new CaptureStream(Kind::Device, id, 0, std::move(s))); }
+std::unique_ptr<CaptureStream> CaptureStream::device(const std::wstring& id, Sink s, int first, int count) { return std::unique_ptr<CaptureStream>(new CaptureStream(Kind::Device, id, 0, std::move(s), first, count)); }
+std::unique_ptr<CaptureStream> CaptureStream::probe(const std::wstring& id, Peaks p) { return std::unique_ptr<CaptureStream>(new CaptureStream(Kind::Device, id, 0, [](const float*, uint32_t, bool) {}, -2, 2, std::move(p))); }
 std::unique_ptr<CaptureStream> CaptureStream::loopback(const std::wstring& id, Sink s) { return std::unique_ptr<CaptureStream>(new CaptureStream(Kind::Loopback, id, 0, std::move(s))); }
 std::unique_ptr<CaptureStream> CaptureStream::process(uint32_t pid, Sink s) { return std::unique_ptr<CaptureStream>(new CaptureStream(Kind::Process, {}, pid, std::move(s))); }
 CaptureStream::~CaptureStream() {
@@ -56,6 +59,32 @@ CaptureStream::~CaptureStream() {
     if (thread.joinable()) thread.join();
 }
 void CaptureStream::run() {
+    if (kind == Kind::Device && id == kMulti) { // channels 1-2: a "main mix" at 0.1, channel 3: the mic at 0.5, the rest silent
+        state = 1;
+        double ph = 0;
+        float buf[480 * 2];
+        auto next = std::chrono::steady_clock::now();
+        while (!quit) {
+            float ch[6] = {};
+            std::vector<float> pk(6, 0.0f);
+            for (int i = 0; i < 480; ++i) {
+                const float s = float(std::sin(ph));
+                ph += 2 * M_PI * 220.0 / kRate;
+                ch[0] = ch[1] = 0.1f * s;
+                ch[2] = 0.5f * s;
+                for (int c = 0; c < 6; ++c) pk[size_t(c)] = std::max(pk[size_t(c)], std::abs(ch[c]));
+                const int a = first < 0 ? 0 : first, b = count == 2 ? a + 1 : a;
+                buf[i * 2] = first < 0 ? 0.1f * s + 0.5f * s * 0.5f : ch[a]; // "Windows downmix" when nothing is picked
+                buf[i * 2 + 1] = first < 0 ? buf[i * 2] : ch[b];
+            }
+            if (first == -2) { if (peaks) peaks(pk); }
+            else sink(buf, 480, false);
+            next += std::chrono::milliseconds(10);
+            std::this_thread::sleep_until(next);
+        }
+        state = 2;
+        return;
+    }
     if (kind == Kind::Device && id != kMic) {
         err = "Device not found";
         state = 2;

@@ -286,6 +286,14 @@ std::vector<DeviceInfo> listDevices(bool capture) {
         info.id = idOf(d.p);
         info.name = friendlyName(d.p);
         info.isDefault = info.id == def;
+        if (capture) {
+            Com<IAudioClient> ac;
+            WAVEFORMATEX* mf = nullptr;
+            if (SUCCEEDED(d->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, ac.putVoid())) && SUCCEEDED(ac->GetMixFormat(&mf)) && mf) {
+                info.channels = std::clamp<int>(mf->nChannels, 1, 32);
+                CoTaskMemFree(mf);
+            }
+        }
         out.push_back(std::move(info));
     }
     std::sort(out.begin(), out.end(), [](const DeviceInfo& a, const DeviceInfo& b) { return a.name < b.name; });
@@ -417,13 +425,18 @@ std::vector<AudioSession> listSessions(const std::wstring& renderId) {
 }
 
 // =============================================================================================
-CaptureStream::CaptureStream(Kind k, std::wstring i, uint32_t p, Sink s) : kind(k), id(std::move(i)), pid(p), sink(std::move(s)) {
+CaptureStream::CaptureStream(Kind k, std::wstring i, uint32_t p, Sink s, int f, int n, Peaks pk)
+    : kind(k), id(std::move(i)), pid(p), sink(std::move(s)), first(f), count(n), peaks(std::move(pk)) {
     wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     thread = std::thread([this] { run(); });
 }
 
-std::unique_ptr<CaptureStream> CaptureStream::device(const std::wstring& id, Sink sink) {
-    return std::unique_ptr<CaptureStream>(new CaptureStream(Kind::Device, id, 0, std::move(sink)));
+std::unique_ptr<CaptureStream> CaptureStream::device(const std::wstring& id, Sink sink, int first, int count) {
+    auto* c = new CaptureStream(Kind::Device, id, 0, std::move(sink), first, std::clamp(count, 1, 2));
+    return std::unique_ptr<CaptureStream>(c);
+}
+std::unique_ptr<CaptureStream> CaptureStream::probe(const std::wstring& id, Peaks p) {
+    return std::unique_ptr<CaptureStream>(new CaptureStream(Kind::Device, id, 0, [](const float*, uint32_t, bool) {}, -2, 2, std::move(p)));
 }
 std::unique_ptr<CaptureStream> CaptureStream::loopback(const std::wstring& renderId, Sink sink) {
     return std::unique_ptr<CaptureStream>(new CaptureStream(Kind::Loopback, renderId, 0, std::move(sink)));
@@ -464,6 +477,21 @@ void CaptureStream::run() {
     const REFERENCE_TIME bufferDuration = 200000; // 20 ms
     WAVEFORMATEXTENSIBLE fmt = floatStereo();
     bool pcm16 = false;
+    int devCh = 2;
+    if (kind == Kind::Device && first != -1) { // all of the device's channels, so we can pick some
+        WAVEFORMATEX* mf = nullptr;
+        if (SUCCEEDED(client->GetMixFormat(&mf)) && mf) {
+            devCh = std::clamp<int>(mf->nChannels, 1, 32);
+            DWORD mask = 0;
+            if (mf->wFormatTag == WAVE_FORMAT_EXTENSIBLE && mf->cbSize >= 22) mask = reinterpret_cast<WAVEFORMATEXTENSIBLE*>(mf)->dwChannelMask;
+            CoTaskMemFree(mf);
+            fmt.Format.nChannels = WORD(devCh);
+            fmt.Format.nBlockAlign = WORD(devCh * 4);
+            fmt.Format.nAvgBytesPerSec = kRate * devCh * 4;
+            fmt.dwChannelMask = mask;
+        }
+        if (first >= 0 && first + count > devCh) first = -1, devCh = 2, fmt = floatStereo(); // channel not there: fall back
+    }
     h = client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, bufferDuration, 0, &fmt.Format, nullptr);
     if (FAILED(h) && kind == Kind::Process) { // some builds only take integer PCM for per-app capture
         WAVEFORMATEX f16 = pcm16Stereo();
@@ -489,7 +517,31 @@ void CaptureStream::run() {
             DWORD fl = 0;
             if (FAILED(h = cap->GetBuffer(&data, &frames, &fl, nullptr, nullptr))) break;
             const bool silent = (fl & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
-            if (pcm16 && !silent) {
+            if (devCh != 2 || first >= 0 || first == -2) { // picking channels out of a multichannel stream
+                const float* src = reinterpret_cast<const float*>(data);
+                if (first == -2) { // probe: per-channel peaks, about 10 a second
+                    if (probePk.size() != size_t(devCh)) probePk.assign(size_t(devCh), 0.0f);
+                    if (!silent)
+                        for (UINT32 i = 0; i < frames; ++i)
+                            for (int c = 0; c < devCh; ++c) probePk[size_t(c)] = std::max(probePk[size_t(c)], std::abs(src[size_t(i) * devCh + c]));
+                    probeFrames += frames;
+                    if (probeFrames >= 4800) {
+                        if (peaks) peaks(probePk);
+                        std::fill(probePk.begin(), probePk.end(), 0.0f);
+                        probeFrames = 0;
+                    }
+                } else if (silent) {
+                    sink(nullptr, frames, true);
+                } else {
+                    conv.resize(size_t(frames) * 2);
+                    const int a = std::max(0, first), b = count == 2 ? a + 1 : a;
+                    for (UINT32 i = 0; i < frames; ++i) {
+                        conv[size_t(i) * 2] = src[size_t(i) * devCh + a];
+                        conv[size_t(i) * 2 + 1] = src[size_t(i) * devCh + b];
+                    }
+                    sink(conv.data(), frames, false);
+                }
+            } else if (pcm16 && !silent) {
                 conv.resize(size_t(frames) * 2);
                 const int16_t* s = reinterpret_cast<const int16_t*>(data);
                 for (size_t i = 0; i < conv.size(); ++i) conv[i] = float(s[i]) / 32768.0f;

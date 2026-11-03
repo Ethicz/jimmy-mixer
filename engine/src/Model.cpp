@@ -12,6 +12,19 @@ int mixFromName(const String& s) {
     return -1;
 }
 
+bool parseInputs(const String& s, int& first, int& count) {
+    // "" = all channels mixed; "3" = hardware channel 3; "3-4" = channels 3 and 4 as a stereo pair
+    first = -1;
+    count = 2;
+    if (s.isEmpty()) return true;
+    const int a = s.upToFirstOccurrenceOf("-", false, false).getIntValue();
+    const int b = s.contains("-") ? s.fromFirstOccurrenceOf("-", false, false).getIntValue() : a;
+    if (a < 1 || a > 32 || (b != a && b != a + 1) || !s.containsOnly("0123456789-")) return false;
+    first = a - 1;
+    count = b == a ? 1 : 2;
+    return true;
+}
+
 bool ChannelModel::muted(int mixCount) const {
     for (int m = 0; m < mixCount && m < kMaxMixes; ++m)
         if (!mix[m].mute) return false;
@@ -157,6 +170,7 @@ var toVar(const ChannelModel& c, bool withState, const juce::StringArray& mixIds
     o->setProperty("invert", c.invert);
     static const char* modes[] = {"stereo", "mono", "left", "right"};
     o->setProperty("channels", modes[juce::jlimit(0, 3, c.chanMode)]);
+    o->setProperty("inputs", c.inFirst < 0 ? String() : c.inCount == 1 ? String(c.inFirst + 1) : String(c.inFirst + 1) + "-" + String(c.inFirst + 2));
     juce::Array<var> apps;
     for (auto& a : c.apps) apps.add(a);
     o->setProperty("apps", apps);
@@ -200,6 +214,7 @@ bool channelFromVar(const var& v, ChannelModel& c, const juce::StringArray& mixI
         const String m = v["channels"].toString();
         c.chanMode = m == "mono" ? 1 : m == "left" ? 2 : m == "right" ? 3 : 0;
     }
+    parseInputs(v["inputs"].toString(), c.inFirst, c.inCount);
     c.apps.clear();
     if (auto* arr = v["apps"].getArray())
         for (auto& a : *arr) {

@@ -58,6 +58,8 @@ struct ChannelModel {
     float trim = 0.0f;
     bool invert = false;  // flip polarity (phase)
     int chanMode = 0;     // 0 stereo, 1 mono (L+R), 2 left only, 3 right only (both feed both sides)
+    int inFirst = -1;     // input devices with more than 2 channels: first hardware channel (0-based), -1 = all mixed
+    int inCount = 2;      // 1 or 2 hardware channels from inFirst
     Level mix[MixCount];
     std::vector<PluginModel> plugins;
     bool muted(int mixCount) const; // muted in every live mix ("mute everywhere")
@@ -128,6 +130,7 @@ bool presetFromVar(const juce::var& v, Preset& out, const juce::StringArray& mix
 Model defaultModel();
 
 bool midiMapFromVar(const juce::var& v, MidiMap& out);
+bool parseInputs(const juce::String& s, int& first, int& count); // "", "3" or "3-4"
 juce::var toVar(const MidiMap& m);
 juce::String cleanName(const juce::String& s);      // letters, numbers, simple punctuation, trimmed
 juce::String cleanExe(const juce::String& s);       // "Discord.exe" -> "discord.exe", "" if invalid

@@ -902,3 +902,10 @@ fluent-button[appearance="primary"]:hover { background: linear-gradient(180deg, 
 .mtext small { display: flex; align-items: center; gap: 4px; }
 .midilog { font: 11.5px/1.6 Consolas, monospace; color: var(--text-2); background: var(--well); border: 1px solid var(--line); border-radius: var(--r); padding: 6px 8px; min-height: 60px; max-height: 160px; overflow: auto; }
 .maps .kv { align-items: center; }
+.probe { display: flex; flex-direction: column; gap: 3px; margin-top: 6px; }
+.probe.hidden { display: none; }
+.pbar { display: flex; align-items: center; gap: 8px; height: 20px; padding: 0 4px; border: 1px solid transparent; border-radius: var(--r); background: transparent; color: var(--text-2); }
+.pbar:hover { border-color: var(--line-2); background: var(--s2); color: var(--text); }
+.pbar span { width: 16px; text-align: right; font-size: 11px; }
+.pbar .pm { flex: 1; height: 6px; background: var(--well); position: relative; overflow: hidden; }
+.pbar .pm i { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--m-green); transition: width 80ms linear; }

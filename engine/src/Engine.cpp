@@ -110,6 +110,7 @@ void Engine::shutdown() {
     stopTimer();
     for (auto& in : midiInputs) in->stop();
     midiInputs.clear();
+    probe.reset();
     if (dirty) saveNow(); // while the effects hosts are still up, so their settings are saved
     closeOutputs();
     core.publish(std::make_unique<Graph>()); // audio is stopped, so the old graph is freed right away
@@ -315,7 +316,11 @@ bool Engine::openStream(SourceEntry& e, const String& key) {
         else src->ring.write(f, n);
     };
     const String d = e.descriptor;
-    if (d.startsWith("in:")) e.stream = win::CaptureStream::device(w(d.substring(3)), sink);
+    if (d.startsWith("in:")) {
+        juce::StringArray parts;
+        parts.addTokens(d.substring(3), "|", "");
+        e.stream = win::CaptureStream::device(w(parts[0]), sink, parts.size() > 1 ? parts[1].getIntValue() : -1, parts.size() > 2 ? parts[2].getIntValue() : 2);
+    }
     else if (d.startsWith("lb:")) e.stream = win::CaptureStream::loopback(w(d.substring(3)), sink);
     else if (d.startsWith("pid:")) e.stream = win::CaptureStream::process(uint32_t(d.substring(4).getLargeIntValue()), sink);
     juce::ignoreUnused(key);
@@ -326,7 +331,7 @@ void Engine::syncSources() {
     std::map<String, std::pair<String, String>> wanted; // key -> (channel, descriptor)
     for (auto& c : model.channels) {
         if (c.device.isEmpty()) continue;
-        if (c.kind == Kind::Input) wanted["ch:" + c.id] = {c.id, "in:" + c.device};
+        if (c.kind == Kind::Input) wanted["ch:" + c.id] = {c.id, "in:" + c.device + "|" + String(c.inFirst) + "|" + String(c.inCount)};
         if (c.kind == Kind::Loopback) wanted["ch:" + c.id] = {c.id, "lb:" + c.device};
     }
     if (perAppSupported)
@@ -582,6 +587,23 @@ void Engine::timerCallback() {
     }
     emitFxMeters();
     handleMidi();
+    if (probe) {
+        std::vector<float> pk;
+        {
+            std::lock_guard<std::mutex> l(probeShared->lock);
+            if (probeShared->fresh) pk = probeShared->peaks;
+            probeShared->fresh = false;
+        }
+        if (!pk.empty() && emit) {
+            auto* o = new juce::DynamicObject();
+            o->setProperty("device", probeDevice);
+            juce::Array<var> arr;
+            for (float x : pk) arr.add(x);
+            o->setProperty("peaks", arr);
+            emit("probe", var(o));
+        }
+        if (now >= probeUntil) probe.reset(); // the panel asks again while it stays open
+    }
     if (now - lastMidiScan >= 3000) {
         lastMidiScan = now;
         scanMidi();
@@ -823,6 +845,7 @@ juce::var Engine::view() {
             x->setProperty("id", s(d.id));
             x->setProperty("name", s(d.name));
             x->setProperty("default", d.isDefault);
+            x->setProperty("channels", d.channels);
             arr.add(var(x));
         }
         return arr;
@@ -950,6 +973,22 @@ juce::var Engine::command(const juce::var& r, Origin origin) {
         return ok();
     }
     if (cmd == "device.set") return cmdSetDevice(r);
+    if (cmd == "input.probe") { // live level of every channel of an input device, to find which one is the mic
+        probe.reset();
+        probeDevice = r["device"].toString();
+        if (probeDevice.isEmpty()) return ok();
+        bool found = false;
+        for (auto& d : win::listDevices(true)) found = found || s(d.id) == probeDevice;
+        if (!found) { probeDevice = {}; return fail("That device isn't connected."); }
+        auto shared = probeShared;
+        probe = win::CaptureStream::probe(w(probeDevice), [shared](const std::vector<float>& pk) {
+            std::lock_guard<std::mutex> l(shared->lock);
+            shared->peaks = pk;
+            shared->fresh = true;
+        });
+        probeUntil = nowMs() + 60000;
+        return ok();
+    }
     if (cmd == "midi.learn") { flag(r, "on", midiLearn); return ok(); }
     if (cmd == "midi.monitor") { flag(r, "on", midiMonitor); return ok(); }
     if (cmd == "midi.map") { // add (or replace the binding for the same control)
@@ -1280,6 +1319,13 @@ juce::var Engine::cmdChannelUpdate(const juce::var& r) {
         if (mode < 0) return fail("channels: stereo, mono, left or right");
         c->chanMode = mode;
     }
+    if (r.hasProperty("inputs") && c->kind == Kind::Input) {
+        int f, n;
+        if (!parseInputs(r["inputs"].toString(), f, n)) return fail("inputs: \"\", \"3\" or \"3-4\"");
+        if (f != c->inFirst || n != c->inCount) structural = true;
+        c->inFirst = f;
+        c->inCount = n;
+    }
     if (r.hasProperty("device") && (c->kind == Kind::Input || c->kind == Kind::Loopback)) {
         const String id = r["device"].toString();
         bool found = id.isEmpty();
@@ -1287,6 +1333,7 @@ juce::var Engine::cmdChannelUpdate(const juce::var& r) {
         if (!found) return fail("That device isn't connected.");
         if (c->kind == Kind::Loopback && id.isNotEmpty() && (id == model.monitor || id == monitorDevUsed || id == model.stream))
             return fail("Capturing the mixer's own output would loop it back on itself.");
+        if (id != c->device && !r.hasProperty("inputs")) c->inFirst = -1, c->inCount = 2; // a new device starts with all its channels
         c->device = id;
         structural = true;
     }

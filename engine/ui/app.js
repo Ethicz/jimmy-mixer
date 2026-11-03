@@ -829,6 +829,7 @@ function renderChannelPanel(box) {
     : c.kind === "loopback" ? devicePicker("render", c.device, { noneLabel: "No device", exclude: [S.model.sink, S.status.monitorDevice, S.model.streamDevice] }, (v) => jm("channel.update", { id: c.id, device: v || "" })) : null;
   body.append(sec("Input",
     device ? field("Device", c.status && c.status !== "ok" ? c.status : "", device) : null,
+    c.kind === "input" ? hwChannelPicker(c) : null,
     h("div", { class: "inputline flat" }, h("span", { class: "k", text: "Level" }), h("div", { class: "meter" }, meterEl(c.id + ":in", true))),
     h("div", { class: "field trimrow" }, trimKnob(c, 52), h("div", { class: "hint", text: "Trim boosts or cuts the signal before the effects. Drag, scroll, or double-click to reset." })),
     field("Channels", c.kind === "input" ? "Left only or Right only fixes a mic that only comes out of one side." : "Mono helps when one side is much louder than the other.", dropdown(MODES, c.channels || "stereo", (v) => jm("channel.update", { id: c.id, channels: v }), { label: "Channels", cls: "wide" })),
@@ -1174,6 +1175,41 @@ function silentOutputGuess() {
   for (const re of rank) { const d = free.find((x) => re.test(x.name)); if (d) return d; }
   return null;
 }
+// ============================================================================ multitrack inputs
+// Interfaces like the RØDECaster send many channels at once (the main mix, each mic, ...). Picking the
+// mic's own channel keeps everything else (game audio, music) out of the Mic channel.
+let probeView = null; // { device, bars: [], el }
+function hwChannelPicker(c) {
+  const dev = (S.devices.capture || []).find((d) => d.id === c.device);
+  const n = dev ? dev.channels || 2 : 2;
+  if (n <= 2) return null;
+  const opts = [{ value: "", text: `All ${n} channels mixed together` }];
+  for (let i = 1; i <= n; i++) opts.push({ value: String(i), text: `Channel ${i} (mono)` });
+  for (let i = 1; i < n; i += 2) opts.push({ value: `${i}-${i + 1}`, text: `Channels ${i} and ${i + 1} (stereo)` });
+  const bars = h("div", { class: "probe hidden" });
+  const box = h("div", { class: "field" }, h("label", { text: "Hardware channel" }),
+    dropdown(opts, c.inputs || "", (v) => jm("channel.update", { id: c.id, inputs: v }), { label: "Hardware channel", cls: "wide" }),
+    h("div", { class: "row-flex" }, button("Find my mic", () => {
+      bars.classList.remove("hidden");
+      probeView = { device: c.device, channel: c.id, bars: [], el: bars, n };
+      bars.replaceChildren(h("div", { class: "hint", text: "Talk now. The bar that jumps is your mic: click it." }),
+        ...Array.from({ length: n }, (_, i) => {
+          const fill = h("i");
+          const b = h("button", { class: "pbar", title: `Use channel ${i + 1}`, onclick: () => { jm("channel.update", { id: c.id, inputs: String(i + 1) }); jm("input.probe", { device: "" }); probeView = null; } }, h("span", { text: String(i + 1) }), h("div", { class: "pm" }, fill));
+          probeView.bars.push(fill);
+          return b;
+        }));
+      jm("input.probe", { device: c.device });
+    }, { ic: "mic" })),
+    h("div", { class: "hint", text: "Your device sends " + n + " channels. Pick the one your mic is on so nothing else leaks into this channel." }),
+    bars);
+  return box;
+}
+function onProbe(d) {
+  if (!probeView || d.device !== probeView.device || !probeView.el.isConnected) return;
+  (d.peaks || []).forEach((p, i) => { const f = probeView.bars[i]; if (f) f.style.width = (peakToPos(p) * 100).toFixed(1) + "%"; });
+}
+
 // ============================================================================ hardware controllers (MIDI)
 var ctl = null; // { log: [], learn: null | msg, waiting, sig } (var: closeModal reads it and is declared earlier)
 const ACTIONS = [["level", "Volume (fader or knob)"], ["mute", "Mute"], ["preset", "Apply preset"], ["fx", "Effects on/off"], ["switch", "Output switch"]];
@@ -1369,7 +1405,7 @@ function wizPage() {
             extra: () => {
               const m = micChannel();
               const status = h("span", { class: "wiz-hear dim", id: "wizHear", text: "Say something. The bar should move." });
-              return h("div", { class: "wiz-meter" }, m ? h("div", { class: "meter wiz-bar" }, meterEl(m.id + ":in", true)) : null, status);
+              return h("div", {}, h("div", { class: "wiz-meter" }, m ? h("div", { class: "meter wiz-bar" }, meterEl(m.id + ":in", true)) : null, status), m ? hwChannelPicker(m) : null);
             },
           })
         : h("p", { class: "wiz-warn", text: "No microphones found. Plug one in, or click Next to skip this for now." }),
@@ -1569,7 +1605,7 @@ function toast(text, err = false) {
 // Lets the page be opened in a normal browser for design work. Never used inside the app.
 const mock = (() => {
   const listeners = {};
-  const cap = [{ id: "{0.0.1.00000000}.{mic}", name: "Fader1 (RØDECaster)", default: true }, { id: "{0.0.1.00000000}.{cab}", name: "CABLE Output (VB-Audio)", default: false }];
+  const cap = [{ id: "{0.0.1.00000000}.{mic}", name: "Microphone (RODECaster Duo Main Multitrack)", default: true, channels: 8 }, { id: "{0.0.1.00000000}.{cab}", name: "CABLE Output (VB-Audio)", default: false }];
   const ren = [{ id: "{0.0.0.00000000}.{sys}", name: "System (RØDECaster)", default: false }, { id: "{0.0.0.00000000}.{rt}", name: "Realtek Digital Output", default: true }, { id: "{0.0.0.00000000}.{va}", name: "Virtual A (RØDECaster)", default: false }, { id: "{0.0.0.00000000}.{cab}", name: "CABLE Input (VB-Audio Virtual Cable)", default: false }];
   const lvl = (db = 0, mute = false) => ({ db, mute });
   const ch = (id, name, kind, color, icon_, extra = {}) => ({ id, name, kind, device: "", color, icon: icon_, trim: 0, channels: "stereo", invert: false, sources: 1, sourcesLive: 1, apps: [], monitor: lvl(), stream: lvl(), plugins: [], status: "ok", ...extra });
@@ -1665,6 +1701,7 @@ const mock = (() => {
         case "state": return { ok: true, ...st };
         case "icons": return { ok: true };
         case "midi.monitor": return { ok: true };
+        case "input.probe": clearInterval(mock.probeT); if (r.device) mock.probeT = setInterval(() => emit("probe", { device: r.device, peaks: [0.2, 0.2, 0.05 + Math.random() * 0.6, 0.01, 0, 0, 0.1, 0.1] }), 100); return { ok: true };
         case "midi.learn": if (r.on) setTimeout(() => emit("midi", { device: "RODECaster Duo MIDI function", type: "cc", channel: 2, number: 27, value: 1, learn: true }), 600); return { ok: true };
         case "midi.map": model.midiMaps = [...(model.midiMaps || []).filter((x) => !(x.channel === r.map.channel && x.number === r.map.number)), r.map]; break;
         case "midi.unmap": model.midiMaps.splice(r.index, 1); break;
@@ -1719,6 +1756,7 @@ on("profile", (d) => {
 });
 on("cable", wizCable);
 on("midi", onMidi);
+on("probe", onProbe);
 on("fxCrash", (d) => toast(d.plugin ? `${d.plugin} crashed on ${d.channelName}. Audio is still playing. Open its effects to reload.` : `Effects on ${d.channelName} stopped. Audio is still playing.`, true));
 on("meters", (m) => {
   const ids = mixList().map((mx) => mx.id);

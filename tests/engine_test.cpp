@@ -483,6 +483,39 @@ int main(int argc, char** argv) {
             CHECK(e.view()["model"]["monitorDevice"] == phones, "and back");
             CHECK(!bool(cmd(obj({{"cmd", "mix.add"}}), jm::Engine::Origin::Pipe)["ok"]), "the pipe can't add mixes");
 
+            std::puts("multitrack inputs");
+            {
+                const juce::String multi = "{0.0.1.00000000}.{ffff}";
+                const var dv = e.view();
+                int chs = 0;
+                for (auto& d : *dv["devices"]["capture"].getArray())
+                    if (d["id"] == multi) chs = int(d["channels"]);
+                CHECK(chs == 6, "the view says how many channels an input device has");
+                juce::Array<var> got;
+                e.emit = [&](const juce::String& ev, const var& d) { if (ev == "probe") got = *d["peaks"].getArray(); };
+                CHECK(bool(cmd(obj({{"cmd", "input.probe"}, {"device", multi}}))["ok"]), "probe every channel of it");
+                pump(400);
+                CHECK(got.size() == 6 && float(got[2]) > 0.45f && float(got[0]) < 0.15f && float(got[4]) < 0.01f, "the probe shows which channel is loud (channel 3, the mic)");
+                cmd(obj({{"cmd", "input.probe"}, {"device", ""}}));
+                e.emit = nullptr;
+                auto add = cmd(obj({{"cmd", "channel.add"}, {"kind", "input"}, {"name", "Duo mic"}, {"device", multi}}));
+                const juce::String dm = add["id"].toString();
+                CHECK(bool(cmd(obj({{"cmd", "channel.update"}, {"id", dm}, {"inputs", "3"}}))["ok"]), "use hardware channel 3 only");
+                CHECK(!bool(cmd(obj({{"cmd", "channel.update"}, {"id", dm}, {"inputs", "3-7"}}))["ok"]), "nonsense channel ranges are refused");
+                for (auto& [id, mon, str] : saved) cmd(obj({{"cmd", "channel.mute"}, {"id", id}, {"mix", "all"}, {"mute", true}}));
+                cmd(obj({{"cmd", "channel.mute"}, {"id", dm}, {"mix", "monitor"}, {"mute", false}}));
+                cmd(obj({{"cmd", "channel.mute"}, {"id", dm}, {"mix", "stream"}, {"mute", true}}));
+                cmd(obj({{"cmd", "channel.level"}, {"id", dm}, {"mix", "monitor"}, {"db", 0}}));
+                pump(500);
+                const float only3 = typicalPeak(jm::win::stubMonitorPeak, 400);
+                cmd(obj({{"cmd", "channel.update"}, {"id", dm}, {"inputs", ""}}));
+                pump(500);
+                const float mixed = typicalPeak(jm::win::stubMonitorPeak, 400);
+                std::printf("       channel 3 only: %.3f, all channels mixed: %.3f\n", only3, mixed);
+                CHECK(std::abs(only3 - 0.5f) < 0.03f, "the mic channel comes through on its own");
+                CHECK(std::abs(mixed - only3) > 0.05f, "and that's different from the whole device mixed down");
+                cmd(obj({{"cmd", "channel.remove"}, {"id", dm}}));
+            }
             std::puts("MIDI controllers");
             {
                 juce::String learned;
