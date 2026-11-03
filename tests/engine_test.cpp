@@ -483,6 +483,48 @@ int main(int argc, char** argv) {
             CHECK(e.view()["model"]["monitorDevice"] == phones, "and back");
             CHECK(!bool(cmd(obj({{"cmd", "mix.add"}}), jm::Engine::Origin::Pipe)["ok"]), "the pipe can't add mixes");
 
+            std::puts("MIDI controllers");
+            {
+                juce::String learned;
+                e.emit = [&](const juce::String& ev, const var& d) { if (ev == "midi" && bool(d["learn"])) learned = d["type"].toString() + String(int(d["channel"])) + ":" + String(int(d["number"])); };
+                cmd(obj({{"cmd", "midi.learn"}, {"on", true}}));
+                e.injectMidi("RODECaster Duo MIDI function", 0, 2, 27, 1);
+                pump(200);
+                CHECK(learned == "cc2:27", "learn reports the control you touched");
+                e.emit = nullptr;
+                auto mp = [&](const char* type, int ch, int num, const char* action, const char* target, const char* mixv) {
+                    return cmd(obj({{"cmd", "midi.map"}, {"map", obj({{"device", "RODECaster Duo MIDI function"}, {"type", type}, {"channel", ch}, {"number", num}, {"action", action}, {"target", target}, {"mix", mixv}})}}));
+                };
+                CHECK(bool(mp("cc", 2, 27, "mute", "music", "all")["ok"]), "map a Duo mute button to mute Music everywhere");
+                CHECK(bool(mp("cc", 3, 7, "level", "music", "monitor")["ok"]), "map a fader to Music in Me");
+                CHECK(!bool(mp("cc", 3, 7, "explode", "music", "monitor")["ok"]), "unknown actions are refused");
+                CHECK(!bool(mp("cc", 3, 7, "level", "../evil", "monitor")["ok"]), "bad targets are refused");
+                cmd(obj({{"cmd", "channel.mute"}, {"id", "music"}, {"mix", "all"}, {"mute", false}}));
+                e.injectMidi("RODECaster Duo MIDI function", 0, 2, 27, 1);
+                pump(150);
+                e.injectMidi("RODECaster Duo MIDI function", 0, 2, 27, 0); // release does nothing
+                pump(150);
+                auto mv = e.view();
+                bool allMuted = false;
+                for (auto& c : *mv["model"]["channels"].getArray())
+                    if (c["id"] == "music") allMuted = bool(c["monitor"]["mute"]) && bool(c["stream"]["mute"]);
+                CHECK(allMuted, "pressing it mutes Music in every mix");
+                for (int v : {10, 50, 99}) e.injectMidi("RODECaster Duo MIDI function", 0, 3, 7, v); // a fader burst
+                pump(150);
+                mv = e.view();
+                double db = 0;
+                for (auto& c : *mv["model"]["channels"].getArray())
+                    if (c["id"] == "music") db = double(c["monitor"]["db"]);
+                CHECK(std::abs(db - 0.0) < 0.6, "moving the fader to 99 of 127 sets about 0 dB (unity is at 78 %)");
+                e.injectMidi("Some Other Box", 0, 3, 7, 0);
+                pump(150);
+                mv = e.view();
+                for (auto& c : *mv["model"]["channels"].getArray())
+                    if (c["id"] == "music") db = double(c["monitor"]["db"]);
+                CHECK(std::abs(db) < 0.6, "other devices don't trigger it");
+                CHECK(bool(cmd(obj({{"cmd", "midi.unmap"}, {"index", 0}}))["ok"]) && e.view()["model"]["midiMaps"].size() == 1, "mappings can be removed");
+                cmd(obj({{"cmd", "midi.unmap"}, {"index", 0}}));
+            }
             CHECK(!bool(cmd(obj({{"cmd", "mix.remove"}, {"mix", "stream"}}))["ok"]), "Stream can't be removed");
             CHECK(bool(cmd(obj({{"cmd", "mix.remove"}, {"mix", chatMix}}))["ok"]), "an added mix can");
             CHECK(e.view()["model"]["mixes"].size() == 2, "and it's gone");

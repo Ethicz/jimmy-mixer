@@ -228,6 +228,34 @@ bool channelFromVar(const var& v, ChannelModel& c, const juce::StringArray& mixI
     return true;
 }
 
+var toVar(const MidiMap& mm) {
+    auto* o = new juce::DynamicObject();
+    o->setProperty("device", mm.device);
+    o->setProperty("type", mm.type == 1 ? "note" : "cc");
+    o->setProperty("channel", mm.channel);
+    o->setProperty("number", mm.number);
+    o->setProperty("action", mm.action);
+    o->setProperty("target", mm.target);
+    o->setProperty("mix", mm.mix);
+    return var(o);
+}
+
+bool midiMapFromVar(const var& v, MidiMap& mm) {
+    if (!v.isObject()) return false;
+    static const juce::StringArray actions{"level", "mute", "preset", "fx", "switch"};
+    mm.device = v["device"].toString().substring(0, 64).removeCharacters("\r\n\t");
+    mm.type = v["type"].toString() == "note" ? 1 : 0;
+    mm.channel = juce::jlimit(1, 16, int(v["channel"]));
+    mm.number = juce::jlimit(0, 127, int(v["number"]));
+    mm.action = v["action"].toString();
+    if (!actions.contains(mm.action)) return false;
+    mm.target = v["target"].toString();
+    if (mm.target.isNotEmpty() && mm.target != "__master" && !validId(mm.target)) return false;
+    mm.mix = v["mix"].toString();
+    if (mm.mix.isNotEmpty() && mm.mix != "all" && mm.mix != "monitor" && mm.mix != "stream" && !validId(mm.mix)) return false;
+    return true;
+}
+
 var toVar(const Model& m, bool withState) {
     auto* o = new juce::DynamicObject();
     o->setProperty("version", 1);
@@ -258,6 +286,9 @@ var toVar(const Model& m, bool withState) {
     juce::Array<var> known;
     for (auto& a : m.knownApps) known.add(a);
     o->setProperty("knownApps", known);
+    juce::Array<var> maps;
+    for (auto& mm : m.midiMaps) maps.add(toVar(mm));
+    o->setProperty("midiMaps", maps);
     juce::Array<var> folders;
     for (auto& f : m.pluginFolders) folders.add(f);
     o->setProperty("pluginFolders", folders);
@@ -349,6 +380,11 @@ Model modelFromVar(const var& v) {
         for (auto& a : *arr) {
             const String e = cleanExe(a.toString());
             if (e.isNotEmpty() && m.knownApps.size() < limits::maxKnownApps) m.knownApps.addIfNotAlreadyThere(e);
+        }
+    if (auto* arr = v["midiMaps"].getArray())
+        for (auto& mv : *arr) {
+            MidiMap mm;
+            if (midiMapFromVar(mv, mm) && m.midiMaps.size() < 64) m.midiMaps.push_back(mm);
         }
     if (auto* arr = v["pluginFolders"].getArray())
         for (auto& f : *arr)

@@ -108,6 +108,8 @@ void Engine::shutdown() {
     if (!started) return;
     started = false;
     stopTimer();
+    for (auto& in : midiInputs) in->stop();
+    midiInputs.clear();
     if (dirty) saveNow(); // while the effects hosts are still up, so their settings are saved
     closeOutputs();
     core.publish(std::make_unique<Graph>()); // audio is stopped, so the old graph is freed right away
@@ -579,6 +581,11 @@ void Engine::timerCallback() {
         emit("meters", var(m));
     }
     emitFxMeters();
+    handleMidi();
+    if (now - lastMidiScan >= 3000) {
+        lastMidiScan = now;
+        scanMidi();
+    }
     if (now - lastPoll >= 1000) {
         lastPoll = now;
         pollSessions();
@@ -901,6 +908,11 @@ juce::var Engine::view() {
     o->setProperty("cableBundled", win::bundledCableSetup().existsAsFile());
     o->setProperty("cableBusy", cableBusy.load());
     o->setProperty("iconsVersion", iconsVersion);
+    {
+        juce::Array<var> md;
+        for (auto& n : midiNames) md.add(n);
+        o->setProperty("midiDevices", md);
+    }
     o->setProperty("deckPlugin", juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile("JimmyMixer.streamDeckPlugin").existsAsFile());
     return var(o);
 }
@@ -938,6 +950,25 @@ juce::var Engine::command(const juce::var& r, Origin origin) {
         return ok();
     }
     if (cmd == "device.set") return cmdSetDevice(r);
+    if (cmd == "midi.learn") { flag(r, "on", midiLearn); return ok(); }
+    if (cmd == "midi.monitor") { flag(r, "on", midiMonitor); return ok(); }
+    if (cmd == "midi.map") { // add (or replace the binding for the same control)
+        MidiMap mm;
+        if (!midiMapFromVar(r["map"], mm)) return fail("That mapping isn't valid.");
+        auto& maps = model.midiMaps;
+        maps.erase(std::remove_if(maps.begin(), maps.end(), [&](const MidiMap& x) { return x.device == mm.device && x.type == mm.type && x.channel == mm.channel && x.number == mm.number; }), maps.end());
+        if (maps.size() >= 64) return fail("That's the maximum of 64 controls.");
+        maps.push_back(mm);
+        changed(false);
+        return ok();
+    }
+    if (cmd == "midi.unmap") {
+        const int i = int(r["index"]);
+        if (i < 0 || i >= int(model.midiMaps.size())) return fail("No such mapping");
+        model.midiMaps.erase(model.midiMaps.begin() + i);
+        changed(false);
+        return ok();
+    }
     if (cmd == "deck.state") { // what Stream Deck keys and dials show (names and levels only, no device ids or paths)
         auto* o = new juce::DynamicObject();
         juce::Array<var> mixes;
@@ -1278,6 +1309,102 @@ String Engine::iconDataUri(const String& path) {
     juce::ignoreUnused(path);
     return {};
 #endif
+}
+
+// ---- MIDI -------------------------------------------------------------------------------------
+void Engine::MidiIn::handleIncomingMidiMessage(juce::MidiInput* src, const juce::MidiMessage& m) {
+    MidiMsg msg{src ? src->getName() : String(), -1, m.getChannel(), 0, 0};
+    if (m.isController()) { msg.type = 0; msg.number = m.getControllerNumber(); msg.value = m.getControllerValue(); }
+    else if (m.isNoteOn()) { msg.type = 1; msg.number = m.getNoteNumber(); msg.value = m.getVelocity(); }
+    else if (m.isNoteOff()) { msg.type = 1; msg.number = m.getNoteNumber(); msg.value = 0; }
+    else return;
+    std::lock_guard<std::mutex> l(lock);
+    if (queue.size() < 1024) queue.push_back(msg);
+}
+
+void Engine::scanMidi() { // open every MIDI input (cheap, read-only); picks up devices plugged in later
+    const auto devs = juce::MidiInput::getAvailableDevices();
+    juce::StringArray names;
+    for (auto& d : devs) names.add(d.name);
+    if (names == midiNames) return;
+    midiNames = names;
+    for (auto& in : midiInputs) in->stop();
+    midiInputs.clear();
+    for (auto& d : devs)
+        if (auto in = juce::MidiInput::openDevice(d.identifier, &midiIn)) {
+            in->start();
+            midiInputs.push_back(std::move(in));
+        }
+    stateQueued = true;
+}
+
+static float posToDbTaper(float p) { // the mixer's fader taper (same as the UI)
+    static const float T[5][2] = {{0, -60}, {0.22f, -30}, {0.5f, -12}, {0.78f, 0}, {1, 12}};
+    p = juce::jlimit(0.0f, 1.0f, p);
+    for (int i = 1; i < 5; ++i)
+        if (p <= T[i][0]) return T[i - 1][1] + (p - T[i - 1][0]) / (T[i][0] - T[i - 1][0]) * (T[i][1] - T[i - 1][1]);
+    return 12;
+}
+
+void Engine::applyMidi(const MidiMap& mm, const MidiMsg& msg) {
+    auto run = [&](var req) { command(req, Origin::Pipe); }; // same limits as Stream Deck keys
+    auto obj = [](std::initializer_list<std::pair<const char*, var>> kv) {
+        auto* o = new juce::DynamicObject();
+        for (auto& [k, v] : kv) o->setProperty(k, v);
+        return var(o);
+    };
+    const bool press = msg.value > 0; // buttons and pads: act on press, ignore release
+    const String mixId = mm.mix.isNotEmpty() ? mm.mix : String("monitor");
+    if (mm.action == "level" && msg.type == 0) {
+        const float db = clampDb(posToDbTaper(float(msg.value) / 127.0f));
+        if (mm.target == "__master") run(obj({{"cmd", "master.level"}, {"mix", mixId}, {"db", db}}));
+        else run(obj({{"cmd", "channel.level"}, {"id", mm.target}, {"mix", mixId}, {"db", db}}));
+    } else if (!press) {
+        return;
+    } else if (mm.action == "mute") {
+        if (mm.target == "__master") run(obj({{"cmd", "master.mute"}, {"mix", mixId}}));
+        else run(obj({{"cmd", "channel.mute"}, {"id", mm.target}, {"mix", mixId}}));
+    } else if (mm.action == "preset") {
+        run(obj({{"cmd", "preset.apply"}, {"id", mm.target}}));
+    } else if (mm.action == "fx") {
+        run(obj({{"cmd", "chain.bypass"}, {"channel", mm.target}}));
+    } else if (mm.action == "switch") {
+        run(obj({{"cmd", "monitor.switch"}}));
+    }
+}
+
+void Engine::handleMidi() {
+    std::vector<MidiMsg> msgs;
+    {
+        std::lock_guard<std::mutex> l(midiIn.lock);
+        msgs.swap(midiIn.queue);
+    }
+    if (msgs.empty()) return;
+    // Faders send a burst; only the last value of each control matters.
+    std::vector<MidiMsg> last;
+    for (auto& m : msgs) {
+        auto it = std::find_if(last.begin(), last.end(), [&](const MidiMsg& x) { return x.device == m.device && x.type == m.type && x.channel == m.channel && x.number == m.number && x.type == 0; });
+        if (it != last.end()) *it = m;
+        else last.push_back(m);
+    }
+    for (auto& m : last) {
+        if (emit && (midiMonitor || midiLearn)) {
+            auto* o = new juce::DynamicObject();
+            o->setProperty("device", m.device);
+            o->setProperty("type", m.type == 1 ? "note" : "cc");
+            o->setProperty("channel", m.channel);
+            o->setProperty("number", m.number);
+            o->setProperty("value", m.value);
+            o->setProperty("learn", midiLearn);
+            emit("midi", var(o));
+        }
+        if (midiLearn) { // the next control you touch is the one being mapped; it doesn't act yet
+            midiLearn = false;
+            continue;
+        }
+        for (auto& mm : model.midiMaps)
+            if ((mm.device.isEmpty() || mm.device == m.device) && mm.type == m.type && mm.channel == m.channel && mm.number == m.number) applyMidi(mm, m);
+    }
 }
 
 juce::var Engine::cmdMix(const String& cmd, const juce::var& r) {

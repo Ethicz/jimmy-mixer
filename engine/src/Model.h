@@ -71,6 +71,17 @@ struct MixDef {
     juce::StringArray outputs; // mix 0/1: extra devices besides Model::monitor/stream; others: all devices
 };
 
+/** A hardware control (MIDI, e.g. a RØDECaster button or fader) bound to a mixer action. */
+struct MidiMap {
+    juce::String device;    // MIDI input name ("" = any)
+    int type = 0;           // 0 control change, 1 note
+    int channel = 1;        // 1-16
+    int number = 0;         // CC or note number 0-127
+    juce::String action;    // level | mute | preset | fx | switch
+    juce::String target;    // channel id ("__master" for a mix output), or preset id
+    juce::String mix;       // mix id, or "all" for mute everywhere
+};
+
 struct Model {
     juce::String sink;    // playback device apps play into (silent, the engine captures from it)
     juce::String monitor; // what you hear (headphones / speakers)
@@ -87,6 +98,7 @@ struct Model {
     bool setupDone = false;
     bool askNewApps = true;         // offer to route apps we haven't seen before
     juce::StringArray knownApps;    // apps already answered for (never asked about again)
+    std::vector<MidiMap> midiMaps;
 
     ChannelModel* find(const juce::String& id);
     const ChannelModel* find(const juce::String& id) const;
@@ -115,6 +127,8 @@ juce::var toVar(const Preset& p, bool includePluginState, const juce::StringArra
 bool presetFromVar(const juce::var& v, Preset& out, const juce::StringArray& mixIds = {});
 Model defaultModel();
 
+bool midiMapFromVar(const juce::var& v, MidiMap& out);
+juce::var toVar(const MidiMap& m);
 juce::String cleanName(const juce::String& s);      // letters, numbers, simple punctuation, trimmed
 juce::String cleanExe(const juce::String& s);       // "Discord.exe" -> "discord.exe", "" if invalid
 bool validId(const juce::String& s);                // [a-z0-9-]{1,24}

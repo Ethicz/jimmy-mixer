@@ -338,6 +338,7 @@ function render() {
   }
   if (!S.model.setupDone && !setupShown) { setupShown = true; openWizard(pref.get("wizStep", "welcome")); }
   wizOnState();
+  if (ctl && !ctl.learn) { const sig = JSON.stringify([S.model.midiMaps, S.midiDevices]); if (sig !== ctl.sig) { ctl.sig = sig; drawControllers(); } }
 }
 // ---- new app prompt: "Discovered VALORANT. Send it to Game?" ----------------------------------
 let discoverSig = "";
@@ -1045,7 +1046,11 @@ function modal(...content) {
   $("modal").replaceChildren(...content.filter(Boolean));
   $("modalBack").classList.remove("hidden");
 }
-function closeModal() { $("modalBack").classList.add("hidden"); $("modal").replaceChildren(); }
+function closeModal() {
+  if (typeof ctl !== "undefined" && ctl) { ctl = null; call({ cmd: "midi.monitor", on: false }); call({ cmd: "midi.learn", on: false }); }
+  $("modalBack").classList.add("hidden");
+  $("modal").replaceChildren();
+}
 $("modalBack").addEventListener("mousedown", (e) => { if (e.target === $("modalBack")) closeModal(); });
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
@@ -1141,6 +1146,9 @@ function openSettings() {
     h("div", { class: "section", text: "General" }),
     switchRow("Start with Windows", "Opens in the tray when you sign in.", st.autostart, (v) => jm("autostart", { on: v })),
     switchRow("Ask where new apps go", "When an app plays sound for the first time, offer to send it to a channel.", m.askNewApps !== false, (v) => jm("settings", { askNewApps: v })),
+    h("div", { class: "section", text: "Hardware controls" }),
+    h("p", { class: "hint", text: "Use buttons, pads and faders on a MIDI device (like your RØDECaster) to control Jimmy Mixer." }),
+    h("div", { class: "row-flex" }, button("Controllers...", openControllers, { ic: "fx" })),
     h("div", { class: "section", text: "Stream Deck" }),
     h("p", { class: "hint", text: "Adds Jimmy Mixer's actions to the Stream Deck app: Volume (keys and Stream Deck + dials), Mute, Output switch, Preset and Effects on/off. Find them under Jimmy Mixer in the actions list." }),
     h("div", { class: "row-flex" }, button("Add to Stream Deck", () => jm("open.streamdeck").then((r) => r.ok && toast("Stream Deck will ask to install it")), { ic: "plus", disabled: !S.deckPlugin })),
@@ -1166,6 +1174,72 @@ function silentOutputGuess() {
   for (const re of rank) { const d = free.find((x) => re.test(x.name)); if (d) return d; }
   return null;
 }
+// ============================================================================ hardware controllers (MIDI)
+var ctl = null; // { log: [], learn: null | msg, waiting, sig } (var: closeModal reads it and is declared earlier)
+const ACTIONS = [["level", "Volume (fader or knob)"], ["mute", "Mute"], ["preset", "Apply preset"], ["fx", "Effects on/off"], ["switch", "Output switch"]];
+const ctlName = (m) => `${m.type === "note" ? "Note" : "CC"} ${m.number}, channel ${m.channel}`;
+function describeMap(mm) {
+  const c = S.model.channels.find((x) => x.id === mm.target);
+  const mxName = mm.mix === "all" ? "everywhere" : (mixList().find((x) => x.id === mm.mix) || { name: mm.mix }).name;
+  const who = mm.target === "__master" ? `${mxName} output` : c ? c.name : "?";
+  if (mm.action === "level") return `Volume: ${who}${mm.target === "__master" ? "" : " in " + mxName}`;
+  if (mm.action === "mute") return `Mute: ${who}${mm.target === "__master" ? "" : " " + (mm.mix === "all" ? "everywhere" : "in " + mxName)}`;
+  if (mm.action === "preset") return `Preset: ${(S.presets.find((p) => p.id === mm.target) || { name: "?" }).name}`;
+  if (mm.action === "fx") return `Effects on/off: ${c ? c.name : "?"}`;
+  return "Output switch";
+}
+function openControllers() {
+  ctl = { log: [], learn: null, waiting: false };
+  call({ cmd: "midi.monitor", on: true });
+  drawControllers();
+}
+function closeControllers() { closeModal(); }
+function drawControllers() {
+  if (!ctl) return;
+  const devs = S.midiDevices || [];
+  const maps = S.model.midiMaps || [];
+  const body = [h("h2", { text: "Hardware controls" }),
+    h("p", { class: "lead", text: devs.length ? `Found: ${devs.join(", ")}.` : "No MIDI devices found. Plug in your RØDECaster (or any MIDI controller). If it's plugged in, turn MIDI on in its settings." })];
+  if (ctl.learn) {
+    const m = ctl.learn;
+    let action = m.type === "cc" && m.value > 1 && m.value < 127 ? "level" : "mute";
+    const form = h("div");
+    const drawForm = () => {
+      const chOpts = [{ value: "__master", text: "A mix's output" }, ...S.model.channels.map((c) => ({ value: c.id, text: c.name }))];
+      const mixOpts = [...(action === "mute" ? [{ value: "all", text: "Everywhere" }] : []), ...mixList().map((x) => ({ value: x.id, text: x.name }))];
+      const fields = [field("When I use it", "", dropdown(ACTIONS.map(([v, t]) => ({ value: v, text: t })), action, (v) => { action = v; drawForm(); }, { label: "Action", cls: "wide" }))];
+      if (action === "level" || action === "mute" || action === "fx") fields.push(field(action === "fx" ? "Channel" : "Channel", "", (form.ch = dropdown(action === "fx" ? chOpts.slice(1) : chOpts, (S.model.channels[0] || {}).id, null, { label: "Channel", cls: "wide" }))));
+      if (action === "level" || action === "mute") fields.push(field("Mix", "", (form.mx = dropdown(mixOpts, action === "mute" ? "all" : "monitor", null, { label: "Mix", cls: "wide" }))));
+      if (action === "preset") fields.push(field("Preset", "", (form.ps = dropdown(S.presets.map((p) => ({ value: p.id, text: p.name })), (S.presets[0] || {}).id, null, { label: "Preset", cls: "wide" }))));
+      form.replaceChildren(...fields);
+    };
+    drawForm();
+    const save = async () => {
+      const map = { device: m.device, type: m.type, channel: m.channel, number: m.number, action, target: action === "preset" ? form.ps && form.ps.value : form.ch ? form.ch.value : "", mix: form.mx ? form.mx.value : "" };
+      const r = await jm("midi.map", { map });
+      if (r.ok && ctl) { ctl.learn = null; ctl.sig = ""; drawControllers(); toast("Control mapped"); }
+    };
+    body.push(h("div", { class: "section first", text: `New control: ${ctlName(m)} on ${m.device}` }), form,
+      actions(button("Cancel", () => { ctl.learn = null; drawControllers(); }), button("Save", save, { appearance: "primary" })));
+  } else {
+    body.push(h("div", { class: "section first", text: "Your controls" }),
+      maps.length ? h("div", { class: "maps" }, ...maps.map((mm, i) => h("div", { class: "kv" }, h("span", { text: `${ctlName({ ...mm, type: mm.type })}${mm.device ? " on " + mm.device : ""}` }), h("b", { text: describeMap(mm) }),
+        iconButton("trash", "Remove", () => jm("midi.unmap", { index: i }))))) : h("p", { class: "hint", text: "None yet." }),
+      h("div", { class: "row-flex" }, button(ctl.waiting ? "Now press, move or turn it..." : "Add a control", () => { ctl.waiting = true; call({ cmd: "midi.learn", on: true }); drawControllers(); }, { appearance: ctl.waiting ? "secondary" : "primary", ic: "plus" })),
+      h("div", { class: "section", text: "What the devices are sending" }),
+      h("div", { class: "midilog" }, ...(ctl.log.length ? ctl.log.map((x) => h("div", { text: `${x.device}: ${ctlName(x)} = ${x.value}` })) : [h("span", { class: "hint", text: "Press a button or move a fader on your device. If nothing appears, it isn't sending MIDI for that control." })])));
+    body.push(actions(button("Done", closeControllers, { appearance: "primary" })));
+  }
+  modal(...body);
+}
+function onMidi(d) {
+  if (!ctl) return;
+  ctl.log = [d, ...ctl.log].slice(0, 8);
+  if (ctl.learn) return; // don't rebuild the form while it's being filled in
+  if (d.learn && ctl.waiting) { ctl.waiting = false; ctl.learn = d; }
+  drawControllers();
+}
+
 // ============================================================================ setup wizard
 // First-run guide. One decision per page, the likely answer already picked, every choice applied as soon
 // as it's made (so the test sound and the mic meter work right away), and it remembers the page it was on
@@ -1523,7 +1597,7 @@ const mock = (() => {
     newApps: [{ exe: "valorant-win64-shipping.exe", name: "VALORANT", suggest: "game" }],
     presets: [{ id: "p-1", name: "Streaming" }, { id: "p-2", name: "Therapy" }, { id: "p-3", name: "Rap Vocals" }], presetModified: true,
     plugins: [{ id: "a", name: "RNNoise", vendor: "werman", category: "Fx|Restoration" }, { id: "b", name: "TDR Nova", vendor: "Tokyo Dawn Labs", category: "Fx|EQ" }, { id: "c", name: "ReaComp", vendor: "Cockos", category: "Fx|Dynamics" }, { id: "d", name: "Valhalla Supermassive", vendor: "Valhalla DSP", category: "Fx|Reverb" }, { id: "e", name: "TDR Kotelnikov", vendor: "Tokyo Dawn Labs", category: "Fx|Dynamics" }],
-    scanning: false, scanProgress: "", status: { monitor: "ok", monitorDevice: ren[0].id, stream: "ok", sink: "ok", perApp: true, autostart: true }, version: "preview",
+    midiDevices: ["RODECaster Duo MIDI function"], scanning: false, scanProgress: "", status: { monitor: "ok", monitorDevice: ren[0].id, stream: "ok", sink: "ok", perApp: true, autostart: true }, version: "preview",
   };
   const emit = (e, d) => (listeners[e] || []).forEach((f) => f(d));
   const demoSetup = new URLSearchParams(location.search).get("demo") === "setup"; // design preview of the first-run guide
@@ -1590,6 +1664,10 @@ const mock = (() => {
       switch (r.cmd) {
         case "state": return { ok: true, ...st };
         case "icons": return { ok: true };
+        case "midi.monitor": return { ok: true };
+        case "midi.learn": if (r.on) setTimeout(() => emit("midi", { device: "RODECaster Duo MIDI function", type: "cc", channel: 2, number: 27, value: 1, learn: true }), 600); return { ok: true };
+        case "midi.map": model.midiMaps = [...(model.midiMaps || []).filter((x) => !(x.channel === r.map.channel && x.number === r.map.number)), r.map]; break;
+        case "midi.unmap": model.midiMaps.splice(r.index, 1); break;
         case "meters": return { ok: true };
         case "channel.level": for (const m of mix === "both" || mix === "all" ? model.mixes.map((x) => x.id) : [mix]) lvOf(c, m).db = r.db; st.presetModified = true; break;
         case "channel.mute": { const ms = mix === "both" || mix === "all" ? model.mixes.map((x) => x.id) : [mix]; const target = r.mute ?? !ms.every((m) => lvOf(c, m).mute); for (const m of ms) lvOf(c, m).mute = target; break; }
@@ -1640,6 +1718,7 @@ on("profile", (d) => {
   if (d.action === "import") closeModal();
 });
 on("cable", wizCable);
+on("midi", onMidi);
 on("fxCrash", (d) => toast(d.plugin ? `${d.plugin} crashed on ${d.channelName}. Audio is still playing. Open its effects to reload.` : `Effects on ${d.channelName} stopped. Audio is still playing.`, true));
 on("meters", (m) => {
   const ids = mixList().map((mx) => mx.id);

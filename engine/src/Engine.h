@@ -33,6 +33,11 @@ public:
     std::function<void(const juce::String& event, const juce::var& data)> emit;
     std::function<void()> showWindow;
     void setMetersWanted(bool on) { metersWanted = on; }
+    /** Tests: pretend a MIDI message arrived from `device` (type 0 CC, 1 note). */
+    void injectMidi(const juce::String& device, int type, int channel, int number, int value) {
+        std::lock_guard<std::mutex> l(midiIn.lock);
+        midiIn.queue.push_back({device, type, channel, number, value});
+    }
 
     juce::var view();
     juce::File dataDir() const { return dir; }
@@ -154,6 +159,21 @@ private:
     bool metersWanted = false;
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true); // for work finishing after we're gone
     std::atomic<bool> cableBusy{false};
+    // ---- MIDI controllers (RØDECaster buttons and pads, any MIDI fader box) ----
+    struct MidiMsg { juce::String device; int type, channel, number, value; };
+    struct MidiIn final : public juce::MidiInputCallback {
+        std::mutex lock;
+        std::vector<MidiMsg> queue;
+        void handleIncomingMidiMessage(juce::MidiInput* src, const juce::MidiMessage& m) override;
+    };
+    MidiIn midiIn;
+    std::vector<std::unique_ptr<juce::MidiInput>> midiInputs;
+    juce::StringArray midiNames;
+    uint32_t lastMidiScan = 0;
+    bool midiLearn = false, midiMonitor = false;
+    void scanMidi();
+    void handleMidi();
+    void applyMidi(const MidiMap& mm, const MidiMsg& msg);
     std::map<juce::String, juce::String> appIcons; // exe -> data URI ("" if none)
     int iconsVersion = 0;
     static juce::String iconDataUri(const juce::String& exePath);

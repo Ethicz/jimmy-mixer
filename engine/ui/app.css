@@ -868,7 +868,7 @@ fluent-button[appearance="primary"]:hover { background: linear-gradient(180deg, 
 .mout.off .lf .glow, .mout .lcol.off .lf .glow { background: rgba(255, 255, 255, .05); }
 
 /* ---- mixer: N mixes, mute everywhere, outputs ---------------------------------------------- */
-.mstrip { width: calc(56px * var(--n, 2) + 44px); min-width: 164px; }
+.mstrip { width: calc(56px * var(--n, 2) + 52px); min-width: 180px; }
 .mhead { padding: 0; gap: 0; align-items: stretch; }
 .mwho { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 12px 4px 10px 12px; border: 0; background: transparent; text-align: left; color: var(--text); }
 .mwho:hover .mtext b { text-decoration: underline; text-decoration-color: var(--text-3); text-underline-offset: 2px; }
@@ -900,3 +900,5 @@ fluent-button[appearance="primary"]:hover { background: linear-gradient(180deg, 
 .aico { width: 14px; height: 14px; flex: none; image-rendering: auto; }
 .aico.big { width: 22px; height: 22px; }
 .mtext small { display: flex; align-items: center; gap: 4px; }
+.midilog { font: 11.5px/1.6 Consolas, monospace; color: var(--text-2); background: var(--well); border: 1px solid var(--line); border-radius: var(--r); padding: 6px 8px; min-height: 60px; max-height: 160px; overflow: auto; }
+.maps .kv { align-items: center; }
