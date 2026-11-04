@@ -825,7 +825,7 @@ function drawAppsPop() {
     const move = (e) => menu(e, [{ header: `Move ${name} to` }, ...targets.map((t) => [t.icon, t.name, () => jm("app.assign", { exe, channel: t.id })])]);
     const r = h("div", { class: "aprow" + (running ? "" : " idle"), draggable: "true", title: `${exe}. Drag onto another channel to move it.` },
       h("span", { class: "apic" }, appIcon(exe, "aico big") || icon("app")),
-      h("div", { class: "apnm" }, h("b", { text: name }), h("small", {}, active ? h("span", { class: "eq", "aria-hidden": "true" }, h("i"), h("i"), h("i")) : null, active ? "Playing now" : running ? "Quiet" : "Not running")),
+      h("div", { class: "apnm" }, h("b", { text: name }), h("small", {}, active ? h("span", { class: "apbars", "aria-hidden": "true" }, h("i"), h("i"), h("i")) : null, active ? "Playing now" : running ? "Quiet" : "Not running")),
       h("div", { class: "apact" },
         targets.length ? iconButton("move", `Move ${name} to another channel`, move) : null,
         c.kind === "apps" && sys ? iconButton("x", `Take ${name} off ${c.name}. It plays on ${sys.name} instead.`, () => jm("app.assign", { exe, channel: sys.id })) : null));

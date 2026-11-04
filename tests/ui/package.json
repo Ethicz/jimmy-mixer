@@ -1,0 +1,12 @@
+{
+  "name": "jimmy-mixer-ui-tests",
+  "private": true,
+  "description": "Layout test for the Jimmy Mixer UI (runs in CI)",
+  "type": "module",
+  "scripts": {
+    "test": "node layout.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.63.0"
+  }
+}
