@@ -5,6 +5,7 @@ import "./fluent.js";
 import { ICON_PATHS } from "./icons.js";
 import { createEditor } from "./fxui.js";
 import { knob } from "./controls.js";
+import { voiceAssistant } from "./voice.js";
 
 // ============================================================================ bridge
 const backend = window.__JUCE__ && window.__JUCE__.backend;
@@ -934,6 +935,7 @@ function channelMenu(e, c) {
     ["bars", "Channel settings", () => togglePanel({ kind: "channel", id: c.id }, true)],
     ["edit", "Edit name, color, icon...", () => openEditChannel(c)],
     ["fx", "Effects", () => togglePanel({ kind: "fx", id: c.id }, true)],
+    ["wand", "Voice assistant", c.kind === "input" ? () => openVoice(c.id) : null], // (a null action hides the item; a null item is a divider)
     c.kind === "apps" || c.kind === "system" ? ["apps", "Apps on this channel", () => openAppsPop({ stopPropagation() {}, currentTarget: document.querySelector(`.mstrip[data-ch="${c.id}"] .mapps, .tr.ch[data-ch="${c.id}"] .count`) || e.currentTarget }, c)] : null,
     null,
     [view === "mixer" ? "chevl" : "up", view === "mixer" ? "Move left" : "Move up", i > 0 ? () => jm("channel.move", { id: c.id, index: i - 1 }) : null],
@@ -1116,10 +1118,11 @@ function renderFxPanel(box) {
   const head = h("div", { class: "ph", style: { "--ch": c.color } }, h("i", { class: "dot" }), h("span", { class: "t", text: c.name }), h("span", { class: "s", text: "Effects" }), h("span", { class: "grow" }), iconButton("x", "Close", closePanel));
   const tools = h("div", { class: "pt" },
     button(allOff ? "Enable all" : "Bypass all", () => jm("chain.bypass", { channel: c.id }), { appearance: "subtle", ic: "power", disabled: !c.plugins.length }),
-    button("Copy", () => { chainClip = c.id; toast(`Copied ${c.plugins.length} effect${c.plugins.length === 1 ? "" : "s"}`); panelSig = ""; renderPanel(); }, { appearance: "subtle", ic: "copy", disabled: !c.plugins.length }),
-    button("Paste", (e) => pasteMenu(e, c, pasteFrom), { appearance: "subtle", ic: "paste", disabled: !pasteFrom, title: pasteFrom ? `Paste from ${pasteFrom.name}` : "" }),
+    iconButton("copy", "Copy these effects", () => { chainClip = c.id; toast(`Copied ${c.plugins.length} effect${c.plugins.length === 1 ? "" : "s"}`); panelSig = ""; renderPanel(); }, { disabled: !c.plugins.length }),
+    iconButton("paste", pasteFrom ? `Paste effects from ${pasteFrom.name}` : "Paste effects (copy them from another channel first)", (e) => pasteMenu(e, c, pasteFrom), { disabled: !pasteFrom }),
     h("span", { class: "grow" }),
-    total ? h("span", { class: "note", text: `${total.toFixed(1)} ms` }) : null);
+    total ? h("span", { class: "note", text: `${total.toFixed(1)} ms` }) : null,
+    c.kind === "input" ? button("Voice assistant", () => openVoice(c.id), { appearance: "subtle", ic: "wand", title: "Record yourself and get a suggested level and effects" }) : null);
   const body = h("div", { class: "pbody" });
   if (c.fxCrashed) {
     const culprit = c.plugins.find((p) => p.uid === c.fxCulprit);
@@ -1139,8 +1142,10 @@ function renderFxPanel(box) {
   list.append(c.plugins.length
     ? h("li", { class: "ins empty" }, h("span", { class: "n", text: String(c.plugins.length + 1) }), button("Add effect", addFx, { appearance: "subtle", ic: "plus" }))
     : h("li", { class: "fxnone" }, icon("fxwave"), h("b", { text: `No effects on ${c.name} yet` }),
-        h("span", { text: c.kind === "input" ? "Start with Noise removal, then EQ and a Compressor." : "Add an EQ or a Limiter to shape and tame this channel." }),
-        button("Add effect", addFx, { appearance: "primary", ic: "plus" })));
+        h("span", { text: c.kind === "input" ? "Let the voice assistant listen to you and build a chain, or add effects yourself." : "Add an EQ or a Limiter to shape and tame this channel." }),
+        c.kind === "input"
+          ? h("div", { class: "fxnonebtns" }, button("Voice assistant", () => openVoice(c.id), { appearance: "primary", ic: "wand" }), button("Add effect", addFx, { appearance: "secondary", ic: "plus" }))
+          : button("Add effect", addFx, { appearance: "primary", ic: "plus" })));
   body.append(list);
   if (picking) body.append(pickerEl(c));
   body.append(h("div", { class: "sends" }, ...mixList().flatMap((mx) => [h("span", { text: `To ${mx.name}` }), h("b", { text: lv(c, mx.id).mute ? "Muted" : fmtDb(lv(c, mx.id).db) })])));
@@ -1265,16 +1270,19 @@ function renderEffectsPage() {
 // ============================================================================ dialogs
 function modal(...content) {
   const items = content.filter(Boolean);
+  $("modal").classList.remove("voice-win");
   // A dialog's title gets a close button beside it, like every Windows dialog.
   if (items[0] && items[0].tagName === "H2") items[0] = h("div", { class: "mtitlebar" }, items[0], iconButton("x", "Close (Esc)", closeModal));
   $("modal").replaceChildren(...items);
   $("modal").setAttribute("aria-label", items[0] && items[0].textContent ? items[0].textContent : "Dialog");
   $("modalBack").classList.remove("hidden");
 }
+let modalCleanup = null; // set by a dialog that holds something open (the voice assistant's recording)
 function closeModal() {
   if (typeof ctl !== "undefined" && ctl) { ctl = null; call({ cmd: "midi.monitor", on: false }); call({ cmd: "midi.learn", on: false }); }
   settingsOpen = false;
-  $("modal").classList.remove("settings-win");
+  if (modalCleanup) { const f = modalCleanup; modalCleanup = null; f(); }
+  $("modal").classList.remove("settings-win", "voice-win");
   $("modalBack").classList.add("hidden");
   $("modal").replaceChildren();
 }
@@ -1357,6 +1365,15 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideTip();
 addEventListener("blur", hideTip);
 
 const actions = (...btns) => h("div", { class: "actions" }, ...btns);
+let voiceUi = null;
+function openVoice(channelId) {
+  if (!voiceUi) voiceUi = voiceAssistant({ h, button, iconButton, icon, call, jm, toast, dropdown, pref, modal, closeModal, actions,
+    setModalClass: (c) => $("modal").classList.add(c),
+    onModalClose: (fn) => { modalCleanup = fn; },
+    channel: (id) => S.model.channels.find((x) => x.id === id),
+    openFx: (id) => { fxOpen = null; togglePanel({ kind: "fx", id }, true); } });
+  voiceUi.open(channelId);
+}
 function field(label, hint, control) { return h("div", { class: "field" }, h("label", { text: label }), control, hint ? h("div", { class: "hint", text: hint }) : null); }
 function askName(title, lead, value, done) {
   const input = textInput({ value, label: "Name", maxlength: 32, onenter: () => submit() });
@@ -2108,6 +2125,85 @@ function toast(text, err = false, act) {
 // Lets the page be opened in a normal browser for design work. Never used inside the app.
 const mock = (() => {
   const listeners = {};
+  const vv = { state: "idle", speed: /[?&]voicefast\b/.test(location.search) ? 10 : 1, vibe: "podcast", mic: "unknown" };
+  const vnow = () => (performance.now() / 1000) * vv.speed;
+  function mockVoice(r) {
+    const t = vnow();
+    const tick = () => {
+      if (vv.state === "recording" && t - vv.t0 >= vv.total) { vv.secs = vv.total; vv.state = "analyzing"; vv.until = t + 1.2 * vv.speed; }
+      if (vv.state === "analyzing" && t >= vv.until) vv.state = vv.secs < 8 ? "failed" : "ready";
+    };
+    tick();
+    const presetOf = (id, name) => {
+      const b = (st.builtins || []).find((x) => x.id === id);
+      if (!b) return {};
+      const d = Object.fromEntries(b.params.map((p) => [p.id, p.def]));
+      return { ...d, ...(((b.presets || []).find((p) => p.name === name) || {}).params || {}) };
+    };
+    switch (r.cmd) {
+      case "voice.record": Object.assign(vv, { state: "recording", t0: t, total: r.seconds || 30, channel: r.channel, secs: 0, play: null, vibe: r.vibe || vv.vibe, mic: r.mic || vv.mic }); return { ok: true };
+      case "voice.stop": if (vv.state === "recording") { vv.secs = t - vv.t0; vv.state = "analyzing"; vv.until = t + 1.2 * vv.speed; } return { ok: true };
+      case "voice.analyze": if (r.vibe) vv.vibe = r.vibe; if (r.mic) vv.mic = r.mic; vv.state = "analyzing"; vv.until = t + 0.6 * vv.speed; return { ok: true };
+      case "voice.discard": Object.assign(vv, { state: "idle", play: null }); return { ok: true };
+      case "voice.status": {
+        const o = { ok: true, state: vv.state, channel: vv.channel, vibe: vv.vibe, mic: vv.mic, playing: "", pos: 0 };
+        if (vv.state === "recording") {
+          const secs = t - vv.t0;
+          o.seconds = secs; o.total = vv.total;
+          o.level = secs < 3 ? 0.002 + Math.random() * 0.001 : 0.04 + 0.22 * Math.abs(Math.sin(secs * 5.3)) * (0.6 + 0.4 * Math.random());
+        }
+        if (vv.state === "failed") o.error = "That was too short. Record at least 8 seconds, 30 is best.";
+        if (vv.play) { const pos = vv.play.from + (t - vv.play.t0) / vv.speed * vv.speed; if (pos < 30) { o.playing = vv.play.which; o.pos = pos; } }
+        return o;
+      }
+      case "voice.result": {
+        if (vv.state !== "ready") return { ok: false, error: "No result yet." };
+        const bands = Array.from({ length: 31 }, (_, i) => 1000 * Math.pow(2, (i - 17) / 3));
+        const avg = [30, 32, 34, 36, 38, 40, 46, 54.4, 57.7, 56.8, 60.2, 60.3, 59.0, 62.1, 62.1, 60.5, 56.8, 53.7, 53.0, 52.0, 48.7, 48.1, 46.8, 45.6, 44.5, 44.3, 43.7, 43.4, 41.3, 40.7, 38].map((v) => v - 57.3);
+        const lift = { podcast: [1, 2, 1.5], stream: [0, 3, 1.5], warm: [3, 0.5, -1], bright: [-1, 2.5, 4], music: [0.5, 1.5, 2.5] }[vv.vibe] || [1, 2, 1.5];
+        const bump = (f, c, o) => Math.exp(-2 * Math.pow(Math.log2(f / c) / o, 2));
+        const target = bands.map((f, i) => avg[i] + lift[0] * bump(f, 200, 0.8) + lift[1] * bump(f, 3500, 0.9) + lift[2] / (1 + Math.pow(9000 / f, 3)));
+        const tone = bands.map((f, i) => avg[i] + 4 * bump(f, 300, 0.6) - 3 * bump(f, 4000, 1) - 4 / (1 + Math.pow(9000 / f, 3)) + (f < 90 ? 6 : 0));
+        const after = tone.map((v, i) => v + 0.6 * (target[i] - v) - (bands[i] < 80 ? 14 : 0));
+        const music = vv.vibe === "music";
+        const chain = [
+          music ? null : { pluginId: "builtin:gate", name: "Gate", why: "Turns the room down by 18 dB between your words. It opens at \u221245 dB, just above your room noise and below your quietest words.", params: presetOf("builtin:gate", "Voice: home studio") },
+          { pluginId: "builtin:eq", name: "EQ", why: `Shapes your voice toward ${({ podcast: "Podcast", stream: "Streaming and chat", warm: "Warm radio", bright: "Bright and clear", music: "Music vocal" })[vv.vibe]}: cuts rumble below 75 Hz (your voice goes down to about 105 Hz), clears muddiness at 315 Hz, brings your words forward (presence) and adds air on top.`, params: presetOf("builtin:eq", "Voice: dynamic mic (PodMic, SM7B)") },
+          { pluginId: "builtin:deess", name: "De-esser", why: "Your S sounds land around 5.8 kHz. It pulls them down about 6 dB only while you say them, so the rest of your voice keeps its sparkle.", params: presetOf("builtin:deess", "Voice: lower voice") },
+          { pluginId: "builtin:comp", name: "Compressor", why: `Evens out loud and quiet moments: about ${music ? 4 : 5} dB of leveling while you talk, at ${music ? "2.5" : "3"}:1. Its output is set +6.5 dB so you come out at about ${music ? -18 : -16} LUFS, a common level for ${music ? "vocals before mixing." : "voice online."}`, params: presetOf("builtin:comp", "Voice: podcast") },
+          { pluginId: "builtin:limiter", name: "Limiter", why: "A safety net: nothing goes over \u22121 dB, which leaves room for stream and video encoders.", params: presetOf("builtin:limiter", "Streaming safe (-1 dB)") },
+        ].filter(Boolean);
+        return { ok: true, measure: { ok: true, seconds: vv.secs, peakDb: -9.8, noiseDb: -61.2, speechDb: -27.4, speechLufs: -30.8, spreadDb: 9, f0Hz: 118, f0LowHz: 104 },
+          trimDb: 9.5, outLufs: music ? -18.1 : -16.1, outPeakDb: -1.4, targetLufs: music ? -18 : -16, seconds: vv.secs,
+          advice: vv.mic === "headset" ? [{ code: "noisy", text: "The room is loud compared with your voice. Moving closer to the mic (about a fist away) helps more than any effect can." }] : [],
+          chain, bands, tone, target, after, vibe: vv.vibe, mic: vv.mic };
+      }
+      case "voice.play": {
+        if (r.which !== "before" && r.which !== "after") { vv.play = null; return { ok: true }; }
+        const cur = vv.play ? vv.play.from + (t - vv.play.t0) : 0;
+        vv.play = { which: r.which, t0: t, from: r.at !== undefined ? r.at : vv.play && cur < 30 ? cur : 0 };
+        return { ok: true };
+      }
+      case "voice.apply": {
+        const res = mockVoice({ cmd: "voice.result" });
+        const c = st.model.channels.find((x) => x.id === vv.channel);
+        if (!res.ok || !c) return { ok: false, error: "Nothing to apply yet." };
+        vv.undo = { id: c.id, trim: c.trim, plugins: c.plugins };
+        c.trim = res.trimDb;
+        c.plugins = res.chain.map((f, i) => ({ uid: "fx-v" + i + Math.random().toString(16).slice(2, 6), pluginId: f.pluginId, name: f.name, bypass: false, builtin: true, params: f.params, latencyMs: f.pluginId === "builtin:limiter" ? 95 / 48 : 0 }));
+        emit("state", st);
+        return { ok: true };
+      }
+      case "voice.undo": {
+        const c = vv.undo && st.model.channels.find((x) => x.id === vv.undo.id);
+        if (!c) return { ok: false, error: "Nothing to undo." };
+        c.trim = vv.undo.trim; c.plugins = vv.undo.plugins; vv.undo = null;
+        emit("state", st);
+        return { ok: true };
+      }
+    }
+    return { ok: true };
+  }
   const cap = [{ id: "{0.0.1.00000000}.{mic}", name: "Microphone (RODECaster Duo Main Multitrack)", default: true, channels: 8 }, { id: "{0.0.1.00000000}.{cab}", name: "CABLE Output (VB-Audio)", default: false }];
   const ren = [{ id: "{0.0.0.00000000}.{sys}", name: "System (RØDECaster)", default: false }, { id: "{0.0.0.00000000}.{rt}", name: "Realtek Digital Output", default: true }, { id: "{0.0.0.00000000}.{va}", name: "Virtual A (RØDECaster)", default: false }, { id: "{0.0.0.00000000}.{cab}", name: "CABLE Input (VB-Audio Virtual Cable)", default: false }];
   const lvl = (db = 0, mute = false) => ({ db, mute });
@@ -2197,6 +2293,7 @@ const mock = (() => {
     const mic = model.channels[0], preset = (id, name) => ({ ...defaultsOf(list.find((b) => b.id === id)), ...((list.find((b) => b.id === id).presets.find((p) => p.name === name) || {}).params || {}) });
     mic.plugins = [{ uid: "fx-dn", pluginId: "builtin:denoise", name: "Noise removal", bypass: false, builtin: true, latencyMs: 30, params: preset("builtin:denoise", "Normal") },
       { uid: "fx-eq", pluginId: "builtin:eq", name: "EQ", bypass: false, builtin: true, params: preset("builtin:eq", "Voice: clean and clear") },
+      ...(list.some((b) => b.id === "builtin:deess") ? [{ uid: "fx-de", pluginId: "builtin:deess", name: "De-esser", bypass: false, builtin: true, params: preset("builtin:deess", "Voice: lower voice") }] : []),
       { uid: "fx-comp", pluginId: "builtin:comp", name: "Compressor", bypass: false, builtin: true, params: preset("builtin:comp", "Voice: podcast") },
       { uid: "fx-gate", pluginId: "builtin:gate", name: "Gate", bypass: false, builtin: true, params: preset("builtin:gate", "Voice: home studio") },
       { uid: "fx-lim", pluginId: "builtin:limiter", name: "Limiter", bypass: false, builtin: true, latencyMs: 95 / 48, params: preset("builtin:limiter", "Streaming safe (-1 dB)") }];
@@ -2204,6 +2301,7 @@ const mock = (() => {
   }).catch(() => {});
   return {
     on(e, f) { (listeners[e] = listeners[e] || []).push(f); if (e === "state") setTimeout(() => f(st), 0); },
+    // ---- voice assistant (preview only): a pretend recording and a canned result. ?voicefast runs it 10x.
     async call(r) {
       const c = find(r.id), mix = r.mix;
       switch (r.cmd) {
@@ -2251,6 +2349,8 @@ const mock = (() => {
         case "setup.done": model.setupDone = true; break;
         case "cable.install": st.cableBusy = true; emit("state", st); setTimeout(() => { st.cableBusy = false; cap.push(cableDevs[0]); ren.push(cableDevs[1]); emit("cable", { result: "installed", detail: "" }); emit("state", st); }, 1500); return { ok: true };
         case "chain.reload": { const c = model.channels.find((x) => x.id === r.channel); c.plugins.forEach((p) => { if (p.uid === c.fxCulprit) { p.bypass = true; p.error = "Switched off after it crashed. Turn it on to try it again."; } else delete p.error; }); delete c.fxCrashed; delete c.fxCulprit; break; }
+        case "voice.record": case "voice.stop": case "voice.status": case "voice.analyze": case "voice.result":
+        case "voice.play": case "voice.apply": case "voice.undo": case "voice.discard": return mockVoice(r);
         default: return { ok: true };
       }
       emit("state", st);

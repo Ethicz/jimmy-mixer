@@ -143,6 +143,27 @@ EffectSpec makeLimiter() {
     return s;
 }
 
+EffectSpec makeDeEsser() {
+    EffectSpec s{"builtin:deess", "De-esser", "Fx|Dynamics", "Softens harsh S and T sounds without dulling your voice", {}, {}};
+    s.params = {
+        {"freq", "Frequency", "Hz", 2000, 12000, 6000, 0, true, {}},
+        {"thresh", "Threshold", "dB", -60, 0, -30, 0.5f, false, {}},
+        {"range", "Max cut", "dB", 0, 20, 8, 0.5f, false, {}},
+        {"mode", "Mode", "", 0, 1, 0, 1, false, {"Split (S range only)", "Wide (whole voice)"}},
+        {"listen", "Listen to S sounds", "", 0, 1, 0, 1, false, kOffOn},
+    };
+    auto d = [](float fr, float th, float ra, float mo = 0) { return PV{{"freq", fr}, {"thresh", th}, {"range", ra}, {"mode", mo}}; };
+    // Sibilance sits around 5-8 kHz for most men and 6-9 kHz for most women (see docs/EFFECTS.md).
+    s.presets = {
+        {"Voice: gentle", d(6000, -28, 5)},
+        {"Voice: lower voice", d(5000, -30, 8)},
+        {"Voice: higher voice", d(7500, -30, 8)},
+        {"Bright mic (condenser)", d(6500, -34, 10)},
+        {"Strong (very sharp S)", d(6000, -36, 14)},
+    };
+    return s;
+}
+
 #if JM_HAVE_RNNOISE
 EffectSpec makeDenoise() {
     EffectSpec s{"builtin:denoise", "Noise removal", "Fx|Restoration", "Removes fans, keyboards and room noise from voice (RNNoise)", {}, {}};
@@ -180,9 +201,9 @@ int EffectSpec::index(const std::string& paramId) const {
 
 const std::vector<EffectSpec>& effects() {
 #if JM_HAVE_RNNOISE
-    static const std::vector<EffectSpec> all{makeDenoise(), makeEq(), makeGate(), makeComp(), makeLimiter()};
+    static const std::vector<EffectSpec> all{makeDenoise(), makeEq(), makeGate(), makeDeEsser(), makeComp(), makeLimiter()};
 #else
-    static const std::vector<EffectSpec> all{makeEq(), makeGate(), makeComp(), makeLimiter()};
+    static const std::vector<EffectSpec> all{makeEq(), makeGate(), makeDeEsser(), makeComp(), makeLimiter()};
 #endif
     return all;
 }
@@ -447,6 +468,29 @@ private:
     dsp::Compressor comp;
 };
 
+class DeEsserProcessor final : public BuiltinProcessor {
+public:
+    DeEsserProcessor() : BuiltinProcessor(*find("builtin:deess")) {}
+
+protected:
+    void prepare(double fs) override { de.prepare(fs); }
+    void apply(const std::vector<float>& vals) override {
+        dsp::DeEsserParams p;
+        p.freqHz = v(vals, "freq");
+        p.threshDb = v(vals, "thresh");
+        p.rangeDb = v(vals, "range");
+        p.wide = v(vals, "mode") > 0.5f;
+        p.listen = v(vals, "listen") > 0.5f;
+        de.set(p);
+    }
+    void process(float* L, float* R, int n) override { de.process(L, R, n); }
+    double reductionDb() const override { return de.reductionDb(); }
+    double detectorDb() const override { return de.detectorDb(); }
+
+private:
+    dsp::DeEsser de;
+};
+
 class LimiterProcessor final : public BuiltinProcessor {
 public:
     LimiterProcessor() : BuiltinProcessor(*find("builtin:limiter")) { setLatencySamples(lim.latency()); }
@@ -569,6 +613,7 @@ std::unique_ptr<BuiltinProcessor> create(const juce::String& pluginId) {
 #endif
     if (pluginId == "builtin:eq") return std::make_unique<EqProcessor>();
     if (pluginId == "builtin:gate") return std::make_unique<GateProcessor>();
+    if (pluginId == "builtin:deess") return std::make_unique<DeEsserProcessor>();
     if (pluginId == "builtin:comp") return std::make_unique<CompProcessor>();
     if (pluginId == "builtin:limiter") return std::make_unique<LimiterProcessor>();
     return nullptr;

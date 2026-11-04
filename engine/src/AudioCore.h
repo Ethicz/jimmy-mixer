@@ -87,6 +87,22 @@ struct OutputTap {
 };
 constexpr int kMaxTaps = 12;
 
+/** Voice assistant recording: one channel's audio after its channel mode, before trim and effects. */
+struct Capture {
+    explicit Capture(std::shared_ptr<ChannelRt> c, int frames) : rt(c.get()), keep(std::move(c)), l(size_t(frames)), r(size_t(frames)) {}
+    ChannelRt* const rt;
+    const std::shared_ptr<ChannelRt> keep; // the channel stays alive while it's recorded
+    std::vector<float> l, r;               // allocated up front; the audio thread only writes into them
+    std::atomic<int> written{0};
+};
+
+/** A clip played on the Monitor output only (voice assistant before / after). Never modified once playing. */
+struct PlayClip {
+    std::vector<float> l, r;
+    int start = 0;   // first sample (so switching before <-> after keeps your place)
+    uint64_t id = 0; // set by AudioCore
+};
+
 class AudioCore {
 public:
     AudioCore();
@@ -106,6 +122,14 @@ public:
     void releaseAllTaps();
     /** A short two-note chime on the Monitor output only (setup guide: "can you hear this?"). */
     void playTestTone() { toneStart.store(true, std::memory_order_relaxed); }
+    /** Start recording a channel (replaces any recording in progress). */
+    void startCapture(std::shared_ptr<Capture> c);
+    void stopCapture();
+    /** Play a clip on Monitor only, null to stop. */
+    void play(std::unique_ptr<PlayClip> c);
+    /** Where the clip is (samples), and whether it has played to the end. */
+    int playPosition() const { return clipPos.load(std::memory_order_relaxed); }
+    bool playFinished() const { return clipDone.load(std::memory_order_relaxed); }
 
     // ---- audio thread (monitor output) ----
     /** Fill `frames` interleaved stereo frames of mix 0 (Me); every other mix goes to its output taps. */
@@ -132,6 +156,25 @@ private:
     std::atomic<bool> toneStart{false};
     int tonePos = -1; // audio thread only: sample index into the chime, -1 = silent
     void addTestTone(float* interleaved);
+
+    // voice assistant. Pointers are swapped by the message thread; the old object is freed only once the
+    // audio thread has provably moved on (same rule as retired graphs).
+    std::atomic<Capture*> capture{nullptr};
+    std::shared_ptr<Capture> captureLive;
+    std::atomic<PlayClip*> clip{nullptr};
+    std::unique_ptr<PlayClip> clipLive;
+    struct Retired {
+        std::shared_ptr<Capture> cap;
+        std::unique_ptr<PlayClip> clip;
+        uint64_t afterBlock = 0;
+    };
+    std::vector<Retired> retiredVoice; // message thread only
+    uint64_t nextClipId = 1;
+    std::atomic<int> clipPos{0};
+    std::atomic<bool> clipDone{true};
+    uint64_t clipPlaying = 0; // audio thread only: id of the clip being played
+    int clipAt = 0;           // audio thread only
+    void addClip(float* interleaved);
 
     // audio-thread scratch (allocated up front)
     juce::AudioBuffer<float> mixBuf[MixCount] = {{2, kBlock}, {2, kBlock}, {2, kBlock}, {2, kBlock}, {2, kBlock}};

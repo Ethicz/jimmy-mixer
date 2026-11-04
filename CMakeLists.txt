@@ -82,7 +82,7 @@ endif()
 juce_add_binary_data(JimmyMixerUi
   HEADER_NAME BinaryData.h
   NAMESPACE BinaryData
-  SOURCES engine/ui/index.html engine/ui/app.js engine/ui/app.css engine/ui/fluent.js engine/ui/icons.js engine/ui/dsp.js engine/ui/fxui.js engine/ui/controls.js)
+  SOURCES engine/ui/index.html engine/ui/app.js engine/ui/app.css engine/ui/fluent.js engine/ui/icons.js engine/ui/dsp.js engine/ui/fxui.js engine/ui/controls.js engine/ui/voice.js)
 
 # ---- the app --------------------------------------------------------------------------------
 juce_add_gui_app(JimmyMixer
@@ -103,6 +103,7 @@ target_sources(JimmyMixer PRIVATE
   engine/src/PluginHost.cpp
   engine/src/Sandbox.cpp
   engine/src/fx/Builtins.cpp
+  engine/src/fx/Voice.cpp
   engine/src/ipc/Shm.cpp
   engine/src/Engine.cpp
   engine/src/MainWindow.cpp
@@ -166,7 +167,7 @@ if(NOT WIN32 AND JM_TESTS)
   juce_add_console_app(EngineTest PRODUCT_NAME "EngineTest" VERSION ${PROJECT_VERSION})
   juce_generate_juce_header(EngineTest)
   target_sources(EngineTest PRIVATE tests/engine_test.cpp engine/src/Model.cpp engine/src/AudioCore.cpp
-    engine/src/PluginHost.cpp engine/src/Sandbox.cpp engine/src/fx/Builtins.cpp engine/src/ipc/Shm.cpp engine/src/Engine.cpp
+    engine/src/PluginHost.cpp engine/src/Sandbox.cpp engine/src/fx/Builtins.cpp engine/src/fx/Voice.cpp engine/src/ipc/Shm.cpp engine/src/Engine.cpp
     engine/src/win/WinAudioStub.cpp engine/src/win/PipeServer.cpp engine/src/win/Cable.cpp engine/src/win/DuoHid.cpp engine/src/ControlInputs.cpp)
   target_include_directories(EngineTest PRIVATE engine/src)
   if(JM_WITH_RNNOISE)

@@ -21,7 +21,42 @@ void AudioCore::publish(std::unique_ptr<Graph> g) {
     collectGarbage();
 }
 
+void AudioCore::startCapture(std::shared_ptr<Capture> c) {
+    Capture* raw = c.get();
+    if (captureLive) retiredVoice.push_back({std::move(captureLive), nullptr, blocksRendered.load() + 1});
+    captureLive = std::move(c);
+    capture.store(raw, std::memory_order_seq_cst);
+}
+
+void AudioCore::stopCapture() {
+    capture.store(nullptr, std::memory_order_seq_cst);
+    if (captureLive) retiredVoice.push_back({std::move(captureLive), nullptr, blocksRendered.load() + 1});
+}
+
+void AudioCore::play(std::unique_ptr<PlayClip> c) {
+    if (c) {
+        c->id = nextClipId++;
+        c->start = juce::jlimit(0, int(c->l.size()), c->start);
+        clipPos.store(c->start);
+        clipDone.store(false);
+    } else {
+        clipDone.store(true);
+    }
+    PlayClip* raw = c.get();
+    if (clipLive) retiredVoice.push_back({nullptr, std::move(clipLive), blocksRendered.load() + 1});
+    clipLive = std::move(c);
+    clip.store(raw, std::memory_order_seq_cst);
+}
+
 void AudioCore::collectGarbage() {
+    if (!retiredVoice.empty()) {
+        // Every block loads the pointers afresh, so once a block that started after the swap has finished
+        // (or the audio thread is between blocks) nothing can still be using the old object.
+        const bool idle = !rendering.load(std::memory_order_seq_cst);
+        const uint64_t done = blocksRendered.load(std::memory_order_seq_cst);
+        retiredVoice.erase(std::remove_if(retiredVoice.begin(), retiredVoice.end(), [&](const Retired& r) { return idle || done > r.afterBlock; }),
+                           retiredVoice.end());
+    }
     if (retired.empty()) return;
     // Safe to free a retired graph when the audio thread has started a block with a newer one,
     // or when it isn't inside a block at all (its next block will load the newest graph).
@@ -95,6 +130,7 @@ void AudioCore::processBlock(const Graph& g) {
     juce::ScopedNoDenormals noDenormals;
     const int live = mixCount.load(std::memory_order_relaxed);
     for (int m = 0; m < live; ++m) mixBuf[m].clear();
+    Capture* const cap = capture.load(std::memory_order_seq_cst);
 
     // Pass 1: sum each channel's sources and hand the block to its effects host. Hosts for different
     // channels then work in parallel (one process each) while we carry on.
@@ -126,6 +162,15 @@ void AudioCore::processBlock(const Graph& g) {
             default: break;
         }
         float trim = rt.trim.load(std::memory_order_relaxed);
+        if (cap && cap->rt == &rt) {
+            const int w = cap->written.load(std::memory_order_relaxed), room = int(cap->l.size()) - w;
+            if (room > 0) {
+                const int n = std::min(room, kBlock);
+                std::memcpy(cap->l.data() + w, L, sizeof(float) * size_t(n));
+                std::memcpy(cap->r.data() + w, R, sizeof(float) * size_t(n));
+                cap->written.store(w + n, std::memory_order_release);
+            }
+        }
         if (rt.invert.load(std::memory_order_relaxed)) trim = -trim;
         if (trim != 1.0f) rt.buf.applyGain(trim);
         rt.peakIn.push(rt.buf.getMagnitude(0, kBlock));
@@ -202,6 +247,36 @@ void AudioCore::processBlock(const Graph& g) {
         masterPeak[m].push(peak);
     }
     addTestTone(outBlock);
+    addClip(outBlock);
+}
+
+void AudioCore::addClip(float* o) {
+    const PlayClip* c = clip.load(std::memory_order_seq_cst);
+    if (!c) {
+        clipPlaying = 0;
+        return;
+    }
+    if (c->id != clipPlaying) {
+        clipPlaying = c->id;
+        clipAt = c->start;
+    }
+    const int len = int(c->l.size());
+    if (clipAt >= len) return;
+    // Follows the Monitor level (so it plays as loud as your own mic would), with a 3 ms fade-in.
+    const float gv = master[0].load(std::memory_order_relaxed);
+    const bool guard = clipGuard.load(std::memory_order_relaxed);
+    for (int i = 0; i < kBlock && clipAt < len; ++i, ++clipAt) {
+        const float fade = std::min(1.0f, float(clipAt - c->start) / 144.0f);
+        float a = o[i * 2] + c->l[size_t(clipAt)] * gv * fade, b = o[i * 2 + 1] + c->r[size_t(clipAt)] * gv * fade;
+        if (guard) {
+            a = softClip(a);
+            b = softClip(b);
+        }
+        o[i * 2] = a;
+        o[i * 2 + 1] = b;
+    }
+    clipPos.store(clipAt, std::memory_order_relaxed);
+    if (clipAt >= len) clipDone.store(true, std::memory_order_relaxed);
 }
 
 void AudioCore::addTestTone(float* o) {

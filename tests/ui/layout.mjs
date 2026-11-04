@@ -28,7 +28,7 @@ const server = http.createServer((req, res) => {
   fs.createReadStream(file).pipe(res);
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
-const base = `http://127.0.0.1:${server.address().port}/index.html`;
+const base = `http://127.0.0.1:${server.address().port}/index.html?voicefast`; // demo mode; the voice assistant runs 10x faster
 
 const failures = [];
 const fail = (where, msg) => { failures.push(`${where}: ${msg}`); console.log(`  FAIL ${msg}`); };
@@ -48,6 +48,30 @@ try {
     await page.waitForTimeout(500);
     console.log(`\n== ${tag}`);
 
+    // ---- whole-window checks: nothing wider than the window
+    const fits = async (where) => {
+      const o = await page.evaluate(() => {
+        const vw = document.documentElement.clientWidth;
+        const bad = [];
+        for (const el of document.querySelectorAll("body *")) {
+          const cs = getComputedStyle(el);
+          if (cs.display === "none" || cs.visibility === "hidden") continue;
+          // What you can actually see: the box clipped by every scrolling or clipping parent.
+          const b = el.getBoundingClientRect();
+          if (!b.width || !b.height) continue;
+          let right = b.right, left = b.left;
+          for (let a = el.parentElement; a && a !== document.body; a = a.parentElement) {
+            const s = getComputedStyle(a);
+            if (s.overflowX !== "visible" || s.overflow !== "visible") { const r = a.getBoundingClientRect(); right = Math.min(right, r.right); left = Math.max(left, r.left); }
+          }
+          if (right > left && right > vw + 1) bad.push(`${el.tagName.toLowerCase()}.${[...el.classList].join(".")}`);
+        }
+        return { scroll: document.documentElement.scrollWidth > vw + 1, bad: bad.slice(0, 5), n: bad.length };
+      });
+      if (o.scroll || o.n) fail(`${tag} ${where}`, `content runs off the right edge (${o.bad.join(", ") || "page scrolls sideways"})`);
+      else pass(`${where} fits the window`);
+      await page.screenshot({ path: path.join(shots, `${tag}-${where.replace(/\W+/g, "-")}.png`) });
+    };
     // ---- effect editors
     await page.locator(".mfx").first().click();
     await page.waitForSelector("#inspector .ins.builtin");
@@ -84,34 +108,47 @@ try {
       if (m.canvases.length) pass(`${name} graph ${m.canvases.map((c) => c.join("x")).join(", ")}`);
       await page.locator("#inspector").screenshot({ path: path.join(shots, `${tag}-fx-${name.replace(/\W+/g, "-")}.png`) });
     }
+    if (!names.includes("De-esser")) fail(tag, "the De-esser isn't offered as a built-in effect");
+
+    // ---- voice assistant: set up, record, results, apply
+    {
+      const where = `${tag} voice assistant`;
+      const inModal = async (label) => {
+        const r = await page.evaluate(() => { const m = document.querySelector("#modal").getBoundingClientRect(); return { l: m.left, t: m.top, r: m.right, b: m.bottom, vw: innerWidth, vh: innerHeight }; });
+        if (r.l < 0 || r.t < 0 || r.r > r.vw + 1 || r.b > r.vh + 1) fail(where, `${label}: the dialog doesn't fit the window`); else pass(`voice assistant ${label} fits the window`);
+      };
+      await page.locator("#inspector fluent-button", { hasText: "Voice assistant" }).click();
+      await page.waitForSelector(".va-vibe");
+      await inModal("set up");
+      await fits("voice assistant set up");
+      await page.locator(".modal fluent-button", { hasText: "Start recording" }).click();
+      await page.waitForSelector(".va-meter");
+      await page.waitForTimeout(800);
+      await inModal("recording");
+      await page.screenshot({ path: path.join(shots, `${tag}-voice-recording.png`) });
+      await page.waitForSelector(".va-chain li", { timeout: 15000 });
+      await page.waitForTimeout(400);
+      await inModal("results");
+      const g = await page.evaluate(() => {
+        const cv = document.querySelector(".va-graph"), col = cv.closest(".va-col"), h4 = col.querySelector("h4");
+        const cs = getComputedStyle(col);
+        const inner = col.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+        return { w: cv.clientWidth, h: cv.clientHeight, inner, h4Left: h4.getBoundingClientRect().left - col.getBoundingClientRect().left, items: document.querySelectorAll(".va-chain li").length };
+      });
+      if (g.w < g.inner * 0.9 || g.h < 120) fail(where, `tone graph is ${g.w}x${g.h}px in a ${Math.round(g.inner)}px column`); else pass(`voice assistant graph ${g.w}x${g.h}`);
+      if (g.h4Left > 30) fail(where, "results headings are pushed off the left edge (a style from somewhere else is leaking in)");
+      if (g.items < 3) fail(where, `only ${g.items} effects suggested`);
+      await fits("voice assistant results");
+      await page.locator(".modal fluent-button", { hasText: "Use this chain" }).click();
+      await page.waitForTimeout(600);
+      const after = await page.$$eval("#inspector .ins.builtin", (els) => els.length);
+      if (after !== g.items) fail(where, `applied ${after} effects, expected ${g.items}`); else pass(`voice assistant applied ${after} effects`);
+    }
+
     await page.keyboard.press("Escape");
     await page.locator("#inspector [aria-label='Close'], #inspector fluent-button[title='Close']").first().click().catch(() => {});
     await page.waitForTimeout(200);
 
-    // ---- whole-window checks: nothing wider than the window
-    const fits = async (where) => {
-      const o = await page.evaluate(() => {
-        const vw = document.documentElement.clientWidth;
-        const bad = [];
-        for (const el of document.querySelectorAll("body *")) {
-          const cs = getComputedStyle(el);
-          if (cs.display === "none" || cs.visibility === "hidden") continue;
-          // What you can actually see: the box clipped by every scrolling or clipping parent.
-          const b = el.getBoundingClientRect();
-          if (!b.width || !b.height) continue;
-          let right = b.right, left = b.left;
-          for (let a = el.parentElement; a && a !== document.body; a = a.parentElement) {
-            const s = getComputedStyle(a);
-            if (s.overflowX !== "visible" || s.overflow !== "visible") { const r = a.getBoundingClientRect(); right = Math.min(right, r.right); left = Math.max(left, r.left); }
-          }
-          if (right > left && right > vw + 1) bad.push(`${el.tagName.toLowerCase()}.${[...el.classList].join(".")}`);
-        }
-        return { scroll: document.documentElement.scrollWidth > vw + 1, bad: bad.slice(0, 5), n: bad.length };
-      });
-      if (o.scroll || o.n) fail(`${tag} ${where}`, `content runs off the right edge (${o.bad.join(", ") || "page scrolls sideways"})`);
-      else pass(`${where} fits the window`);
-      await page.screenshot({ path: path.join(shots, `${tag}-${where.replace(/\W+/g, "-")}.png`) });
-    };
     await fits("mixer");
     await page.locator(".mrail-open").click();
     await page.waitForTimeout(400);

@@ -16,6 +16,8 @@ const ICONS = {
   // extra channel icons
   headset: "headset", playlist: "playlist", vinyl: "vinyl", movie: "movie", tv: "device-tv", radio: "radio",
   wave: "wave-sine", guitar: "guitar-pick", piano: "piano", bell: "bell", sparkles: "sparkles", ear: "ear",
+  // voice assistant
+  play: "player-play", stop: "player-stop", record: "player-record", wand: "wand",
 };
 
 const out = {};

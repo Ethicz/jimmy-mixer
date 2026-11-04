@@ -580,6 +580,19 @@ export function createEditor(spec, plugin, ui) {
     onMeters = (m) => scope.push(m);
   }
 
+  // ============================================================================ De-esser
+  else if (spec.id === "builtin:deess") {
+    const scope = historyScope({ gr: true, lines: () => [{ db: P.thresh, label: "Threshold", color: "rgba(255, 196, 80, .75)" }] });
+    const meters = h("div", { class: "fxmeters" }, meterBar("In", "in"), meterBar("Cut", "gr"), meterBar("Out", "out"));
+    redrawers.push(scope.paint);
+    el = h("div", { class: "fxed lim de" }, header(),
+      h("div", { class: "fxopts" }, control("mode"), control("listen")),
+      h("div", { class: "dynrow" }, scope.el, meters),
+      groups(group("S sounds", control("freq"), control("thresh")), group("Amount", control("range"))),
+      h("p", { class: "fxhint", text: "Turn on Listen to S sounds and move Frequency until you hear mostly the hiss of your S. Then lower Threshold until the Cut meter moves only on S and T sounds. Put this after EQ and before the Compressor." }));
+    onMeters = (m) => scope.push(m);
+  }
+
   // ============================================================================ Limiter
   else {
     const scope = historyScope({ gr: true, lines: () => [{ db: P.ceiling, label: "Ceiling", color: "rgba(242, 85, 90, .8)", dash: [] }] });

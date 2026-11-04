@@ -15,6 +15,9 @@
 #include "win/WinAudio.h"
 #include "win/DuoHid.h"
 #include "ControlInputs.h"
+#include "fx/Voice.h"
+
+#include <optional>
 
 namespace jm {
 
@@ -40,6 +43,9 @@ public:
         std::lock_guard<std::mutex> l(midiIn.lock);
         midiIn.queue.push_back({device, type, channel, number, value, address});
     }
+
+    /** Tests: use `clip` as if it had just been recorded on `channel` (starts the analysis). */
+    void voiceUseRecording(const juce::String& channel, voice::Clip clip);
 
     juce::var view();
     juce::File dataDir() const { return dir; }
@@ -195,6 +201,28 @@ private:
     static juce::String iconDataUri(const juce::String& exePath);
     std::unique_ptr<juce::FileChooser> chooser;
     juce::String fxWatch; // channel whose built-in effects' meters the panel is showing
+
+    // ---- voice assistant (recordings live in memory only and are never saved) ----
+    juce::var cmdVoice(const juce::String& cmd, const juce::var& r);
+    void voiceFinishRecording();
+    void voiceStartAnalysis();
+    struct Voice {
+        juce::String channel;                       // the channel recorded
+        std::shared_ptr<Capture> cap;               // while recording
+        std::shared_ptr<const voice::Clip> clip;    // the finished recording
+        std::shared_ptr<const voice::Measure> measure;
+        std::shared_ptr<const voice::Suggestion> result;
+        juce::String vibe = "podcast", mic = "unknown", error;
+        int gen = 0;          // bumps on every new analysis, so a slow old one can't overwrite a newer one
+        bool analyzing = false;
+        juce::String playing; // "before", "after" or ""
+        struct Undo {
+            juce::String channel;
+            float trim = 0;
+            std::vector<PluginModel> plugins;
+        };
+        std::optional<Undo> undo;
+    } vo;
     bool started = false;
 };
 

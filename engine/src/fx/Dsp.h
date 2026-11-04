@@ -317,6 +317,97 @@ private:
 };
 
 // =============================================================================================
+// De-esser (split-band dynamic shelf)
+// =============================================================================================
+// The detector hears only the S range (a 2-pole high-pass at `freqHz`, stereo-linked peak with a fast
+// attack and a short release). How far it goes over the threshold sets the cut, at a fixed 5:1 and never
+// more than `rangeDb`. Split mode applies the cut with a high shelf at the same frequency, so only the
+// S range moves and the body of the voice is untouched. Wide mode turns the whole voice down instead
+// (more natural on very bright voices). Listen mode outputs what the detector hears, for tuning.
+// The shelf is redesigned every 16 samples from the smoothed gain, so it never clicks.
+struct DeEsserParams {
+    double freqHz = 6000, threshDb = -30, rangeDb = 8;
+    bool wide = false, listen = false;
+};
+
+class DeEsser {
+public:
+    static constexpr double kRatio = 5.0, kAttackMs = 0.5, kReleaseMs = 60.0;
+    static constexpr int kSub = 16;
+
+    void prepare(double sampleRate) {
+        fs = sampleRate;
+        env = 0;
+        gainDb = 0;
+        levelDb = -120;
+        for (auto& s : det) s.reset();
+        for (auto& s : shelf) s.reset();
+        update();
+        designShelf();
+    }
+    void set(const DeEsserParams& np) {
+        const bool freqChanged = np.freqHz != p.freqHz;
+        p = np;
+        update();
+        if (freqChanged) designShelf();
+    }
+    /** Cut (dB, >= 0) for a detector level, before smoothing. */
+    static double cutFor(double levelDb, const DeEsserParams& q) {
+        const double over = levelDb - q.threshDb;
+        return over <= 0 ? 0.0 : std::min(q.rangeDb, over * (1.0 - 1.0 / kRatio));
+    }
+    void process(float* L, float* R, int n) {
+        for (int start = 0; start < n; start += kSub) {
+            const int len = std::min(kSub, n - start);
+            for (int i = start; i < start + len; ++i) {
+                const double hl = det[0].tick(detC, L[i]), hr = det[1].tick(detC, R[i]);
+                const double pk = std::max(std::abs(hl), std::abs(hr));
+                env = pk > env ? pk : env * envRel;
+                levelDb = linToDb(env);
+                const double target = -cutFor(levelDb, p);
+                gainDb = target + (gainDb - target) * (target < gainDb ? att : rel);
+                if (p.listen) {
+                    L[i] = float(hl);
+                    R[i] = float(hr);
+                }
+            }
+            if (p.listen) continue;
+            if (p.wide) {
+                const float g = float(dbToLin(gainDb));
+                for (int i = start; i < start + len; ++i) {
+                    L[i] *= g;
+                    R[i] *= g;
+                }
+                continue;
+            }
+            if (std::abs(gainDb - designedDb) > 0.01) designShelf();
+            for (int i = start; i < start + len; ++i) {
+                L[i] = float(shelf[0].tick(shC, L[i]));
+                R[i] = float(shelf[1].tick(shC, R[i]));
+            }
+        }
+    }
+    double reductionDb() const { return -gainDb; }
+    double detectorDb() const { return levelDb; }
+
+private:
+    void update() {
+        detC = svfDesign(FilterType::LowCut, std::clamp(p.freqHz, 1000.0, 16000.0), 0.7071, 0, fs);
+        att = coefTau(kAttackMs, fs);
+        rel = coefTau(kReleaseMs, fs);
+        envRel = coefTau(5.0, fs); // peak detector decay; bridges the cycles of a 2 kHz+ signal
+    }
+    void designShelf() {
+        designedDb = gainDb;
+        shC = svfDesign(FilterType::HighShelf, std::clamp(p.freqHz, 1000.0, 16000.0), 0.7071, gainDb, fs);
+    }
+    DeEsserParams p;
+    double fs = 48000, env = 0, envRel = 0, att = 0, rel = 0, gainDb = 0, designedDb = 0, levelDb = -120;
+    SvfCoeffs detC, shC;
+    SvfState det[2], shelf[2];
+};
+
+// =============================================================================================
 // Look-ahead peak limiter
 // =============================================================================================
 struct LimiterParams {

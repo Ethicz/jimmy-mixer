@@ -278,6 +278,54 @@ inline void runAll(int& failures) {
         CHECK(peakDb(v, v.size() - 9600) <= -1.0 + 1e-4 && peakDb(v, v.size() - 9600) > -1.6, "drive pushes level up to the ceiling");
     }
 
+    std::puts("built-in de-esser");
+    {
+        // A "voice" tone at 300 Hz plus a sharp S at 9 kHz, both at -12 dBFS. Measured over the last
+        // half second (whole numbers of cycles of both, so the two don't leak into each other).
+        auto mix = [](double sDb) {
+            std::vector<float> x(size_t(fs * 1.5));
+            for (size_t i = 0; i < x.size(); ++i)
+                x[i] = float(dbToLin(-12) * std::sin(2 * kPi * 300 * double(i) / fs) + dbToLin(sDb) * std::sin(2 * kPi * 9000 * double(i) / fs));
+            return x;
+        };
+        auto at = [](const std::vector<float>& x, double f) { // amplitude in dBFS of the f component
+            const size_t n = size_t(fs / 2), from = x.size() - n;
+            std::complex<double> acc(0);
+            for (size_t i = 0; i < n; ++i) acc += double(x[from + i]) * std::polar(1.0, -2 * kPi * f * double(i) / fs);
+            return linToDb(2.0 * std::abs(acc) / double(n));
+        };
+        auto runDe = [](DeEsserParams p, std::vector<float> x) {
+            DeEsser d;
+            d.set(p);
+            d.prepare(fs);
+            run(d, x);
+            return x;
+        };
+        DeEsserParams p;
+        p.freqHz = 6000; p.threshDb = -30; p.rangeDb = 8;
+        const auto split = runDe(p, mix(-12));
+        std::printf("       split: voice %.2f dB, S %.2f dB (both went in at -12)\n", at(split, 300), at(split, 9000));
+        CHECK(std::abs(at(split, 300) + 12) < 0.2, "split mode leaves the body of the voice alone");
+        CHECK(at(split, 9000) < -18.5 && at(split, 9000) > -20.5, "a loud S is cut by about its max cut (8 dB)");
+        const auto quiet = runDe(p, mix(-45));
+        CHECK(std::abs(at(quiet, 9000) + 45) < 0.2 && std::abs(at(quiet, 300) + 12) < 0.2, "an S below the threshold is untouched");
+        auto low = sine(300, -6, 1.5), lowIn = low;
+        low = runDe(p, low);
+        double err = 0;
+        for (size_t i = 0; i < low.size(); ++i) err = std::max(err, double(std::abs(low[i] - lowIn[i])));
+        CHECK(err < 1e-5, "a loud low voice with no S passes bit-for-bit (the detector only hears the S range)");
+        p.wide = true;
+        const auto wide = runDe(p, mix(-12));
+        std::printf("       wide: voice %.2f dB, S %.2f dB\n", at(wide, 300), at(wide, 9000));
+        CHECK(at(wide, 300) < -19 && at(wide, 9000) < -19, "wide mode turns the whole voice down during an S");
+        p.wide = false;
+        p.listen = true;
+        const auto heard = runDe(p, mix(-12));
+        std::printf("       listen: voice %.1f dB, S %.2f dB\n", at(heard, 300), at(heard, 9000));
+        CHECK(at(heard, 300) < -50 && std::abs(at(heard, 9000) + 12) < 1.0, "listen mode plays only what the detector hears");
+        CHECK(DeEsser::cutFor(-20, p) == 8.0 && std::abs(DeEsser::cutFor(-25, p) - 4.0) < 1e-9 && DeEsser::cutFor(-31, p) == 0.0, "cut follows 5:1 above the threshold, capped at max cut");
+    }
+
     std::puts("built-in presets");
     {
         int presets = 0;

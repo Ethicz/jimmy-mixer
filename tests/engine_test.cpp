@@ -25,6 +25,7 @@ static int failures = 0;
     } while (0)
 
 #include "dsp_checks.h"
+#include "voice_checks.h"
 
 static var obj(std::initializer_list<std::pair<const char*, var>> kv) {
     auto* o = new juce::DynamicObject();
@@ -66,6 +67,7 @@ int main(int argc, char** argv) {
     }
 
     dspcheck::runAll(failures);
+    voicecheck::runAll(failures);
     dspcheck::writeReference(juce::File::getCurrentWorkingDirectory().getChildFile("eq_reference.json"));
     juce::File::getCurrentWorkingDirectory().getChildFile("builtins.json").replaceWithText(juce::JSON::toString(jm::fx::describe())); // for UI previews
 
@@ -132,6 +134,65 @@ int main(int argc, char** argv) {
         CHECK(!bool(cmd(obj({{"cmd", "plugin.folders"}, {"folders", juce::Array<var>{"/tmp"}}}), jm::Engine::Origin::Pipe)["ok"]), "pipe can't add plugin folders");
         CHECK(!bool(cmd(obj({{"cmd", "channel.remove"}, {"id", "music"}}), jm::Engine::Origin::Pipe)["ok"]), "pipe can't remove channels");
         CHECK(!bool(cmd(obj({{"cmd", "plugin.add"}, {"channel", "mic"}, {"pluginId", "VST3-Evil-deadbeef"}}))["ok"]), "unscanned plugin refused");
+
+        std::puts("voice assistant in the engine");
+        {
+            auto waitDone = [&] {
+                var st;
+                for (int i = 0; i < 1200; ++i) { // the analysis runs on a worker thread
+                    pump(50);
+                    st = cmd(obj({{"cmd", "voice.status"}}));
+                    if (st["state"] != "analyzing") break;
+                }
+                return st;
+            };
+            CHECK(!bool(cmd(obj({{"cmd", "voice.record"}, {"channel", "mic"}}), jm::Engine::Origin::Pipe)["ok"]), "outside tools (Stream Deck, pipe) can't record your mic");
+            CHECK(!bool(cmd(obj({{"cmd", "voice.record"}, {"channel", "music"}}))["ok"]), "only mic channels can be recorded");
+            CHECK(bool(cmd(obj({{"cmd", "voice.record"}, {"channel", "mic"}}))["ok"]), "starts recording the mic");
+            pump(700);
+            const var st = cmd(obj({{"cmd", "voice.status"}}));
+            std::printf("       recording: %.2f s, level %.3f\n", double(st["seconds"]), double(st["level"]));
+            CHECK(st["state"] == "recording" && double(st["seconds"]) > 0.3 && double(st["level"]) > 0.001, "it captures the mic's input as it plays");
+            cmd(obj({{"cmd", "voice.stop"}}));
+            const var st2 = waitDone();
+            CHECK(st2["state"] == "failed" && st2["error"].toString().contains("short"), "a too-short recording is refused with a clear reason");
+            CHECK(!bool(cmd(obj({{"cmd", "voice.apply"}}))["ok"]), "nothing to apply without a result");
+
+            const var before = e.view();
+            float trimBefore = 0;
+            int fxBefore = 0;
+            for (auto& c : *before["model"]["channels"].getArray())
+                if (c["id"] == "mic") { trimBefore = float(c["trim"]); fxBefore = c["plugins"].size(); }
+            e.voiceUseRecording("mic", voicecheck::fakeVoice(12, -6));
+            const var st3 = waitDone();
+            CHECK(st3["state"] == "ready", "a voice recording is analyzed");
+            const var res = cmd(obj({{"cmd", "voice.result"}}));
+            CHECK(res["chain"].size() >= 4 && res["tone"].size() == 31 && res["measure"]["ok"], "the result has a chain, the voice's tone and its measurements");
+            CHECK(bool(cmd(obj({{"cmd", "voice.play"}, {"which", "after"}}))["ok"]), "the after preview plays");
+            pump(300);
+            const var pl = cmd(obj({{"cmd", "voice.status"}}));
+            CHECK(pl["playing"] == "after" && double(pl["pos"]) > 0.1, "...on the Monitor output, moving forward");
+            cmd(obj({{"cmd", "voice.play"}, {"which", "before"}}));
+            const var pl2 = cmd(obj({{"cmd", "voice.status"}}));
+            CHECK(pl2["playing"] == "before" && double(pl2["pos"]) >= double(pl["pos"]), "switching to before keeps your place");
+            cmd(obj({{"cmd", "voice.play"}, {"which", "stop"}}));
+            CHECK(bool(cmd(obj({{"cmd", "voice.analyze"}, {"vibe", "warm"}}))["ok"]) && waitDone()["state"] == "ready", "changing the vibe re-suggests");
+            CHECK(bool(cmd(obj({{"cmd", "voice.apply"}}))["ok"]), "the chain is applied");
+            pump(600);
+            const var after = e.view();
+            bool applied = false;
+            for (auto& c : *after["model"]["channels"].getArray())
+                if (c["id"] == "mic") applied = c["plugins"].size() == res["chain"].size() && std::abs(float(c["trim"]) - float(res["trimDb"])) < 0.6f;
+            CHECK(applied, "the mic now has the suggested effects and trim");
+            CHECK(bool(cmd(obj({{"cmd", "voice.undo"}}))["ok"]), "undo works");
+            const var undone = e.view();
+            bool restored = false;
+            for (auto& c : *undone["model"]["channels"].getArray())
+                if (c["id"] == "mic") restored = c["plugins"].size() == fxBefore && float(c["trim"]) == trimBefore;
+            CHECK(restored, "...and puts back the old effects and trim");
+            cmd(obj({{"cmd", "voice.discard"}}));
+            CHECK(cmd(obj({{"cmd", "voice.status"}}))["state"] == "idle", "discarding forgets the recording");
+        }
         CHECK(!bool(cmd(obj({{"cmd", "app.assign"}, {"exe", "../../evil"}, {"channel", "music"}}))["ok"]), "bad exe name refused");
         CHECK(!bool(cmd(var("not an object"))["ok"]), "garbage request refused");
         CHECK(!bool(cmd(obj({{"cmd", "channel.remove"}, {"id", "system"}}))["ok"]), "System channel can't be removed");
@@ -338,9 +399,9 @@ int main(int argc, char** argv) {
             const var pv = e.view();
             for (auto& pl : *pv["plugins"].getArray()) listed = listed || pl["id"] == "builtin:eq";
 #if JM_HAVE_RNNOISE
-            CHECK(listed && pv["builtins"].size() == 5, "Noise removal, EQ, Gate, Compressor and Limiter are offered");
+            CHECK(listed && pv["builtins"].size() == 6, "Noise removal, EQ, Gate, De-esser, Compressor and Limiter are offered");
 #else
-            CHECK(listed && pv["builtins"].size() == 4, "EQ, Gate, Compressor and Limiter are offered");
+            CHECK(listed && pv["builtins"].size() == 5, "EQ, Gate, De-esser, Compressor and Limiter are offered");
 #endif
             const float base = typicalPeak(jm::win::stubMonitorPeak, 400);
             auto eqAdd = cmd(obj({{"cmd", "plugin.add"}, {"channel", "music"}, {"pluginId", "builtin:eq"}}));

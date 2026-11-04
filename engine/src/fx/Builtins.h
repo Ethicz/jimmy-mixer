@@ -1,5 +1,5 @@
 #pragma once
-// Jimmy Mixer's built-in effects: EQ, Gate, Compressor, Limiter.
+// Jimmy Mixer's built-in effects: Noise removal, EQ, Gate, De-esser, Compressor, Limiter.
 // Their plugin ids start with "builtin:". The engine uses the specs here to validate settings and offer
 // presets; the effects host (sandbox process) creates the processors and runs them like any other plugin,
 // so they slot into a chain next to VST3 effects.

@@ -588,6 +588,7 @@ void Engine::checkStreams() {
 void Engine::timerCallback() {
     const uint32_t now = nowMs();
     core.collectGarbage();
+    if (vo.cap && vo.cap->written.load(std::memory_order_acquire) >= int(vo.cap->l.size())) voiceFinishRecording();
 
     if (metersWanted && emit) {
         auto* m = new juce::DynamicObject();
@@ -1300,7 +1301,192 @@ juce::var Engine::command(const juce::var& r, Origin origin) {
     if (cmd.startsWith("plugin.") || cmd.startsWith("chain.") || cmd == "fx.set") return cmdPlugin(cmd, r);
     if (cmd.startsWith("preset.")) return cmdPreset(cmd, r);
     if (cmd == "status") return cmdStatus(r);
+    if (cmd.startsWith("voice.")) return cmdVoice(cmd, r);
     return fail("Unknown command: " + cmd.substring(0, 40));
+}
+
+// ============================================================================================
+// Voice assistant. The UI drives it: record -> analyze (on a worker thread) -> play before/after -> apply.
+// Only the app's own window can use these (they aren't in kPipeAllowed): they record your mic.
+// ============================================================================================
+juce::var Engine::cmdVoice(const juce::String& cmd, const juce::var& r) {
+    if (cmd == "voice.record") {
+        ChannelModel* c = model.find(r["channel"].toString());
+        if (!c) return fail("No such channel");
+        if (c->kind != Kind::Input) return fail("The voice assistant works on mic channels.");
+        auto rt = rts.find(c->id);
+        if (rt == rts.end()) return fail("That channel isn't running. Check its mic is connected.");
+        double secs = 30;
+        num(r, "seconds", secs);
+        if (r.hasProperty("vibe")) vo.vibe = r["vibe"].toString().substring(0, 16);
+        if (r.hasProperty("mic")) vo.mic = r["mic"].toString().substring(0, 16);
+        core.play(nullptr);
+        core.stopCapture();
+        vo.playing = {};
+        vo.clip.reset();
+        vo.measure.reset();
+        vo.result.reset();
+        vo.error = {};
+        ++vo.gen;
+        vo.analyzing = false;
+        vo.channel = c->id;
+        vo.cap = std::make_shared<Capture>(rt->second, int(juce::jlimit(10.0, 60.0, secs) * kRate));
+        core.startCapture(vo.cap);
+        return ok();
+    }
+    if (cmd == "voice.stop") { // finish early (keeps what was recorded)
+        if (vo.cap) voiceFinishRecording();
+        return ok();
+    }
+    if (cmd == "voice.analyze") { // pick a vibe / mic for the recording made
+        if (r.hasProperty("vibe")) vo.vibe = r["vibe"].toString().substring(0, 16);
+        if (r.hasProperty("mic")) vo.mic = r["mic"].toString().substring(0, 16);
+        if (!vo.clip) return fail("Record first.");
+        voiceStartAnalysis();
+        return ok();
+    }
+    if (cmd == "voice.status") {
+        auto* o = new juce::DynamicObject();
+        const bool rec = vo.cap != nullptr;
+        o->setProperty("state", rec ? "recording" : vo.analyzing ? "analyzing" : vo.result ? "ready" : vo.error.isNotEmpty() ? "failed" : vo.clip ? "recorded" : "idle");
+        o->setProperty("channel", vo.channel);
+        o->setProperty("gen", vo.gen);
+        o->setProperty("vibe", vo.vibe);
+        o->setProperty("mic", vo.mic);
+        if (vo.error.isNotEmpty()) o->setProperty("error", vo.error);
+        if (rec) {
+            const int w = vo.cap->written.load(std::memory_order_acquire);
+            o->setProperty("seconds", w / kRate);
+            o->setProperty("total", int(vo.cap->l.size()) / kRate);
+            float pk = 0; // level of the last 100 ms, for the meter while recording
+            for (int i = std::max(0, w - 4800); i < w; ++i) pk = std::max({pk, std::abs(vo.cap->l[size_t(i)]), std::abs(vo.cap->r[size_t(i)])});
+            o->setProperty("level", pk);
+        } else if (vo.clip) {
+            o->setProperty("seconds", vo.clip->size() / kRate);
+        }
+        o->setProperty("playing", vo.playing.isNotEmpty() && !core.playFinished() ? vo.playing : String());
+        o->setProperty("pos", core.playPosition() / kRate);
+        return ok(var(o));
+    }
+    if (cmd == "voice.result") {
+        if (!vo.result) return fail(vo.error.isNotEmpty() ? vo.error : "No result yet.");
+        var v = voice::toVar(*vo.result);
+        v.getDynamicObject()->setProperty("gen", vo.gen);
+        v.getDynamicObject()->setProperty("vibe", vo.vibe);
+        v.getDynamicObject()->setProperty("mic", vo.mic);
+        v.getDynamicObject()->setProperty("seconds", vo.result->processed.size() / kRate);
+        return ok(v);
+    }
+    if (cmd == "voice.play") { // "before", "after" or "stop"; switching keeps your place
+        const String which = r["which"].toString();
+        if (which != "before" && which != "after") {
+            core.play(nullptr);
+            vo.playing = {};
+            return ok();
+        }
+        if (!vo.result) return fail("Nothing to play yet.");
+        const voice::Clip& src = which == "before" ? vo.result->before : vo.result->processed;
+        auto clip = std::make_unique<PlayClip>();
+        clip->l = src.l;
+        clip->r = src.r;
+        double at = -1;
+        num(r, "at", at);
+        const bool switching = vo.playing.isNotEmpty() && !core.playFinished();
+        clip->start = at >= 0 ? int(at * kRate) : switching ? core.playPosition() : 0;
+        core.play(std::move(clip));
+        vo.playing = which;
+        return ok();
+    }
+    if (cmd == "voice.apply") { // set the trim and swap the channel's effects for the suggested chain
+        if (!vo.result) return fail("Nothing to apply yet.");
+        ChannelModel* c = model.find(vo.channel);
+        if (!c) return fail("That channel was removed.");
+        if (int(vo.result->chain.size()) > limits::maxPlugins) return fail("Too many effects.");
+        refreshStates();
+        vo.undo = Voice::Undo{c->id, c->trim, c->plugins};
+        c->trim = juce::jlimit(limits::minTrim, limits::maxTrim, float(vo.result->trimDb));
+        c->plugins.clear();
+        for (auto& f : vo.result->chain) {
+            const fx::EffectSpec* spec = fx::find(String(f.id));
+            if (!spec) continue;
+            PluginModel pm;
+            pm.uid = newId("fx");
+            pm.pluginId = String(f.id);
+            pm.name = String(spec->name);
+            pm.state = juce::JSON::toString(voice::paramsVar(f), true);
+            c->plugins.push_back(std::move(pm));
+        }
+        changed(true);
+        return okLabel(String(int(c->plugins.size())));
+    }
+    if (cmd == "voice.undo") { // put back the trim and effects from before voice.apply
+        if (!vo.undo) return fail("Nothing to undo.");
+        ChannelModel* c = model.find(vo.undo->channel);
+        if (!c) return fail("That channel was removed.");
+        c->trim = vo.undo->trim;
+        c->plugins = vo.undo->plugins;
+        vo.undo.reset();
+        changed(true);
+        return ok();
+    }
+    if (cmd == "voice.discard") { // forget the recording (closing the assistant does this)
+        core.stopCapture();
+        core.play(nullptr);
+        vo.cap.reset();
+        vo.clip.reset();
+        vo.measure.reset();
+        vo.result.reset();
+        vo.error = {};
+        vo.playing = {};
+        vo.analyzing = false;
+        ++vo.gen; // an analysis still running is dropped when it finishes
+        return ok();
+    }
+    return fail("Unknown command: " + cmd.substring(0, 40));
+}
+
+void Engine::voiceFinishRecording() {
+    if (!vo.cap) return;
+    core.stopCapture();
+    auto clip = std::make_shared<voice::Clip>();
+    const int w = vo.cap->written.load(std::memory_order_acquire); // everything before `w` is complete
+    clip->l.assign(vo.cap->l.begin(), vo.cap->l.begin() + w);
+    clip->r.assign(vo.cap->r.begin(), vo.cap->r.begin() + w);
+    vo.cap.reset();
+    vo.clip = std::move(clip);
+    voiceStartAnalysis();
+}
+
+void Engine::voiceUseRecording(const juce::String& channel, voice::Clip clip) {
+    core.stopCapture();
+    vo.cap.reset();
+    vo.channel = channel;
+    vo.measure.reset();
+    vo.result.reset();
+    vo.clip = std::make_shared<const voice::Clip>(std::move(clip));
+    voiceStartAnalysis();
+}
+
+void Engine::voiceStartAnalysis() {
+    const int gen = ++vo.gen;
+    vo.analyzing = true;
+    vo.error = {};
+    auto clip = vo.clip;
+    auto measured = vo.measure;
+    const auto vibe = voice::vibeFrom(vo.vibe);
+    const auto mic = voice::micFrom(vo.mic);
+    std::thread([this, alive = alive, gen, clip, measured, vibe, mic] {
+        auto m = measured ? measured : std::make_shared<const voice::Measure>(voice::measure(*clip));
+        std::shared_ptr<const voice::Suggestion> res;
+        if (m->ok) res = std::make_shared<const voice::Suggestion>(voice::suggest(*clip, *m, vibe, mic));
+        juce::MessageManager::callAsync([this, alive, gen, m, res] {
+            if (!alive->load() || gen != vo.gen) return; // a newer recording or vibe took over
+            vo.analyzing = false;
+            vo.measure = m;
+            vo.result = res;
+            if (!m->ok) vo.error = String(juce::CharPointer_UTF8(m->problem.c_str()));
+        });
+    }).detach();
 }
 
 juce::var Engine::cmdSetDevice(const juce::var& r) {
