@@ -136,6 +136,8 @@ public:
     void render(float* out, uint32_t frames);
 
     std::atomic<uint64_t> blocksRendered{0};
+    /** Slowest block (ms) since the last call, for the dropout monitor. Message thread. */
+    float takeWorstBlockMs() { return worstMs.exchange(0.0f, std::memory_order_relaxed); }
 
 private:
     void processBlock(const Graph& g);
@@ -152,6 +154,7 @@ private:
     PeakMeter masterPeak[MixCount];
     std::atomic<bool> clipGuard{true};
     std::atomic<int> mixCount{2};
+    std::atomic<float> worstMs{0.0f};
     std::array<OutputTap, kMaxTaps> taps;
     std::atomic<bool> toneStart{false};
     int tonePos = -1; // audio thread only: sample index into the chime, -1 = silent

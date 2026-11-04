@@ -27,6 +27,7 @@ public:
 
     void initialise(const juce::String&) override {
         const auto args = getCommandLineParameterArray();
+        win::preciseTimers(); // the mixer and every effects host wait on timers measured in single milliseconds
         if (isScanner()) {
             const int i = args.indexOf("--scan-plugin");
             setApplicationReturnValue(PluginHost::runScanner(args[i + 1]));

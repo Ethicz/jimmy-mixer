@@ -155,7 +155,7 @@ target_link_libraries(JimmyMixer
     juce::juce_recommended_warning_flags)
 
 if(WIN32)
-  target_link_libraries(JimmyMixer PRIVATE ole32 avrt uuid advapi32 wintrust crypt32 shell32 setupapi hid)
+  target_link_libraries(JimmyMixer PRIVATE ole32 avrt uuid advapi32 wintrust crypt32 shell32 setupapi hid winmm)
   # Read-only recorder of what a RODECaster sends over USB/MIDI (for following its faders)
   add_executable(DuoProbe tools/duoprobe.cpp)
   target_compile_definitions(DuoProbe PRIVATE UNICODE _UNICODE)

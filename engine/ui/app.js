@@ -485,8 +485,30 @@ function renderStatus() {
     seg("Stream", S.model.streamDevice ? deviceName("render", S.model.streamDevice) || "Disconnected" : "Off", st.stream !== "ok" && st.stream !== "off"),
     seg("Apps play into", deviceName("render", S.model.sink) || "Not set", st.sink !== "ok"),
     h("span", { class: "grow" }),
+    healthButton(),
     seg("Latency", ["Low", "Normal", "Safe"][S.model.latency] || "Normal", false),
     seg("", "48 kHz", false));
+}
+
+// ---- dropout monitor (status bar) -----------------------------------------------------------------
+function healthButton() {
+  const n = (S.health && S.health.dropouts) || 0;
+  return h("button", { class: "health" + (n ? " bad" : ""), onclick: openHealth, title: n ? "Audio dropouts: click for what happened" : "No audio dropouts since Jimmy Mixer started" },
+    h("i", { class: "hdot" }), n ? `${n} dropout${n === 1 ? "" : "s"}` : "No dropouts");
+}
+const HEALTH_TIPS = {
+  output: "The mixer ran late, so there was nothing to play. Set Latency to Safe in Settings, Audio. If it keeps happening, close other heavy apps or check for driver updates (graphics, network, USB).",
+  effects: "One channel's effects took too long. Bypass effects on that channel one at a time to find a heavy one. Built-in effects are light; third-party plugins vary a lot.",
+  input: "The mic device delivered audio late. Use a USB port directly on the PC (not a hub), and turn off USB power saving for it in Windows.",
+};
+function openHealth() {
+  const hl = S.health || { dropouts: 0, events: [] };
+  const kinds = [...new Set(hl.events.map((e) => e.kind))];
+  modal(h("h2", { text: "Audio dropouts" }),
+    h("p", { class: "lead", text: hl.dropouts ? "Every gap in the sound since Jimmy Mixer started, newest first, and what caused it." : "No gaps in the sound since Jimmy Mixer started. If you hear one, it will show up here with its cause." }),
+    hl.events.length ? h("ol", { class: "hlist" }, ...hl.events.map((e) => h("li", {}, h("span", { class: "ht", text: e.time }), h("span", { class: "hk " + e.kind, text: { output: "Output", effects: "Effects", input: "Input" }[e.kind] || "Audio" }), h("span", { text: e.text })))) : null,
+    ...kinds.map((k) => HEALTH_TIPS[k] ? h("div", { class: "htip" }, h("b", { text: { output: "Output ran dry", effects: "Effects were late", input: "Input ran dry" }[k] }), h("p", { text: HEALTH_TIPS[k] })) : null),
+    actions(button("Clear", () => jm("health.clear").then(() => closeModal()), { appearance: "secondary", disabled: !hl.dropouts }), button("Close", closeModal, { appearance: "primary" })));
 }
 
 // ---------------------------------------------------------------------------- mixer
@@ -2232,8 +2254,13 @@ const mock = (() => {
     mic.plugins[0].error = "Paused because TDR Nova crashed.";
     mic.plugins[1].error = "Crashed. Your audio kept playing without effects. Click Reload.";
   }
+  const demoHealth = /[?&]dropouts\b/.test(location.search) ? { dropouts: 3, events: [
+    { time: "16:47:12", kind: "output", text: "Your headphones (Me) ran dry once. The slowest mixer block took 14.8 ms (it has 5 ms)." },
+    { time: "16:47:02", kind: "effects", text: "Effects on Mic were late 2 times, so Mic skipped them for 5 ms each time." },
+    { time: "16:46:51", kind: "output", text: "Your headphones (Me) ran dry once. The slowest mixer block took 15.1 ms (it has 5 ms)." }] } : { dropouts: 0, events: [] };
   const st = {
     model, devices: { capture: cap, render: ren },
+    health: demoHealth,
     apps: [{ exe: "spotify.exe", name: "Spotify", channel: "music", active: true }, { exe: "applemusic.exe", name: "Apple Music", channel: "music", active: false }, { exe: "discord.exe", name: "Discord", channel: "chat", active: true }, { exe: "brave.exe", name: "Brave", channel: "browser", active: true }, { exe: "obs64.exe", name: "OBS", channel: "system", active: false }, { exe: "rodecaster app.exe", name: "RØDECaster App", channel: "system", active: true }],
     newApps: [{ exe: "valorant-win64-shipping.exe", name: "VALORANT", suggest: "game" }],
     presets: [{ id: "p-1", name: "Streaming" }, { id: "p-2", name: "Therapy" }, { id: "p-3", name: "Rap Vocals" }], presetModified: true,
@@ -2349,6 +2376,7 @@ const mock = (() => {
         case "setup.done": model.setupDone = true; break;
         case "cable.install": st.cableBusy = true; emit("state", st); setTimeout(() => { st.cableBusy = false; cap.push(cableDevs[0]); ren.push(cableDevs[1]); emit("cable", { result: "installed", detail: "" }); emit("state", st); }, 1500); return { ok: true };
         case "chain.reload": { const c = model.channels.find((x) => x.id === r.channel); c.plugins.forEach((p) => { if (p.uid === c.fxCulprit) { p.bypass = true; p.error = "Switched off after it crashed. Turn it on to try it again."; } else delete p.error; }); delete c.fxCrashed; delete c.fxCulprit; break; }
+        case "health.clear": st.health = { dropouts: 0, events: [] }; emit("state", st); return { ok: true };
         case "voice.record": case "voice.stop": case "voice.status": case "voice.analyze": case "voice.result":
         case "voice.play": case "voice.apply": case "voice.undo": case "voice.discard": return mockVoice(r);
         default: return { ok: true };

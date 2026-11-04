@@ -3,6 +3,8 @@
 #include "PluginHost.h"
 #include "fx/Dsp.h"
 
+#include <thread>
+
 #ifdef _WIN32
  #ifndef NOMINMAX
   #define NOMINMAX // keep windows.h from defining min/max macros
@@ -124,7 +126,11 @@ bool Chain::finish(float* L, float* R, double deadlineMs) {
             lateTotal.fetch_add(1, std::memory_order_relaxed);
             return false;
         }
-        doneEv->wait(std::max(1, int(left + 0.5)));
+        // Sleep in 1 ms steps while there's room, then yield for the last stretch, so a late effects host
+        // costs this channel one dry block but never makes the whole mix late (a single long wait could
+        // overshoot by a timer tick, up to 15.6 ms on Windows, and starve the output).
+        if (left > 2.5) doneEv->wait(1);
+        else std::this_thread::yield();
     }
 }
 

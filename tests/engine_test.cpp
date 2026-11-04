@@ -135,6 +135,21 @@ int main(int argc, char** argv) {
         CHECK(!bool(cmd(obj({{"cmd", "channel.remove"}, {"id", "music"}}), jm::Engine::Origin::Pipe)["ok"]), "pipe can't remove channels");
         CHECK(!bool(cmd(obj({{"cmd", "plugin.add"}, {"channel", "mic"}, {"pluginId", "VST3-Evil-deadbeef"}}))["ok"]), "unscanned plugin refused");
 
+        std::puts("dropout monitor");
+        {
+            const var hv = e.view()["health"];
+            CHECK(hv.isObject() && hv.hasProperty("dropouts") && hv["events"].isArray(), "the dropout monitor reports its count and events");
+            CHECK(bool(cmd(obj({{"cmd", "health.clear"}}))["ok"]) && int(e.view()["health"]["dropouts"]) == 0, "Clear resets it");
+            CHECK(!bool(cmd(obj({{"cmd", "health.clear"}}), jm::Engine::Origin::Pipe)["ok"]), "outside tools can't clear it");
+            jm::StereoRing ring(4800);
+            jm::DriftReader rd(ring, 480);
+            std::vector<float> blk(960, 0.1f), out(480);
+            ring.write(blk.data(), 480);
+            rd.pull(out.data(), 240); // primes
+            for (int i = 0; i < 6; ++i) rd.pull(out.data(), 240); // nothing more arrives: it runs dry
+            CHECK(rd.underruns() >= 1, "a source that stops delivering is counted as a dropout");
+        }
+
         std::puts("voice assistant in the engine");
         {
             auto waitDone = [&] {

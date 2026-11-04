@@ -205,6 +205,17 @@ private:
 
     // ---- voice assistant (recordings live in memory only and are never saved) ----
     juce::var cmdVoice(const juce::String& cmd, const juce::var& r);
+
+    // ---- dropout monitor: once a second, compares counters kept by the audio side and names any glitch
+    void checkDropouts();
+    struct Health {
+        uint32_t monDry = 0;
+        std::map<const void*, uint32_t> seen; // last count per output tap, effects host or mic source
+        juce::Array<juce::var> events;        // newest first, at most 50
+        int total = 0;
+        uint32_t quietUntil = 0;              // ignore effects-host warm-up after the chain changes
+    } health;
+    void dropout(const juce::String& kind, const juce::String& text);
     void voiceFinishRecording();
     void voiceStartAnalysis();
     void voiceStopWorker();

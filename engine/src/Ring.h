@@ -93,7 +93,7 @@ public:
 
     void setTarget(uint32_t frames) { target = double(frames); }
     bool isPrimed() const { return primed; }
-    uint32_t underruns() const { return underrunCount; }
+    uint32_t underruns() const { return underrunCount.load(std::memory_order_relaxed); } // any thread
 
     void pull(float* out, uint32_t frames) {
         const double fill = double(ring.available()) + double(cacheLen - cachePos);
@@ -121,7 +121,7 @@ public:
             while (pos >= 1.0) {
                 float frame[2];
                 if (!next(frame)) { // ran dry: silence until we're refilled
-                    ++underrunCount;
+                    underrunCount.fetch_add(1, std::memory_order_relaxed);
                     primed = false;
                     std::memset(out + i * 2, 0, sizeof(float) * (frames - i) * 2);
                     return;
@@ -165,7 +165,7 @@ private:
     double target;
     double ema = 0.0, ratio = 1.0, pos = 1.0;
     bool primed = false;
-    uint32_t underrunCount = 0;
+    std::atomic<uint32_t> underrunCount{0};
     float h[2][4] = {};
     float cache[kCache * 2] = {};
     uint32_t cacheLen = 0, cachePos = 0;

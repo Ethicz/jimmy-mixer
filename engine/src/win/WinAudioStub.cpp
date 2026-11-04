@@ -134,5 +134,7 @@ void RenderStream::run() {
 DeviceWatcher::DeviceWatcher(std::function<void()>) {}
 DeviceWatcher::~DeviceWatcher() {}
 
+void preciseTimers() {}
+
 } // namespace jm::win
 #endif

@@ -96,6 +96,10 @@ private:
  * A playback stream on its own real-time thread. The callback must fill `count` interleaved stereo frames.
  * The monitor output's stream is the engine's master clock.
  */
+/** Process-wide, call once at start: 1 ms timer precision, and opt out of Windows 11 power throttling
+ *  (which coarsens timers and moves work to slow cores when the window is minimized or hidden). */
+void preciseTimers();
+
 class RenderStream {
 public:
     using Source = std::function<void(float* frames, uint32_t count)>;
@@ -106,6 +110,8 @@ public:
     bool running() const { return state.load() == 1; }
     const std::string& error() const { return err; }
     uint32_t periodFrames() const { return period.load(); }
+    /** Times the device found its buffer empty (an audible dropout). Any thread. */
+    uint32_t underruns() const { return dry.load(std::memory_order_relaxed); }
 
 private:
     RenderStream(std::wstring id, Source s, uint32_t bufferMs);
@@ -117,6 +123,7 @@ private:
     std::atomic<int> state{0};
     std::atomic<bool> quit{false};
     std::atomic<uint32_t> period{480};
+    std::atomic<uint32_t> dry{0};
     std::string err;
     void* wake = nullptr;
     std::thread thread;

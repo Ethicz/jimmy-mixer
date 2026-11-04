@@ -11,6 +11,7 @@
 #include <audioclient.h>
 #include <audiopolicy.h>
 #include <avrt.h>
+#include <timeapi.h>
 #include <propkeydef.h> // DEFINE_PROPERTYKEY (not pulled in with WIN32_LEAN_AND_MEAN)
 #include <functiondiscoverykeys_devpkey.h>
 #include <mmdeviceapi.h>
@@ -598,6 +599,21 @@ RenderStream::~RenderStream() {
     if (wake) CloseHandle(static_cast<HANDLE>(wake));
 }
 
+void preciseTimers() {
+    timeBeginPeriod(1); // held until the process exits
+#ifdef PROCESS_POWER_THROTTLING_CURRENT_VERSION
+#ifndef PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION
+#define PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION 0x4
+#endif
+    // Microsoft's documented opt-out: ControlMask names the policies, StateMask 0 turns them off.
+    PROCESS_POWER_THROTTLING_STATE st{};
+    st.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+    st.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+    st.StateMask = 0;
+    SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &st, sizeof st);
+#endif
+}
+
 void RenderStream::run() {
     ComScope com;
     ProAudioThread prio;
@@ -629,11 +645,14 @@ void RenderStream::run() {
     if (FAILED(h = client->Start())) return fail(hr("Start", h));
     state = 1;
 
+    uint32_t wakes = 0;
     while (!quit) {
         if (WaitForSingleObject(static_cast<HANDLE>(wake), 200) != WAIT_OBJECT_0) continue;
         if (quit) break;
         UINT32 padding = 0;
         if (FAILED(h = client->GetCurrentPadding(&padding))) break;
+        if (wakes < 20) ++wakes; // the first wakes after Start can legitimately find it empty
+        else if (padding == 0) dry.fetch_add(1, std::memory_order_relaxed); // it played everything we gave it: a gap
         const UINT32 avail = total - padding;
         if (avail == 0) continue;
         if (FAILED(h = rc->GetBuffer(avail, &data))) break;

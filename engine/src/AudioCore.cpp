@@ -106,8 +106,12 @@ void AudioCore::render(float* out, uint32_t frames) {
     uint32_t done = 0;
     while (done < frames) {
         if (outPos >= uint32_t(kBlock)) {
-            if (g) processBlock(*g);
-            else
+            if (g) {
+                const double t0 = juce::Time::getMillisecondCounterHiRes();
+                processBlock(*g);
+                const float took = float(juce::Time::getMillisecondCounterHiRes() - t0);
+                if (took > worstMs.load(std::memory_order_relaxed)) worstMs.store(took, std::memory_order_relaxed);
+            } else
                 for (auto& b : mixOut) std::fill(std::begin(b), std::end(b), 0.0f);
             for (auto& t : taps) {
                 const int m = t.mix.load(std::memory_order_relaxed);

@@ -542,6 +542,63 @@ void Engine::pollSessions() {
         }
 }
 
+void Engine::dropout(const juce::String& kind, const juce::String& text) {
+    auto* e = new juce::DynamicObject();
+    e->setProperty("time", juce::Time::getCurrentTime().formatted("%H:%M:%S"));
+    e->setProperty("kind", kind);
+    e->setProperty("text", text);
+    health.events.insert(0, var(e));
+    if (health.events.size() > 50) health.events.removeLast();
+    ++health.total;
+    stateQueued = true;
+}
+
+void Engine::checkDropouts() {
+    const uint32_t now = nowMs();
+    const float worst = core.takeWorstBlockMs();
+    const auto times = [](uint32_t n) { return n == 1 ? String("once") : String(int(n)) + " times"; };
+    // Counters only go up while their object lives; a new object (device reopened, host restarted) starts
+    // again at zero, so anything below the last reading means "new object", and its whole count is new.
+    auto delta = [&](const void* key, uint32_t cur) {
+        auto it = health.seen.find(key);
+        const uint32_t last = it == health.seen.end() ? cur : it->second; // first sight: just remember it
+        health.seen[key] = cur;
+        return cur >= last ? cur - last : cur;
+    };
+    std::map<const void*, uint32_t> live; // drop entries for objects that are gone
+    if (monitorOut) {
+        const uint32_t d = delta(monitorOut.get(), monitorOut->underruns());
+        live[monitorOut.get()] = 0;
+        if (d) dropout("output", "Your headphones (Me) ran dry " + times(d) + ". The slowest mixer block took " + String(worst, 1) + " ms (it has 5 ms).");
+    }
+    for (auto& o : outs)
+        if (o.tap && o.stream) {
+            const uint32_t d = delta(o.tap, o.tap->reader.underruns());
+            live[o.tap] = 0;
+            if (d) {
+                const String name = o.mix >= 0 && o.mix < model.mixCount && model.mixes[o.mix].name.isNotEmpty() ? model.mixes[o.mix].name : String("A mix's");
+                dropout("output", "The " + name + " output ran dry " + times(d) + ".");
+            }
+        }
+    for (auto& [id, box] : fx)
+        if (box.chain) {
+            const uint32_t d = delta(box.chain.get(), box.chain->lateBlocks());
+            live[box.chain.get()] = 0;
+            const ChannelModel* c = model.find(id);
+            if (d && now >= health.quietUntil && c)
+                dropout("effects", "Effects on " + c->name + " were late " + times(d) + ", so " + c->name + " skipped them for 5 ms each time.");
+        }
+    for (auto& [key, e] : sources)
+        if (e.src && e.descriptor.startsWith("in:")) { // mics deliver all the time; apps go quiet on purpose
+            const uint32_t d = delta(e.src.get(), e.src->reader.underruns());
+            live[e.src.get()] = 0;
+            const ChannelModel* c = model.find(e.channel);
+            if (d && c) dropout("input", c->name + "'s input ran dry " + times(d) + ". The device sent its audio late.");
+        }
+    for (auto it = health.seen.begin(); it != health.seen.end();)
+        it = live.count(it->first) ? std::next(it) : health.seen.erase(it);
+}
+
 void Engine::checkStreams() {
     const uint32_t now = nowMs();
     bool any = false;
@@ -637,6 +694,7 @@ void Engine::timerCallback() {
     if (now - lastHealth >= 1000) {
         lastHealth = now;
         checkStreams();
+        checkDropouts();
     }
     if (now - lastFx >= 200) {
         lastFx = now;
@@ -659,6 +717,7 @@ void Engine::timerCallback() {
 }
 
 void Engine::changed(bool structural) {
+    if (structural) health.quietUntil = nowMs() + 3000; // new effects hosts take a moment to start
     if (structural) syncAll();
     else applyLevels();
     dirty = true;
@@ -952,6 +1011,12 @@ juce::var Engine::view() {
     o->setProperty("version", juce::String(ProjectInfo::versionString) + ", " + JM_BUILD_LABEL);
     o->setProperty("cableBundled", win::bundledCableSetup().existsAsFile());
     o->setProperty("cableBusy", cableBusy.load());
+    {
+        auto* hh = new juce::DynamicObject();
+        hh->setProperty("dropouts", health.total);
+        hh->setProperty("events", health.events);
+        o->setProperty("health", var(hh));
+    }
     o->setProperty("iconsVersion", iconsVersion);
     {
         juce::Array<var> md;
@@ -1187,6 +1252,12 @@ juce::var Engine::command(const juce::var& r, Origin origin) {
                 emit("profile", var(o));
             }
         });
+        return ok();
+    }
+    if (cmd == "health.clear") { // the dropout monitor's "Clear" button
+        health.events.clear();
+        health.total = 0;
+        stateQueued = true;
         return ok();
     }
     if (cmd == "test.tone") { // setup guide: a short chime on the Monitor output
