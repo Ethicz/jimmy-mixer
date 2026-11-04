@@ -397,7 +397,7 @@ Measure measure(const Clip& c) {
     return m;
 }
 
-Clip render(const Clip& in, double trimDb, const std::vector<Fx>& chain) {
+Clip render(const Clip& in, double trimDb, const std::vector<Fx>& chain, const std::atomic<bool>* cancel) {
     Clip out = scaled(in, trimDb);
     std::vector<std::unique_ptr<fx::BuiltinProcessor>> procs;
     for (auto& f : chain)
@@ -411,6 +411,7 @@ Clip render(const Clip& in, double trimDb, const std::vector<Fx>& chain) {
     juce::AudioBuffer<float> buf(2, 240);
     juce::MidiBuffer midi;
     for (int i = 0; i < out.size(); i += 240) {
+        if (cancel && cancel->load(std::memory_order_relaxed)) break;
         const int n = std::min(240, out.size() - i);
         buf.setSize(2, n, false, false, true);
         buf.copyFrom(0, 0, out.l.data() + i, n);
@@ -430,8 +431,9 @@ juce::var paramsVar(const Fx& f) {
 }
 
 // =============================================================================================
-Suggestion suggest(const Clip& c, const Measure& m, Vibe vibe, Mic mic) {
+Suggestion suggest(const Clip& c, const Measure& m, Vibe vibe, Mic mic, const std::atomic<bool>* cancel) {
     Suggestion s;
+    auto stop = [cancel] { return cancel && cancel->load(std::memory_order_relaxed); };
     s.m = m;
     const VibeSpec v = spec(vibe);
     s.targetLufs = v.lufs;
@@ -547,7 +549,8 @@ Suggestion suggest(const Clip& c, const Measure& m, Vibe vibe, Mic mic) {
 
     // ---- 4. de-esser, measured on what comes out of the EQ ---------------------------------------
     {
-        const Clip staged = render(c, s.trimDb, pre);
+        const Clip staged = render(c, s.trimDb, pre, cancel);
+        if (stop()) return s;
         const auto mono = monoOf(staged);
         const Frames fr = frames(mono);
         const double freq = m.f0Hz > 165 ? 7000 : 5800;
@@ -579,7 +582,8 @@ Suggestion suggest(const Clip& c, const Measure& m, Vibe vibe, Mic mic) {
     }
 
     // ---- 5. compressor: search the threshold that gives the vibe's amount of leveling -----------
-    const Clip preOut = render(c, s.trimDb, pre);
+    if (stop()) return s;
+    const Clip preOut = render(c, s.trimDb, pre, cancel);
     const Frames preFr = frames(monoOf(preOut));
     dsp::CompParams cp;
     cp.ratio = std::min(8.0, v.ratio + (m.spreadDb > 15 ? 1.0 : 0.0));
@@ -591,6 +595,7 @@ Suggestion suggest(const Clip& c, const Measure& m, Vibe vibe, Mic mic) {
     cp.scHz = 80;
     double lo = -50, hi = -5;
     for (int it = 0; it < 14; ++it) {
+        if (stop()) return s;
         cp.threshDb = 0.5 * (lo + hi);
         if (medianGr(preOut, preFr, cp) > v.grDb) lo = cp.threshDb; // too much: raise the threshold
         else hi = cp.threshDb;
@@ -610,7 +615,8 @@ Suggestion suggest(const Clip& c, const Measure& m, Vibe vibe, Mic mic) {
     double makeup = 0;
     for (int it = 0; it < 4; ++it) {
         put(tail[0], "makeup", float(std::round(std::clamp(makeup, -12.0, 24.0) * 10) / 10));
-        out = render(preOut, 0, tail);
+        if (stop()) return s;
+        out = render(preOut, 0, tail, cancel);
         s.outLufs = lufs(out.l.data(), out.r.data(), out.size());
         const double err = v.lufs - s.outLufs;
         if (std::abs(err) < 0.3) break;

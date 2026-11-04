@@ -347,9 +347,12 @@ public:
     }
     void set(const DeEsserParams& np) {
         const bool freqChanged = np.freqHz != p.freqHz;
+        const bool modeChanged = np.wide != p.wide || np.listen != p.listen;
         p = np;
         update();
-        if (freqChanged) designShelf();
+        if (modeChanged) // the shelf sat idle in the other modes: start it clean rather than from stale state
+            for (auto& s : shelf) s.reset();
+        if (freqChanged || modeChanged) designShelf();
     }
     /** Cut (dB, >= 0) for a detector level, before smoothing. */
     static double cutFor(double levelDb, const DeEsserParams& q) {

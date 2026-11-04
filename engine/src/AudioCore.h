@@ -128,8 +128,8 @@ public:
     /** Play a clip on Monitor only, null to stop. */
     void play(std::unique_ptr<PlayClip> c);
     /** Where the clip is (samples), and whether it has played to the end. */
-    int playPosition() const { return clipPos.load(std::memory_order_relaxed); }
-    bool playFinished() const { return clipDone.load(std::memory_order_relaxed); }
+    int playPosition() const;
+    bool playFinished() const;
 
     // ---- audio thread (monitor output) ----
     /** Fill `frames` interleaved stereo frames of mix 0 (Me); every other mix goes to its output taps. */
@@ -170,8 +170,9 @@ private:
     };
     std::vector<Retired> retiredVoice; // message thread only
     uint64_t nextClipId = 1;
-    std::atomic<int> clipPos{0};
-    std::atomic<bool> clipDone{true};
+    // Written by the audio thread as (clip id << 32 | position), so a reader never mixes one clip's
+    // position with another's, and a stale write about an old clip is recognisable as stale.
+    std::atomic<uint64_t> clipState{0};
     uint64_t clipPlaying = 0; // audio thread only: id of the clip being played
     int clipAt = 0;           // audio thread only
     void addClip(float* interleaved);

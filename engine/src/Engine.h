@@ -18,6 +18,7 @@
 #include "fx/Voice.h"
 
 #include <optional>
+#include <thread>
 
 namespace jm {
 
@@ -206,6 +207,7 @@ private:
     juce::var cmdVoice(const juce::String& cmd, const juce::var& r);
     void voiceFinishRecording();
     void voiceStartAnalysis();
+    void voiceStopWorker();
     struct Voice {
         juce::String channel;                       // the channel recorded
         std::shared_ptr<Capture> cap;               // while recording
@@ -223,6 +225,8 @@ private:
         };
         std::optional<Undo> undo;
     } vo;
+    std::thread voWorker;                        // one analysis at a time; joined before a new one and at shutdown
+    std::shared_ptr<std::atomic<bool>> voCancel;
     bool started = false;
 };
 

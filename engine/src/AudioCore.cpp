@@ -21,31 +21,39 @@ void AudioCore::publish(std::unique_ptr<Graph> g) {
     collectGarbage();
 }
 
+// Retiring: swap the pointer first, then note the block count. Any block that finishes after that count
+// started after the swap, so once the count has moved past it nobody can still hold the old pointer.
 void AudioCore::startCapture(std::shared_ptr<Capture> c) {
-    Capture* raw = c.get();
-    if (captureLive) retiredVoice.push_back({std::move(captureLive), nullptr, blocksRendered.load() + 1});
+    capture.store(c.get(), std::memory_order_seq_cst);
+    if (captureLive) retiredVoice.push_back({std::move(captureLive), nullptr, blocksRendered.load(std::memory_order_seq_cst) + 1});
     captureLive = std::move(c);
-    capture.store(raw, std::memory_order_seq_cst);
 }
 
 void AudioCore::stopCapture() {
     capture.store(nullptr, std::memory_order_seq_cst);
-    if (captureLive) retiredVoice.push_back({std::move(captureLive), nullptr, blocksRendered.load() + 1});
+    if (captureLive) retiredVoice.push_back({std::move(captureLive), nullptr, blocksRendered.load(std::memory_order_seq_cst) + 1});
 }
 
 void AudioCore::play(std::unique_ptr<PlayClip> c) {
     if (c) {
         c->id = nextClipId++;
         c->start = juce::jlimit(0, int(c->l.size()), c->start);
-        clipPos.store(c->start);
-        clipDone.store(false);
-    } else {
-        clipDone.store(true);
     }
-    PlayClip* raw = c.get();
-    if (clipLive) retiredVoice.push_back({nullptr, std::move(clipLive), blocksRendered.load() + 1});
+    clip.store(c.get(), std::memory_order_seq_cst);
+    if (clipLive) retiredVoice.push_back({nullptr, std::move(clipLive), blocksRendered.load(std::memory_order_seq_cst) + 1});
     clipLive = std::move(c);
-    clip.store(raw, std::memory_order_seq_cst);
+}
+
+int AudioCore::playPosition() const {
+    if (!clipLive) return 0;
+    const uint64_t s = clipState.load(std::memory_order_acquire);
+    return uint32_t(s >> 32) == uint32_t(clipLive->id) ? int(uint32_t(s)) : clipLive->start; // not started yet: its start
+}
+
+bool AudioCore::playFinished() const {
+    if (!clipLive) return true;
+    const uint64_t s = clipState.load(std::memory_order_acquire);
+    return uint32_t(s >> 32) == uint32_t(clipLive->id) && int(uint32_t(s)) >= int(clipLive->l.size());
 }
 
 void AudioCore::collectGarbage() {
@@ -106,7 +114,7 @@ void AudioCore::render(float* out, uint32_t frames) {
                 if (m >= 0 && m < MixCount) t.ring.write(mixOut[m], kBlock);
             }
             outPos = 0;
-            blocksRendered.fetch_add(1, std::memory_order_relaxed);
+            blocksRendered.fetch_add(1, std::memory_order_release); // orders this block's reads/writes of voice buffers before the count the cleanup trusts
         }
         const uint32_t n = std::min<uint32_t>(frames - done, uint32_t(kBlock) - outPos);
         std::memcpy(out + done * 2, outBlock + outPos * 2, sizeof(float) * n * 2);
@@ -275,8 +283,7 @@ void AudioCore::addClip(float* o) {
         o[i * 2] = a;
         o[i * 2 + 1] = b;
     }
-    clipPos.store(clipAt, std::memory_order_relaxed);
-    if (clipAt >= len) clipDone.store(true, std::memory_order_relaxed);
+    clipState.store((uint64_t(uint32_t(c->id)) << 32) | uint32_t(clipAt), std::memory_order_release);
 }
 
 void AudioCore::addTestTone(float* o) {

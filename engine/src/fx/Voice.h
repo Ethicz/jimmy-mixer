@@ -14,6 +14,7 @@
 #include <JuceHeader.h>
 
 #include <array>
+#include <atomic>
 #include <string>
 #include <utility>
 #include <vector>
@@ -75,7 +76,8 @@ struct Suggestion {
 /** Measures a recording made before the channel's trim and effects. */
 Measure measure(const Clip& c);
 /** Builds the trim, advice and chain. Runs the recording through the chain (our own effects only). */
-Suggestion suggest(const Clip& c, const Measure& m, Vibe vibe, Mic mic);
+/** `cancel` (optional) is checked often; when it turns true this returns early with an empty chain. */
+Suggestion suggest(const Clip& c, const Measure& m, Vibe vibe, Mic mic, const std::atomic<bool>* cancel = nullptr);
 
 // ---- building blocks (also used by the tests) ---------------------------------------------------
 /** Integrated loudness (LUFS) of a stereo clip, BS.1770-4 with the absolute and relative gates. */
@@ -83,7 +85,7 @@ double lufs(const float* l, const float* r, int n);
 /** Median pitch (Hz) of a mono signal using YIN, 0 if no pitch is found. */
 double pitchHz(const std::vector<float>& mono, double* low10 = nullptr);
 /** Runs `chain` (built-in effect ids and settings) over the clip after `trimDb`. */
-Clip render(const Clip& in, double trimDb, const std::vector<Fx>& chain);
+Clip render(const Clip& in, double trimDb, const std::vector<Fx>& chain, const std::atomic<bool>* cancel = nullptr);
 /** The settings of one effect in `chain` as JSON, sanitized to the effect's ranges. */
 juce::var paramsVar(const Fx& f);
 juce::var toVar(const Suggestion& s);

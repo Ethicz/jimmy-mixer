@@ -148,6 +148,8 @@ int main(int argc, char** argv) {
             };
             CHECK(!bool(cmd(obj({{"cmd", "voice.record"}, {"channel", "mic"}}), jm::Engine::Origin::Pipe)["ok"]), "outside tools (Stream Deck, pipe) can't record your mic");
             CHECK(!bool(cmd(obj({{"cmd", "voice.record"}, {"channel", "music"}}))["ok"]), "only mic channels can be recorded");
+            CHECK(bool(cmd(obj({{"cmd", "voice.record"}, {"channel", "mic"}, {"seconds", "nan"}}))["ok"]), "a bad recording length is ignored, not a crash");
+            cmd(obj({{"cmd", "voice.discard"}}));
             CHECK(bool(cmd(obj({{"cmd", "voice.record"}, {"channel", "mic"}}))["ok"]), "starts recording the mic");
             pump(700);
             const var st = cmd(obj({{"cmd", "voice.status"}}));
@@ -177,6 +179,10 @@ int main(int argc, char** argv) {
             CHECK(pl2["playing"] == "before" && double(pl2["pos"]) >= double(pl["pos"]), "switching to before keeps your place");
             cmd(obj({{"cmd", "voice.play"}, {"which", "stop"}}));
             CHECK(bool(cmd(obj({{"cmd", "voice.analyze"}, {"vibe", "warm"}}))["ok"]) && waitDone()["state"] == "ready", "changing the vibe re-suggests");
+            cmd(obj({{"cmd", "voice.analyze"}, {"vibe", "music"}}));
+            cmd(obj({{"cmd", "voice.analyze"}, {"vibe", "bright"}})); // cancels the one still running
+            const var quick = waitDone();
+            CHECK(quick["state"] == "ready" && quick["vibe"] == "bright", "switching vibes quickly cancels the old analysis and finishes the newest");
             CHECK(bool(cmd(obj({{"cmd", "voice.apply"}}))["ok"]), "the chain is applied");
             pump(600);
             const var after = e.view();

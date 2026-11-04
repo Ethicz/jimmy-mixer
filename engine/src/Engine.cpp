@@ -119,6 +119,7 @@ void Engine::start() {
 }
 
 void Engine::shutdown() {
+    voiceStopWorker(); // before anything the analysis uses can go away
     if (!started) return;
     started = false;
     stopTimer();
@@ -1316,8 +1317,8 @@ juce::var Engine::cmdVoice(const juce::String& cmd, const juce::var& r) {
         if (c->kind != Kind::Input) return fail("The voice assistant works on mic channels.");
         auto rt = rts.find(c->id);
         if (rt == rts.end()) return fail("That channel isn't running. Check its mic is connected.");
-        double secs = 30;
-        num(r, "seconds", secs);
+        double secs = 30, v = 0;
+        if (num(r, "seconds", v)) secs = v; // num() refuses NaN and infinity
         if (r.hasProperty("vibe")) vo.vibe = r["vibe"].toString().substring(0, 16);
         if (r.hasProperty("mic")) vo.mic = r["mic"].toString().substring(0, 16);
         core.play(nullptr);
@@ -1389,8 +1390,8 @@ juce::var Engine::cmdVoice(const juce::String& cmd, const juce::var& r) {
         auto clip = std::make_unique<PlayClip>();
         clip->l = src.l;
         clip->r = src.r;
-        double at = -1;
-        num(r, "at", at);
+        double at = -1, v = 0;
+        if (num(r, "at", v)) at = juce::jlimit(0.0, 3600.0, v);
         const bool switching = vo.playing.isNotEmpty() && !core.playFinished();
         clip->start = at >= 0 ? int(at * kRate) : switching ? core.playPosition() : 0;
         core.play(std::move(clip));
@@ -1439,7 +1440,8 @@ juce::var Engine::cmdVoice(const juce::String& cmd, const juce::var& r) {
         vo.error = {};
         vo.playing = {};
         vo.analyzing = false;
-        ++vo.gen; // an analysis still running is dropped when it finishes
+        ++vo.gen;
+        voiceStopWorker();
         return ok();
     }
     return fail("Unknown command: " + cmd.substring(0, 40));
@@ -1467,6 +1469,12 @@ void Engine::voiceUseRecording(const juce::String& channel, voice::Clip clip) {
     voiceStartAnalysis();
 }
 
+void Engine::voiceStopWorker() {
+    if (voCancel) voCancel->store(true);
+    if (voWorker.joinable()) voWorker.join();
+    voCancel.reset();
+}
+
 void Engine::voiceStartAnalysis() {
     const int gen = ++vo.gen;
     vo.analyzing = true;
@@ -1475,10 +1483,13 @@ void Engine::voiceStartAnalysis() {
     auto measured = vo.measure;
     const auto vibe = voice::vibeFrom(vo.vibe);
     const auto mic = voice::micFrom(vo.mic);
-    std::thread([this, alive = alive, gen, clip, measured, vibe, mic] {
+    voiceStopWorker(); // cancels a running analysis (it checks every 5 ms of audio) and waits for it
+    auto cancel = voCancel = std::make_shared<std::atomic<bool>>(false);
+    voWorker = std::thread([this, alive = alive, gen, clip, measured, vibe, mic, cancel] {
         auto m = measured ? measured : std::make_shared<const voice::Measure>(voice::measure(*clip));
         std::shared_ptr<const voice::Suggestion> res;
-        if (m->ok) res = std::make_shared<const voice::Suggestion>(voice::suggest(*clip, *m, vibe, mic));
+        if (m->ok && !cancel->load()) res = std::make_shared<const voice::Suggestion>(voice::suggest(*clip, *m, vibe, mic, cancel.get()));
+        if (cancel->load()) return;
         juce::MessageManager::callAsync([this, alive, gen, m, res] {
             if (!alive->load() || gen != vo.gen) return; // a newer recording or vibe took over
             vo.analyzing = false;
@@ -1486,7 +1497,7 @@ void Engine::voiceStartAnalysis() {
             vo.result = res;
             if (!m->ok) vo.error = String(juce::CharPointer_UTF8(m->problem.c_str()));
         });
-    }).detach();
+    });
 }
 
 juce::var Engine::cmdSetDevice(const juce::var& r) {
