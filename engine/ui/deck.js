@@ -10,6 +10,7 @@ const ACTIONS = [
   { group: "Mixer", items: [["mute", "Mute", "muted"], ["vol", "Volume", "speaker"], ["setvol", "Set volume", "sliders"], ["fx", "Effects on/off", "fx"],
     ["voice", "Voice FX", "masks"], ["preset", "Preset", "save"], ["switch", "Headphones / speakers", "headphones"], ["outdev", "Windows output", "output"]] },
   { group: "Sound", items: [["sound", "Play sound", "music"], ["soundstop", "Stop sounds", "stop"]] },
+  { group: "Studio", items: [["light", "Light", "bulb"], ["obs", "OBS", "record"]] },
   { group: "Computer", items: [["hotkey", "Hotkey", "keyboard"], ["macro", "Macro", "command"], ["text", "Type text", "text"], ["open", "Open", "rocket"],
     ["close", "Close app", "x"], ["media", "Media", "playpause"], ["http", "Web request", "bolt"], ["power", "Lock / screens off", "lock"]] },
   { group: "Show", items: [["clock", "Clock", "clock"], ["stat", "CPU / RAM", "cpu"], ["counter", "Counter", "hash"], ["stopwatch", "Stopwatch", "stopwatch"], ["timer", "Timer", "hourglass"]] },
@@ -17,9 +18,13 @@ const ACTIONS = [
   { group: "More", items: [["multi", "Multi-action", "multi"], ["switch2", "Two-state", "repeat"], ["random", "Random", "sparkles"], ["bright", "Deck brightness", "sun"], ["sleep", "Deck sleep", "moon"]] },
 ];
 const ACTION = Object.fromEntries(ACTIONS.flatMap((g) => g.items.map(([id, name, ic]) => [id, { name, ic }])));
-const DIAL_TURN = ["vol", "bright", "page"];
+const DIAL_TURN = ["vol", "bright", "page", "light"];
+const LIGHT_DO = [["toggle", "Turn on / off"], ["on", "Turn on"], ["off", "Turn off"], ["up", "Brighter"], ["down", "Dimmer"], ["warmer", "Warmer"], ["cooler", "Cooler"], ["set", "Set a look"]];
+const OBS_DO = [["scene", "Switch scene"], ["record", "Record"], ["recpause", "Pause recording"], ["stream", "Stream"], ["vcam", "Virtual camera"], ["replay", "Replay buffer"],
+  ["replaysave", "Save replay"], ["mute", "Mute a source"], ["source", "Show / hide a source"]];
+const OBS_ICON = { scene: "screen", record: "record", recpause: "pause", stream: "broadcast", vcam: "camera", replay: "repeat", replaysave: "save", mute: "mic", source: "eye" };
 // What can go inside a multi-action, a random key, a two-state key or a long press (matches the engine's stepOk).
-const STEP_TYPES = ["mute", "vol", "setvol", "fx", "voice", "preset", "switch", "outdev", "sound", "soundstop", "hotkey", "macro", "text", "open", "close", "media", "http", "power", "bright", "sleep"];
+const STEP_TYPES = ["mute", "vol", "setvol", "fx", "voice", "preset", "switch", "outdev", "sound", "soundstop", "light", "obs", "hotkey", "macro", "text", "open", "close", "media", "http", "power", "bright", "sleep"];
 const SUB_TYPES = STEP_TYPES.concat(["multi"]);
 const MEDIA = [["playpause", "Play / pause"], ["next", "Next track"], ["previous", "Previous track"], ["stop", "Stop"], ["volup", "Volume up"], ["voldown", "Volume down"], ["mute", "Mute"]];
 const MEDIA_ICON = { playpause: "playpause", next: "skipf", previous: "skipb", stop: "stop", volup: "speaker", voldown: "vol2", mute: "muted" };
@@ -153,6 +158,8 @@ export function deckPage(ui) {
     if (a.t === "close") title = (a.exe || "").replace(/\.exe$/, "");
     if (a.t === "layout") title = (profiles().find((x) => x.id === a.id) || {}).name || "";
     if (a.t === "power" && a.what === "screens") ic = "moon";
+    if (a.t === "light") { const l = ((ui.lights() || {}).lights || []).find((x) => x.id === a.id); title = a.id === "all" || !l ? "Lights" : l.name; }
+    if (a.t === "obs") { ic = OBS_ICON[a.do] || "record"; title = a.do === "scene" ? a.scene : a.do === "mute" ? a.input : a.do === "source" ? a.source : (OBS_DO.find(([v]) => v === a.do) || [])[1] || ""; }
     if (dial && a.t === "vol") ic = ((channels().find((c) => c.id === a.ch) || {}).icon) || "speaker";
     return { title: k.title || title, ic: k.icon || ic, empty: !a.t && !k.title && !k.icon && !k.img };
   }
@@ -503,7 +510,7 @@ export function deckPage(ui) {
       h("div", { class: "de-tiles" }, ...g.items.map(([id, label, ic]) => h("button", { class: "de-tile", "data-action": id, onclick: () => pick(id) }, icon(ic), h("span", { text: label })))))));
   }
   function actionPicker(a, types, onPick, { turn = false, none = "", label = "" } = {}) {
-    const names = { vol: "Volume", bright: "Deck brightness", page: "Scroll pages" };
+    const names = { vol: "Volume", bright: "Deck brightness", page: "Scroll pages", light: "Lights" };
     const opts = (none ? [{ value: "", text: turn ? "Nothing" : none }] : []).concat(types.map((t) => ({ value: t, text: turn ? names[t] : (ACTION[t] || {}).name })));
     const wrap = h("div", { class: "de-picker" });
     wrap.append(dropdown(opts, (a && a.t) || "", (v) => onPick(v ? defaults(v) : null), { label: label || (turn ? "When turned" : "When pressed"), cls: "wide" }));
@@ -541,6 +548,8 @@ export function deckPage(ui) {
       case "stat": return { t, what: "cpu" };
       case "counter": return { t, step: 1 };
       case "layout": return { t, id: (profiles().find((x) => x.id !== prof) || {}).id || "" };
+      case "light": return { t, id: "all", do: "toggle", step: 10, kstep: 200, bri: 50, kelvin: 4500 };
+      case "obs": { const o = ui.obs() || {}; return { t, do: "scene", scene: (o.scenes || [])[0] || "", input: "", source: "", mode: "toggle" }; }
       default: return { t };
     }
   }
@@ -697,6 +706,8 @@ export function deckPage(ui) {
         break;
       }
       case "power": out.push(row("Does", seg(a.what || "lock", [["lock", "Lock PC"], ["screens", "Screens off"]], (v) => { a.what = v; done(); }))); break;
+      case "light": out.push(...lightFields(a, done, redraw, turn)); break;
+      case "obs": out.push(...obsFields(a, done, redraw)); break;
       case "outdev": {
         const outs = (ui.outputs ? ui.outputs() : []).map((d) => ({ value: d.id, text: d.name }));
         if (a.id && !outs.some((o) => o.value === a.id)) outs.push({ value: a.id, text: a.name || "Unplugged device" });
@@ -732,6 +743,50 @@ export function deckPage(ui) {
         break;
       case "multi": out.push(stepsEditor(a, done, redraw, true)); break;
       case "random": out.push(stepsEditor(a, done, redraw, false)); break;
+    }
+    return out;
+  }
+  function lightFields(a, done, redraw, turn) {
+    const lt = ui.lights();
+    const list = [{ value: "all", text: "All lights" }, ...((lt && lt.lights) || []).filter((l) => l.ticked).map((l) => ({ value: l.id, text: l.name }))];
+    const out = [];
+    if (!lt || !lt.enabled) out.push(note("Switch on light control in Settings > Lights first."));
+    out.push(row("Light", dropdown(list, a.id || "all", (v) => { a.id = v; done(); }, { label: "Light", cls: "wide" })));
+    if (turn) {
+      const temp = a.do === "temp";
+      out.push(row("Turning", seg(temp ? "temp" : "bri", [["bri", "Brightness"], ["temp", "Warmth"]], (v) => { a.do = v; done(); redraw(); })),
+        temp ? num(a, "kstep", { min: 50, max: 1000, step: 50, label: "Per click", suffix: "K" }, done) : num(a, "step", { min: 1, max: 50, step: 1, label: "Per click", suffix: "%" }, done));
+      return out;
+    }
+    out.push(row("Does", dropdown(LIGHT_DO.map(([v, t]) => ({ value: v, text: t })), LIGHT_DO.some(([v]) => v === a.do) ? a.do : "toggle", (v) => { a.do = v; done(); redraw(); }, { label: "Does", cls: "wide" })));
+    if (a.do === "up" || a.do === "down") out.push(num(a, "step", { min: 1, max: 50, step: 1, label: "By", suffix: "%" }, done));
+    if (a.do === "warmer" || a.do === "cooler") out.push(num(a, "kstep", { min: 50, max: 1000, step: 50, label: "By", suffix: "K" }, done));
+    if (a.do === "set") out.push(num(a, "bri", { min: 1, max: 100, step: 1, label: "Brightness", suffix: "%" }, done), num(a, "kelvin", { min: 2900, max: 7000, step: 50, label: "Warmth", suffix: "K" }, done));
+    return out;
+  }
+  function obsFields(a, done, redraw) {
+    const o = ui.obs();
+    const out = [];
+    if (!o || !o.connected) out.push(note("Connect OBS in Settings > OBS to pick your scenes and sources."));
+    out.push(row("Does", dropdown(OBS_DO.map(([v, t]) => ({ value: v, text: t })), a.do || "scene", (v) => { a.do = v; done(); redraw(); }, { label: "OBS action", cls: "wide" })));
+    // A name from OBS when it's connected, otherwise typed in (OBS checks it when the key is pressed).
+    const pick = (label, list, key) => {
+      if (o && o.connected) {
+        const opts = list.map((n) => ({ value: n, text: n }));
+        if (a[key] && !list.includes(a[key])) opts.push({ value: a[key], text: `${a[key]} (not in OBS now)` });
+        return row(label, dropdown(opts, a[key] || "", (v) => { a[key] = v; done(); redraw(); }, { label, cls: "wide", placeholder: "Nothing in OBS yet" }));
+      }
+      return textField(a, key, label, 256, done);
+    };
+    if (a.do === "scene") out.push(pick("Scene", (o && o.scenes) || [], "scene"));
+    if (a.do === "mute") out.push(pick("Source", ((o && o.inputs) || []).filter((i) => i.audio).map((i) => i.name), "input"));
+    if (a.do === "source") {
+      out.push(pick("Scene", (o && o.scenes) || [], "scene"));
+      out.push(pick("Source", (((o && o.sources) || {})[a.scene] || []).map((x) => x.name), "source"));
+    }
+    if (["record", "stream", "vcam", "replay", "mute", "source"].includes(a.do)) {
+      const labels = a.do === "source" ? [["toggle", "Show / hide"], ["on", "Show"], ["off", "Hide"]] : a.do === "mute" ? [["toggle", "Mute / unmute"], ["on", "Mute"], ["off", "Unmute"]] : [["toggle", "Start / stop"], ["on", "Start"], ["off", "Stop"]];
+      out.push(row("Press", seg(a.mode || "toggle", labels, (v) => { a.mode = v; done(); })));
     }
     return out;
   }

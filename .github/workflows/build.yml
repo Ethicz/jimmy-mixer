@@ -60,11 +60,19 @@ jobs:
       - name: Get the WebView2 SDK (Microsoft, from nuget.org)
         shell: pwsh
         run: nuget install Microsoft.Web.WebView2 -Version 1.0.1901.177 -OutputDirectory "$env:GITHUB_WORKSPACE\pkgs" -NonInteractive
+      - name: Get OBS's plugin headers (OBS Studio 30.0.0, pinned by commit; headers only, for the OBS source)
+        shell: pwsh
+        run: |
+          $obs = "$env:RUNNER_TEMP\obs-studio"
+          git clone --depth 1 --branch 30.0.0 --filter=blob:none --sparse https://github.com/obsproject/obs-studio $obs
+          git -C $obs sparse-checkout set libobs
+          $rev = git -C $obs rev-parse HEAD
+          if ($rev -ne '34ef67e212f24a085a63705a0ab81e3401c8eca4') { throw "OBS 30.0.0 isn't the commit that was checked (got $rev)." }
       - name: Configure
         shell: pwsh
         env:
           BUILD_NO: ${{ github.run_number }}
-        run: cmake -S . -B build -A x64 "-DJUCE_WEBVIEW2_PACKAGE_LOCATION=$env:GITHUB_WORKSPACE\pkgs" "-DJM_BUILD_LABEL=Build $env:BUILD_NO"
+        run: cmake -S . -B build -A x64 "-DJUCE_WEBVIEW2_PACKAGE_LOCATION=$env:GITHUB_WORKSPACE\pkgs" "-DJM_BUILD_LABEL=Build $env:BUILD_NO" "-DJM_OBS_HEADERS=$env:RUNNER_TEMP\obs-studio\libobs"
       - name: Build
         run: cmake --build build --config Release --parallel
       - name: Get VB-CABLE (VB-Audio, donationware, bundled with permission per vb-audio.com/Services/licensing.htm)
@@ -100,6 +108,10 @@ jobs:
           New-Item -ItemType Directory dist\VB-CABLE | Out-Null
           Copy-Item vbcable\* dist\VB-CABLE\ -Recurse
           Copy-Item installer\VB-CABLE-README.txt dist\VB-CABLE\
+          New-Item -ItemType Directory dist\OBS | Out-Null
+          $obsDll = Get-ChildItem build -Recurse -Filter jimmy-mixer.dll | Where-Object { $_.FullName -match '\\Release\\' } | Select-Object -First 1
+          if (-not $obsDll) { throw "The OBS source (jimmy-mixer.dll) didn't build." }
+          Copy-Item $obsDll.FullName dist\OBS\jimmy-mixer.dll
           Set-Content dist\BUILD.txt "Build $env:BUILD_NO" -NoNewline
           $root = (Resolve-Path dist).Path
           Get-ChildItem dist -File -Recurse | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  $($_.Path.Substring($root.Length + 1))" } | Set-Content dist\SHA256SUMS.txt

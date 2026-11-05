@@ -194,6 +194,8 @@ void AudioCore::render(float* out, uint32_t frames) {
                 const int m = t.mix.load(std::memory_order_relaxed);
                 if (m >= 0 && m < MixCount) t.ring.write(mixOut[m], kBlock);
             }
+            for (int m = 0; m < MixCount; ++m) // mixes sent straight to OBS
+                if (auto* s = shares[m].load(std::memory_order_acquire)) jmMixWrite(s, mixOut[m], kBlock);
             outPos = 0;
             blocksRendered.fetch_add(1, std::memory_order_release); // orders this block's reads/writes of voice buffers before the count the cleanup trusts
         }

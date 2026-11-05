@@ -78,7 +78,7 @@ const juce::StringArray kPipeAllowed{"channel.level", "channel.mute", "master.le
                                      "voicefx.set"}; // Voice FX keys: switches a voice on the voice changer only
 // What a deck key can do in the mixer (the built-in deck software): levels, mutes, presets, effects on/off, voices.
 const juce::StringArray kDeckAllowed{"channel.level", "channel.mute", "master.level", "master.mute", "chain.bypass", "preset.apply",
-                                     "monitor.switch", "voicefx.set"};
+                                     "monitor.switch", "voicefx.set", "lights.set", "obs.do"};
 
 } // namespace
 
@@ -167,6 +167,8 @@ void Engine::start() {
     dh.soundPlaying = [this](int v) { return core.soundPlaying(v); };
     dh.stopAllSounds = [this] { core.stopAllSounds(); };
     decks = std::make_unique<deck::DeckManager>(dir, std::move(dh));
+    lightsMgr = std::make_unique<lights::LightManager>(dir, [this](const juce::String& ev, const juce::var& d) { if (emit) emit(ev, d); });
+    obsMgr = std::make_unique<obs::ObsManager>(dir, [this](const juce::String& ev, const juce::var& d) { if (emit) emit(ev, d); });
     openOutputs();
     pollSessions();
     syncAll();
@@ -181,6 +183,8 @@ void Engine::shutdown() {
     started = false;
     stopTimer();
     decks.reset(); // lets go of the decks (they go back to their own logo)
+    lightsMgr.reset();
+    obsMgr.reset();
     duoHid.reset(); // stops its reader before the queue it writes to goes away
     oscIn.reset();
     serialIn.reset();
@@ -191,6 +195,7 @@ void Engine::shutdown() {
     probe.reset();
     if (dirty) saveNow(); // while the effects hosts are still up, so their settings are saved
     closeOutputs();
+    syncShares(true);                        // audio is stopped: let go of the mixes shared with OBS
     core.publish(std::make_unique<Graph>()); // audio is stopped, so the old graph is freed right away
     fx.clear();                              // ends the effects hosts
     sources.clear(); // joins capture threads
@@ -753,11 +758,43 @@ void Engine::checkStreams() {
     if (any) stateQueued = true;
 }
 
+// ---- mixes straight to OBS -------------------------------------------------------------------
+void Engine::syncShares(bool stopAll) {
+    const bool want = !stopAll && obsMgr && obsMgr->sendMixes();
+    const uint64_t after = core.blocksRendered.load() + 2;
+    auto retire = [&](int m) {
+        core.setShare(m, nullptr);
+        retiredShares.emplace_back(std::move(shares[size_t(m)]), after);
+    };
+    for (int m = 0; m < MixCount; ++m) {
+        const bool need = want && m < model.mixCount;
+        auto& s = shares[size_t(m)];
+        if (!need) {
+            if (s) retire(m);
+            continue;
+        }
+        const String id = model.mixes[m].id, name = model.mixes[m].name;
+        if (s && juce::String(s->get()->id) != id) retire(m); // the mixes were reordered: start that slot fresh
+        if (!s) {
+            auto fresh = std::make_unique<obs::MixShare>();
+            if (fresh->open(m, id, name, uint32_t(kRate))) {
+                core.setShare(m, fresh->get());
+                s = std::move(fresh);
+            }
+        } else s->setName(id, name);
+    }
+    const uint64_t done = core.blocksRendered.load();
+    retiredShares.erase(std::remove_if(retiredShares.begin(), retiredShares.end(), [&](auto& r) { return stopAll || done >= r.second; }), retiredShares.end());
+}
+
 // ---- timer -----------------------------------------------------------------------------------
 void Engine::timerCallback() {
     const uint32_t now = nowMs();
     core.collectGarbage();
     if (decks) decks->tick();
+    if (lightsMgr) lightsMgr->tick();
+    if (obsMgr) obsMgr->tick();
+    if (now - lastShareSync >= 500) { lastShareSync = now; syncShares(); }
     if (vo.cap && vo.cap->written.load(std::memory_order_acquire) >= int(vo.cap->l.size())) voiceFinishRecording();
 
     if (metersWanted && emit) {
@@ -1221,6 +1258,8 @@ juce::var Engine::deckState() {
         mixes.add(var(mo));
     }
     o->setProperty("mixes", mixes);
+    if (lightsMgr) o->setProperty("lights", lightsMgr->state());
+    if (obsMgr) o->setProperty("obs", obsMgr->state());
     juce::Array<var> chans;
     for (auto& c : model.channels) {
         auto* co = new juce::DynamicObject();
@@ -1275,6 +1314,14 @@ juce::var Engine::command(const juce::var& r, Origin origin) {
     if (cmd.startsWith("deck.") && cmd != "deck.state") { // the Deck page (this window only)
         if (origin != Origin::Ui) return fail("Not allowed from outside the app: " + cmd);
         return decks ? decks->command(cmd, r) : fail("Decks aren't ready yet");
+    }
+    if (cmd.startsWith("lights.")) { // Key Lights: settings from this window only; deck keys may only change a light
+        if (origin == Origin::Pipe || (origin == Origin::Deck && cmd != "lights.set")) return fail("Not allowed from outside the app: " + cmd);
+        return lightsMgr ? lightsMgr->command(cmd, r) : fail("Lights aren't ready yet");
+    }
+    if (cmd.startsWith("obs.")) { // OBS: settings from this window only; deck keys may only run an OBS action
+        if (origin == Origin::Pipe || (origin == Origin::Deck && cmd != "obs.do")) return fail("Not allowed from outside the app: " + cmd);
+        return obsMgr ? obsMgr->command(cmd, r) : fail("OBS control isn't ready yet");
     }
 
     if (cmd == "state") return ok(view());

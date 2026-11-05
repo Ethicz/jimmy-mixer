@@ -11,6 +11,8 @@
 
 #include <JuceHeader.h>
 
+#include "obs/MixShm.h"
+
 #include "Model.h"
 #include "Ring.h"
 
@@ -125,6 +127,8 @@ public:
     OutputTap* claimTap(int mix, uint32_t targetFrames);
     void releaseTap(OutputTap* t);
     void releaseAllTaps();
+    /** Send a mix to OBS through shared memory (null stops). Free the old one only after two more blocks. */
+    void setShare(int mix, jm_mix_shm* s) { if (mix >= 0 && mix < MixCount) shares[mix].store(s, std::memory_order_release); }
     /** A short two-note chime on the Monitor output only (setup guide: "can you hear this?"). */
     void playTestTone() { toneStart.store(true, std::memory_order_relaxed); }
     /** Start recording a channel (replaces any recording in progress). */
@@ -169,6 +173,7 @@ private:
     std::atomic<int> mixCount{2};
     std::atomic<float> worstMs{0.0f};
     std::array<OutputTap, kMaxTaps> taps;
+    std::atomic<jm_mix_shm*> shares[MixCount] = {};
     std::atomic<bool> toneStart{false};
     int tonePos = -1; // audio thread only: sample index into the chime, -1 = silent
     void addTestTone(float* interleaved);

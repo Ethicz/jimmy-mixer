@@ -134,3 +134,13 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+----------------------------------------------------------------------------------------------
+
+OBS Studio's libobs headers (OBS Studio 30.0.0), https://github.com/obsproject/obs-studio
+Copyright (C) OBS Project contributors.
+
+The Jimmy Mixer OBS source (OBS\jimmy-mixer.dll) is built against these headers and runs inside OBS.
+Like libobs, it is licensed under the GNU General Public License, version 2 or (at your option) any
+later version. Its full source is obs-plugin/jimmy-mixer.c and engine/src/obs/MixShm.h in the Jimmy
+Mixer repository. No OBS code is included in JimmyMixer.exe.

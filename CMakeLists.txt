@@ -82,7 +82,7 @@ endif()
 juce_add_binary_data(JimmyMixerUi
   HEADER_NAME BinaryData.h
   NAMESPACE BinaryData
-  SOURCES engine/ui/index.html engine/ui/app.js engine/ui/app.css engine/ui/fluent.js engine/ui/icons.js engine/ui/dsp.js engine/ui/fxui.js engine/ui/controls.js engine/ui/voice.js engine/ui/deck.js engine/ui/iconpack.js)
+  SOURCES engine/ui/index.html engine/ui/app.js engine/ui/app.css engine/ui/fluent.js engine/ui/icons.js engine/ui/dsp.js engine/ui/fxui.js engine/ui/controls.js engine/ui/voice.js engine/ui/deck.js engine/ui/iconpack.js engine/ui/studio.js)
 
 # ---- the app --------------------------------------------------------------------------------
 juce_add_gui_app(JimmyMixer
@@ -98,7 +98,7 @@ set_target_properties(JimmyMixer PROPERTIES OUTPUT_NAME JimmyMixer)
 
 # Stream controllers (Stream Deck, Ulanzi, Ajazz/Mirabox): own protocol code, used by the app and the tests.
 set(JM_DECK_SOURCES engine/src/deck/DeckProtocol.cpp engine/src/deck/DeckRender.cpp engine/src/deck/Deck.cpp engine/src/deck/DeckMacro.cpp engine/src/deck/DeckImport.cpp
-  engine/src/win/Hid.cpp engine/src/win/SysInput.cpp)
+  engine/src/win/Hid.cpp engine/src/win/SysInput.cpp engine/src/lights/Lights.cpp engine/src/obs/Obs.cpp engine/src/obs/MixShare.cpp)
 
 target_sources(JimmyMixer PRIVATE
   engine/src/Main.cpp
@@ -157,6 +157,7 @@ target_link_libraries(JimmyMixer
     juce::juce_gui_extra
     juce::juce_audio_processors
     juce::juce_audio_utils
+    juce::juce_cryptography
   PUBLIC
     juce::juce_recommended_config_flags
     juce::juce_recommended_warning_flags)
@@ -183,7 +184,7 @@ if(NOT WIN32 AND JM_TESTS)
     target_compile_definitions(EngineTest PRIVATE JM_HAVE_RNNOISE=1)
   endif()
   target_compile_definitions(EngineTest PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=1 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_LV2=0 JUCE_PLUGINHOST_LADSPA=0)
-  target_link_libraries(EngineTest PRIVATE juce::juce_gui_extra juce::juce_audio_processors juce::juce_audio_utils PUBLIC juce::juce_recommended_config_flags)
+  target_link_libraries(EngineTest PRIVATE juce::juce_gui_extra juce::juce_audio_processors juce::juce_audio_utils juce::juce_cryptography PUBLIC juce::juce_recommended_config_flags)
 
   # A tiny VST3 effect so the test can exercise real plugin hosting.
   juce_add_plugin(TestGain FORMATS VST3 PRODUCT_NAME "Test Gain" COMPANY_NAME "JimmyMixerTests"
@@ -213,4 +214,23 @@ if(NOT WIN32 AND JM_TESTS)
     JM_TEST_PLUGIN_DIR="${CMAKE_BINARY_DIR}/TestGain_artefacts/$<CONFIG>/VST3"
     JM_TEST_CRASH_DIR="${CMAKE_BINARY_DIR}/TestCrash_artefacts/$<CONFIG>/VST3"
     JM_TEST_HANG_DIR="${CMAKE_BINARY_DIR}/TestHang_artefacts/$<CONFIG>/VST3")
+endif()
+
+# ---- Jimmy Mixer's OBS source (obs-plugin/): plays a mix in OBS straight from shared memory, no virtual cable.
+# Windows only, and only when OBS's libobs headers are given (CI fetches OBS 30.0.0 pinned by commit):
+#   -DJM_OBS_HEADERS=<obs-studio>/libobs
+# The import library is made from obs-plugin/obs.def (the nine libobs functions it calls), so OBS itself isn't needed.
+if(WIN32 AND JM_OBS_HEADERS)
+  get_filename_component(JM_MSVC_BIN "${CMAKE_LINKER}" DIRECTORY)
+  set(JM_OBS_IMPLIB "${CMAKE_BINARY_DIR}/obs-import/obs.lib")
+  add_custom_command(OUTPUT "${JM_OBS_IMPLIB}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/obs-import"
+    COMMAND "${JM_MSVC_BIN}/lib.exe" /nologo "/def:${CMAKE_SOURCE_DIR}/obs-plugin/obs.def" /machine:x64 "/out:${JM_OBS_IMPLIB}"
+    DEPENDS "${CMAKE_SOURCE_DIR}/obs-plugin/obs.def")
+  add_custom_target(jm_obs_implib DEPENDS "${JM_OBS_IMPLIB}")
+  add_library(jimmy-mixer-obs MODULE obs-plugin/jimmy-mixer.c)
+  set_target_properties(jimmy-mixer-obs PROPERTIES OUTPUT_NAME jimmy-mixer PREFIX "" C_STANDARD 11)
+  target_include_directories(jimmy-mixer-obs PRIVATE "${JM_OBS_HEADERS}")
+  target_link_libraries(jimmy-mixer-obs PRIVATE "${JM_OBS_IMPLIB}")
+  add_dependencies(jimmy-mixer-obs jm_obs_implib)
 endif()

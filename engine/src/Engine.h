@@ -17,6 +17,9 @@
 #include "ControlInputs.h"
 #include "fx/Voice.h"
 #include "deck/Deck.h"
+#include "lights/Lights.h"
+#include "obs/Obs.h"
+#include "obs/MixShare.h"
 
 #include <optional>
 #include <thread>
@@ -51,6 +54,8 @@ public:
 
     juce::var view();
     juce::File dataDir() const { return dir; }
+    /** Tests: the shared memory a mix is sent to OBS through (null while it isn't). */
+    const jm_mix_shm* sharedMixForTests(int mix) const { return mix >= 0 && mix < MixCount && shares[size_t(mix)] ? shares[size_t(mix)]->get() : nullptr; }
 
     /** Whole studio as one value: routing, levels, effects with their settings, presets. */
     juce::var exportProfile();
@@ -207,6 +212,14 @@ private:
     static juce::String iconDataUri(const juce::String& exePath);
     std::unique_ptr<juce::FileChooser> chooser;
     std::unique_ptr<deck::DeckManager> decks;
+    std::unique_ptr<lights::LightManager> lightsMgr; // Key Lights (off until switched on)
+    std::unique_ptr<obs::ObsManager> obsMgr;         // OBS control (off until switched on; this PC only)
+    // Mixes sent straight to OBS (shared memory, see obs/MixShm.h). Old ones are freed two audio blocks after
+    // the audio thread was told to stop using them.
+    std::array<std::unique_ptr<obs::MixShare>, MixCount> shares;
+    std::vector<std::pair<std::unique_ptr<obs::MixShare>, uint64_t>> retiredShares;
+    uint32_t lastShareSync = 0;
+    void syncShares(bool stopAll = false);
     std::map<juce::String, std::shared_ptr<const Sound>> sounds; // soundboard files, decoded
     std::shared_ptr<const Sound> loadSound(const juce::File& f);
     juce::var deckState();

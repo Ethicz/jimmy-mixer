@@ -30,6 +30,8 @@ static int failures = 0;
 #include "voice_checks.h"
 #include "vocal_checks.h"
 #include "deck_checks.h"
+#include "lights_checks.h"
+#include "obs_checks.h"
 
 static var obj(std::initializer_list<std::pair<const char*, var>> kv) {
     auto* o = new juce::DynamicObject();
@@ -76,6 +78,8 @@ int main(int argc, char** argv) {
     deckcheck::run();
     deckcheck::runManager();
     deckcheck::runFeatures();
+    lightcheck::run();
+    obscheck::run();
     if (argc >= 2 && juce::String(argv[1]) == "--units") { std::printf("\n%d failure(s)\n", failures); return failures ? 1 : 0; } // quick: no engine
     dspcheck::writeReference(juce::File::getCurrentWorkingDirectory().getChildFile("eq_reference.json"));
     juce::File::getCurrentWorkingDirectory().getChildFile("builtins.json").replaceWithText(juce::JSON::toString(jm::fx::describe())); // for UI previews
@@ -165,7 +169,41 @@ int main(int argc, char** argv) {
         CHECK(!bool(cmd(obj({{"cmd", "channel.remove"}, {"id", "music"}}), jm::Engine::Origin::Deck)["ok"]), "deck keys can't remove channels");
         CHECK(bool(cmd(obj({{"cmd", "channel.level"}, {"id", "music"}, {"mix", "monitor"}, {"delta", 0.0}}), jm::Engine::Origin::Deck)["ok"]), "deck keys can change levels");
         CHECK(!bool(cmd(obj({{"cmd", "deck.view"}}))["enabled"]), "deck control starts switched off");
+        CHECK(!bool(cmd(obj({{"cmd", "lights.enable"}, {"on", true}}), jm::Engine::Origin::Deck)["ok"]), "deck keys can't switch on light control");
+        CHECK(!bool(cmd(obj({{"cmd", "lights.set"}, {"id", "all"}, {"power", true}}), jm::Engine::Origin::Pipe)["ok"]), "the pipe can't change lights");
+        CHECK(!bool(cmd(obj({{"cmd", "lights.view"}}))["enabled"]), "light control starts switched off");
         CHECK(!bool(cmd(obj({{"cmd", "plugin.add"}, {"channel", "mic"}, {"pluginId", "VST3-Evil-deadbeef"}}))["ok"]), "unscanned plugin refused");
+
+        std::puts("mixes straight to OBS");
+        CHECK(!e.sharedMixForTests(1), "mixes aren't shared with OBS until that's switched on");
+        CHECK(!bool(cmd(obj({{"cmd", "obs.settings"}, {"sendMixes", true}}), jm::Engine::Origin::Pipe)["ok"]), "the pipe can't switch it on");
+        CHECK(!bool(cmd(obj({{"cmd", "obs.settings"}, {"sendMixes", true}}), jm::Engine::Origin::Deck)["ok"]), "nor can deck keys");
+        cmd(obj({{"cmd", "obs.settings"}, {"sendMixes", true}}));
+        pump(800);
+        {
+            const jm_mix_shm* sm = e.sharedMixForTests(1);
+            CHECK(sm && sm->magic == JM_MIX_MAGIC && sm->version == JM_MIX_VERSION && sm->rate == 48000 && sm->live == 1, "switching it on shares each mix");
+            CHECK(sm && juce::String(sm->id) == "stream" && juce::String(sm->name) == "Stream", "...named so OBS can list them");
+            cmd(obj({{"cmd", "channel.mute"}, {"id", "music"}, {"mix", "stream"}, {"mute", false}})); // something to hear (earlier checks muted it all)
+            if (sm) {
+                const int64_t w0 = sm->written;
+                pump(400);
+                const int64_t w1 = sm->written;
+                CHECK(w1 - w0 > 9600, "audio keeps flowing into it (at least 200 ms in 400 ms)");
+                float peak = 0;
+                for (int i = 0; i < 4800; ++i) {
+                    const uint32_t at = uint32_t(w1 - 4800 + i) & (JM_MIX_CAPACITY - 1);
+                    peak = std::max(peak, std::abs(sm->data[at * 2]));
+                }
+                const float dev = peakOver(jm::win::stubStreamPeak, 300);
+                CHECK(peak > 0.001f && std::abs(peak - dev) < 0.25f * dev + 0.01f, "...and it's the Stream mix's real audio, at the Stream output's level");
+            }
+            cmd(obj({{"cmd", "channel.mute"}, {"id", "music"}, {"mix", "stream"}, {"mute", true}}));
+            CHECK(e.sharedMixForTests(0) != nullptr && e.sharedMixForTests(2) == nullptr, "only mixes that exist are shared");
+        }
+        cmd(obj({{"cmd", "obs.settings"}, {"sendMixes", false}}));
+        pump(800);
+        CHECK(!e.sharedMixForTests(1), "switching it off stops sharing");
 
         std::puts("voice FX");
         {

@@ -1758,3 +1758,31 @@ svg.i.fill { fill: currentColor; stroke: none; }
 .ddev { grid-template-columns: auto minmax(0, 1fr) 130px 120px 84px 28px; }
 .modal:has(.ddevs), .modal:has(.de-icongrid) { width: min(720px, calc(100vw - 40px)); }
 .ddev { grid-template-columns: auto minmax(120px, 1fr) 130px 120px 84px 28px; }
+
+/* ==== Build 59: Lights and OBS (studio.js) ==================================================== */
+.lt-row { gap: 4px; justify-content: flex-end; }
+.s-num, .s-text { height: 28px; padding: 0 8px; border-radius: 5px; border: 1px solid var(--line-2); background: var(--bg); color: var(--text); outline: 0; user-select: text; }
+.s-num { width: 90px; }
+.s-text { width: 220px; }
+.s-num:focus, .s-text:focus { border-color: var(--teal); }
+.obs-status { color: var(--text-2); font-weight: 600; }
+.obs-status.ok { color: var(--teal); }
+.obs-status.ok::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; background: var(--teal); box-shadow: 0 0 8px rgba(34, 211, 197, .8); }
+.ltbtn svg.i { color: var(--text-3); }
+.ltbtn.on svg.i { color: #fbbf24; filter: drop-shadow(0 0 5px rgba(251, 191, 36, .7)); }
+.lt-win { display: flex; flex-direction: column; gap: 10px; min-width: min(460px, 80vw); margin: 6px 0 4px; }
+.lt-light { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--line-2); background: var(--s1, var(--bg)); }
+.lt-light.on { border-color: rgba(251, 191, 36, .35); box-shadow: inset 0 0 0 1px rgba(251, 191, 36, .08); }
+.lt-light.all { background: linear-gradient(135deg, rgba(34, 211, 197, .08), rgba(139, 92, 246, .1)); }
+.lt-head { display: flex; align-items: center; gap: 8px; }
+.lt-head > svg.i { width: 18px; height: 18px; color: var(--text-3); }
+.lt-light.on .lt-head > svg.i { color: #fbbf24; }
+.lt-head small.bad { color: var(--danger); }
+.lt-ctl { display: grid; grid-template-columns: 18px 1fr 52px; align-items: center; gap: 10px; }
+.lt-ctl > svg.i { color: var(--text-3); }
+.lt-val { text-align: right; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.lt-slider { width: 100%; height: 6px; border-radius: 999px; appearance: none; -webkit-appearance: none; outline: 0; }
+.lt-slider.bri { background: linear-gradient(90deg, #1b2236, #f8fafc); }
+.lt-slider.temp { background: linear-gradient(90deg, #ffb46b, #fff4e6, #cfe3ff); }
+.lt-slider::-webkit-slider-thumb { -webkit-appearance: none; width: 18px; height: 18px; border-radius: 50%; background: #fff; border: 2px solid var(--violet); box-shadow: 0 2px 8px rgba(0, 0, 0, .5); }
+.lt-slider:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px rgba(34, 211, 197, .5); }

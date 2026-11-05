@@ -126,7 +126,27 @@ if ($cableOk) {
     Write-Host '    Not included in this build.'
 }
 
-Step 5 'Starting Jimmy Mixer'
+Step 5 'Including the OBS source (added to OBS from Settings > OBS, only if you want it)'
+$obsFrom = Join-Path $here 'OBS\jimmy-mixer.dll'
+$obsDest = Join-Path $dest 'OBS'
+if ((Test-Path $obsFrom) -and $expected['OBS\jimmy-mixer.dll']) {
+    $obsHash = (Get-FileHash $obsFrom -Algorithm SHA256).Hash.ToUpper()
+    if ($obsHash -eq $expected['OBS\jimmy-mixer.dll']) {
+        Remove-Item $obsDest -Recurse -Force -ErrorAction SilentlyContinue
+        New-Item -ItemType Directory -Force -Path $obsDest | Out-Null
+        Copy-Item $obsFrom $obsDest -Force
+        Unblock-File (Join-Path $obsDest 'jimmy-mixer.dll')
+        # The mixer checks the file against this before it copies it into OBS.
+        Set-Content (Join-Path $obsDest 'jimmy-mixer.sha256') $obsHash -NoNewline
+        Write-Host '    Done. Nothing is added to OBS until you ask.'
+    } else {
+        Write-Host '    The OBS source failed its check, so it was left out.' -ForegroundColor Yellow
+    }
+} else {
+    Write-Host '    Not included in this build.'
+}
+
+Step 6 'Starting Jimmy Mixer'
 Start-Process $exe -WorkingDirectory $dest
 Write-Host ''
 Write-Host "  ==============================================" -ForegroundColor Green

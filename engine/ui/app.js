@@ -7,6 +7,7 @@ import { createEditor } from "./fxui.js";
 import { knob } from "./controls.js";
 import { voiceAssistant } from "./voice.js";
 import { deckPage, mockDeck } from "./deck.js";
+import { studio, mockStudio } from "./studio.js";
 
 // ============================================================================ bridge
 const backend = window.__JUCE__ && window.__JUCE__.backend;
@@ -442,8 +443,18 @@ let deckUiObj = null;
 function deckUi() {
   if (!deckUiObj) deckUiObj = deckPage({ h, icon, button, iconButton, dropdown, fswitch, textInput, toast, menu, modal, closeModal, actions, call, jm, pref, askName, confirmBox,
     channels: () => (S ? S.model.channels : []), mixes: () => (S ? mixList() : []), presets: () => (S ? S.presets : []),
-    voices: () => VOICE_IDS.map((id, i) => ({ id, name: voiceNames()[i] || id })), outputs: () => (S && S.devices ? S.devices.render || [] : []), active: () => page === "deck" });
+    voices: () => VOICE_IDS.map((id, i) => ({ id, name: voiceNames()[i] || id })), outputs: () => (S && S.devices ? S.devices.render || [] : []), active: () => page === "deck",
+    lights: () => studioUi().lights(), obs: () => studioUi().obs() });
   return deckUiObj;
+}
+// ---- lights and OBS (studio.js) --------------------------------------------------------------
+let studioObj = null;
+function studioUi() {
+  if (!studioObj) studioObj = studio({ h, icon, button, iconButton, dropdown, fswitch, textInput, toast, modal, closeModal, actions, call, jm, srow, sgroup, askName, confirmBox,
+    settingsShowing: (tab) => settingsOpen && settingsTab === tab, rerender: () => renderSettings(), openSettings: (tab) => openSettings(tab),
+    leaveSettings: () => { settingsOpen = false; $("modal").classList.remove("settings-win"); },
+    changed: () => { if (S) { topSig = ""; renderTop(); } } });
+  return studioObj;
 }
 let deckSig = "";
 function renderDeckPage() {
@@ -460,7 +471,9 @@ function renderTop() {
   const active = S.presets.find((p) => p.id === S.model.activePreset);
   const playing = S.apps.length;
   const vt = voiceTarget(), vOn = voiceOn(vt);
-  const sig = JSON.stringify([S.presets, S.model.activePreset, S.presetModified, page, view, panel, playing, vOn, (S.builtins || []).length]);
+  const lt = studioObj && studioObj.lights();
+  const lightsSig = lt && lt.enabled ? lt.lights.filter((l) => l.ticked).map((l) => l.power) : [];
+  const sig = JSON.stringify([S.presets, S.model.activePreset, S.presetModified, page, view, panel, playing, vOn, (S.builtins || []).length, lightsSig]);
   if (sig === topSig) return;
   topSig = sig;
   const opts = [{ value: "", text: S.presets.length ? "None" : "No presets" }, ...S.presets.map((p) => ({ value: p.id, text: p.name }))];
@@ -487,6 +500,8 @@ function renderTop() {
       icon(vOn ? VOICE_ICONS[vOn] || "masks" : "masks", "start"), vOn ? voiceNames()[vOn] : "Voice FX");
     right.push(voiceBtn, appsBtn, h("fluent-divider", { orientation: "vertical", class: "vdiv" }), tabs);
   }
+  const lightsBtn = studioObj && studioObj.lightsButton();
+  if (lightsBtn) right.unshift(lightsBtn);
   $("topRight").replaceChildren(...right);
 }
 function setView(v) { view = v; pref.set("view2", v); boardSig = ""; render(); }
@@ -1551,6 +1566,8 @@ const SETTINGS_PAGES = [
   { id: "audio", name: "Audio", ic: "wave", lead: "How the mixer processes sound." },
   { id: "controls", name: "Hardware controls", ic: "knobs", lead: "Faders, buttons and knobs on your gear, mapped to the mixer." },
   { id: "general", name: "General", ic: "gear", lead: "Startup and how new apps are handled." },
+  { id: "lights", name: "Lights", ic: "bulb", lead: "" },
+  { id: "obs", name: "OBS", ic: "record", lead: "" },
   { id: "backup", name: "Backup", ic: "save", lead: "Your whole setup as one file." },
   { id: "plugins", name: "Plugins", ic: "plug", lead: "Where VST3 effects are found." },
   { id: "about", name: "About", ic: "info", lead: "" },
@@ -1623,6 +1640,8 @@ function settingsPage(id) {
       srow("Export", "Saves channels, apps, levels, effects with their settings, mappings and presets. Keep it in OneDrive or Google Drive, or move it to another PC.", button("Export profile...", () => jm("profile.export"), { ic: "save" })),
       srow("Import", "Replaces your current setup. It's backed up first.", button("Import profile...", () => confirmBox("Import a profile?", "It replaces your channels, effects and presets. Your current setup is backed up first.", "Choose file", () => jm("profile.import")), { ic: "output" })))];
   }
+  if (id === "lights") return studioUi().lightsPage();
+  if (id === "obs") return studioUi().obsPage();
   if (id === "plugins") {
     const folderIn = textInput({ placeholder: "D:\\Plugins\\VST3", label: "Plugin folder" });
     const addFolder = async () => { const v = String(folderIn.value || "").trim(); if (!v) return; const r = await jm("plugin.folders", { folders: [...m.pluginFolders, v] }); if (r.ok) { await jm("plugin.scan"); renderSettings(); } };
@@ -2396,11 +2415,13 @@ const mock = (() => {
     emit("state", st);
   }).catch(() => {});
   const deckCall = mockDeck((r) => mock.call(r), () => st, (e, d) => emit(e, d));
+  const studioCall = mockStudio((e, d) => emit(e, d));
   return {
     on(e, f) { (listeners[e] = listeners[e] || []).push(f); if (e === "state") setTimeout(() => f(st), 0); },
     // ---- voice assistant (preview only): a pretend recording and a canned result. ?voicefast runs it 10x.
     async call(r) {
       if (r.cmd.startsWith("deck.") && r.cmd !== "deck.state") return deckCall(r);
+      if (r.cmd.startsWith("lights.") || r.cmd.startsWith("obs.")) return studioCall(r);
       const c = find(r.id), mix = r.mix;
       switch (r.cmd) {
         case "state": return { ok: true, ...st };
@@ -2486,6 +2507,8 @@ on("deck.keys", (ev) => deckUi().onKeys(ev));
 on("deck.picked", (d) => deckUi().onPicked(d));
 on("deck.sound", (d) => deckUi().onSound(d));
 on("deck.imported", (d) => deckUi().onImported(d));
+on("lights.view", (v) => studioUi().setLights(v));
+on("obs.view", (v) => studioUi().setObs(v));
 on("midi", onMidi);
 on("probe", onProbe);
 on("fxCrash", (d) => toast(d.plugin ? `${d.plugin} crashed on ${d.channelName}. Audio is still playing. Open its effects to reload.` : `Effects on ${d.channelName} stopped. Audio is still playing.`, true));
@@ -2500,4 +2523,4 @@ on("meters", (m) => {
 });
 document.addEventListener("visibilitychange", () => call({ cmd: "meters", on: !document.hidden }));
 call({ cmd: "meters", on: !document.hidden });
-call({ cmd: "state" }).then((v) => { if (v && v.model) { S = v; render(); } });
+call({ cmd: "state" }).then((v) => { if (v && v.model) { S = v; render(); studioUi().load(); } });

@@ -61,7 +61,17 @@ float levelOf(double db) { return float(juce::jlimit(0.0, 1.0, (db + 60.0) / 66.
 
 const juce::StringArray kKeyTypes{"mute", "vol", "setvol", "voice", "preset", "fx", "switch", "page", "folder", "back", "hotkey", "text", "open", "media", "multi",
                                   "timer", "bright", "switch2", "random", "macro", "close", "sound", "soundstop", "http", "clock", "stat", "counter",
-                                  "stopwatch", "power", "outdev", "layout", "sleep"};
+                                  "stopwatch", "power", "outdev", "layout", "sleep", "light", "obs"};
+const juce::StringArray kObsDo{"scene", "record", "recpause", "stream", "vcam", "replay", "replaysave", "mute", "source"};
+/** A scene or source name for OBS: printable, at most 256 characters, otherwise empty. */
+String obsName(const var& v) {
+    const String s = v.toString();
+    if (s.length() > 256) return {};
+    for (auto c : s)
+        if (c < 32 || c == 127) return {};
+    return s;
+}
+const juce::StringArray kLightDo{"toggle", "on", "off", "up", "down", "warmer", "cooler", "set", "bri", "temp"};
 const juce::StringArray kSoundExts{"wav", "mp3", "ogg", "flac", "aif", "aiff"};
 /** Actions that are fine inside a multi-action, random action or two-state key. */
 bool stepOk(const String& t) { return t.isNotEmpty() && t != "page" && t != "folder" && t != "back" && t != "timer" && t != "multi" && t != "random" && t != "switch2" && t != "layout"; }
@@ -454,6 +464,22 @@ var DeckManager::cleanAction(const var& a, int depth) const {
         put(o, "id", id.length() <= 200 && !id.containsAnyOf("\r\n\"<>") ? id : String());
         put(o, "name", str(a["name"], 80));
     } else if (t == "layout") put(o, "id", isId(a["id"].toString()) ? a["id"].toString() : String());
+    else if (t == "light") { // a Key Light (or all of them)
+        const String id = a["id"].toString();
+        put(o, "id", id.isNotEmpty() && id.length() <= 48 && id.containsOnly("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.") ? id : String("all"));
+        put(o, "do", kLightDo.contains(a["do"].toString()) ? a["do"].toString() : String("toggle"));
+        put(o, "step", juce::jlimit(1, 50, a["step"].isVoid() ? 10 : int(a["step"])));         // % per press or dial click
+        put(o, "kstep", juce::jlimit(50, 1000, a["kstep"].isVoid() ? 200 : int(a["kstep"]))); // Kelvin per press or click
+        put(o, "bri", juce::jlimit(1, 100, a["bri"].isVoid() ? 50 : int(a["bri"])));
+        put(o, "kelvin", juce::jlimit(2900, 7000, a["kelvin"].isVoid() ? 4500 : int(a["kelvin"])));
+    } else if (t == "obs") { // an OBS action (OBS checks the names again when it runs)
+        put(o, "do", kObsDo.contains(a["do"].toString()) ? a["do"].toString() : String("scene"));
+        put(o, "scene", obsName(a["scene"]));
+        put(o, "input", obsName(a["input"]));
+        put(o, "source", obsName(a["source"]));
+        const String mode = a["mode"].toString();
+        put(o, "mode", mode == "on" || mode == "off" ? mode : String("toggle"));
+    }
     return o;
 }
 
@@ -757,6 +783,72 @@ Look DeckManager::lookFor(const var& key, bool dial, const String& profileId, co
     else if (t == "outdev") { icon = "speaker"; title = a["name"].toString(); }
     else if (t == "layout") { icon = "layers"; title = profileById(a["id"].toString())["name"].toString(); }
     else if (t == "sleep") { icon = "moon"; title = "Sleep"; }
+    else if (t == "light") {
+        // One light, or all ticked lights together.
+        const String id = a["id"].toString(), d = a["do"].toString();
+        int count = 0, on = 0, bri = 0, kelvin = 0, here = 0;
+        String name;
+        if (auto* ls = mixer["lights"].getArray())
+            for (auto& lv : *ls)
+                if (id == "all" || lv["id"].toString() == id) {
+                    ++count;
+                    here += bool(lv["present"]) ? 1 : 0;
+                    if (bool(lv["power"])) { ++on; bri += int(lv["bri"]); kelvin += int(lv["kelvin"]); }
+                    name = lv["name"].toString();
+                }
+        icon = d == "up" ? "brightup" : d == "down" ? "sun" : d == "warmer" || d == "cooler" || d == "temp" ? "flame" : "bulb";
+        title = id == "all" || count != 1 ? String("Lights") : name;
+        if (on) {
+            l.state = Look::On;
+            value = d == "temp" || d == "warmer" || d == "cooler" ? String(kelvin / on) + "K" : String(bri / on) + "%";
+            l.level = d == "temp" ? float(kelvin / on - 2900) / 4100.0f : float(bri / on) / 100.0f;
+        } else value = count ? "Off" : "";
+        if (count && !here) l.state = Look::Dim; // the light isn't answering
+    } else if (t == "obs") {
+        const var st = mixer["obs"];
+        const String d = a["do"].toString();
+        if (d == "scene") {
+            icon = "screen";
+            title = a["scene"].toString();
+            if (st["scene"].toString() == title && title.isNotEmpty()) l.state = Look::On;
+        } else if (d == "record") {
+            icon = "record";
+            title = bool(st["recPaused"]) ? "Paused" : bool(st["rec"]) ? "Recording" : "Record";
+            if (bool(st["rec"])) l.state = bool(st["recPaused"]) ? Look::On : Look::Alert;
+        } else if (d == "recpause") {
+            icon = "pause";
+            title = "Pause";
+            if (bool(st["recPaused"])) l.state = Look::On;
+        } else if (d == "stream") {
+            icon = "broadcast";
+            title = bool(st["stream"]) ? "Live" : "Go live";
+            if (bool(st["stream"])) l.state = Look::Alert;
+        } else if (d == "vcam") {
+            icon = "camera";
+            title = "Virtual cam";
+            if (bool(st["vcam"])) l.state = Look::On;
+        } else if (d == "replay") {
+            icon = "repeat";
+            title = "Replay";
+            if (bool(st["replay"])) l.state = Look::On;
+        } else if (d == "replaysave") {
+            icon = "save";
+            title = "Save replay";
+        } else if (d == "mute") {
+            title = a["input"].toString();
+            const var mu = st["muted"];
+            const bool muted = title.isNotEmpty() && mu.hasProperty(juce::Identifier(title)) && bool(mu[juce::Identifier(title)]);
+            icon = muted ? "micoff" : "mic";
+            if (muted) l.state = Look::Muted;
+        } else if (d == "source") {
+            title = a["source"].toString();
+            const var sc = a["scene"].toString().isNotEmpty() ? st["sources"][juce::Identifier(a["scene"].toString())] : var();
+            const bool shown = title.isNotEmpty() && sc.hasProperty(juce::Identifier(title)) && bool(sc[juce::Identifier(title)]);
+            icon = shown ? "eye" : "eyeoff";
+            if (shown) l.state = Look::On;
+        }
+        if (!bool(st["connected"])) l.state = Look::Dim; // OBS isn't open or connected
+    }
     else if (key["img"].toString().isEmpty() && key["icon"].toString().isEmpty() && key["title"].toString().isEmpty() && !dial) l.empty = true;
 
     if (dial && t == "vol") {
@@ -1236,6 +1328,31 @@ void DeckManager::runAction(const var& a, bool down, bool up, int turn, Conn* c,
             c->autoFrom = {};
             refresh(*c, true);
         }
+    } else if (t == "light" && (down || turn)) {
+        var r = cmd("lights.set");
+        put(r, "id", a["id"]);
+        const String d = a["do"].toString();
+        const int step = int(a["step"]), kstep = int(a["kstep"]);
+        if (turn) { // dials: brightness, or warmth for a "temp" dial
+            if (d == "temp" || d == "warmer" || d == "cooler") put(r, "kStep", kstep * turn);
+            else put(r, "briStep", step * turn);
+        } else if (d == "on") put(r, "power", true);
+        else if (d == "off") put(r, "power", false);
+        else if (d == "up") put(r, "briStep", step);
+        else if (d == "down") put(r, "briStep", -step);
+        else if (d == "warmer") put(r, "kStep", -kstep);
+        else if (d == "cooler") put(r, "kStep", kstep);
+        else if (d == "set") { put(r, "power", true); put(r, "bri", a["bri"]); put(r, "kelvin", a["kelvin"]); }
+        else put(r, "power", "toggle");
+        host.run(r);
+    } else if (t == "obs" && down) {
+        var r = cmd("obs.do");
+        put(r, "what", a["do"]);
+        put(r, "scene", a["scene"]);
+        put(r, "input", a["input"]);
+        put(r, "source", a["source"]);
+        put(r, "mode", a["mode"]);
+        host.run(r);
     } else if (t == "sleep" && down && c) {
         c->asleep = true;
         c->queue(3000, brightness(c->m, 0));

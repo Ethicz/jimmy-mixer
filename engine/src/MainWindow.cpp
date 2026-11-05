@@ -21,7 +21,7 @@ std::optional<juce::WebBrowserComponent::Resource> resource(const juce::String& 
         {"/fxui.js", {"fxui_js", "text/javascript"}},
         {"/controls.js", {"controls_js", "text/javascript"}},
         {"/voice.js", {"voice_js", "text/javascript"}}, {"/deck.js", {"deck_js", "text/javascript"}},
-        {"/iconpack.js", {"iconpack_js", "text/javascript"}},
+        {"/iconpack.js", {"iconpack_js", "text/javascript"}}, {"/studio.js", {"studio_js", "text/javascript"}},
     };
     const juce::String path = url.upToFirstOccurrenceOf("?", false, false);
     const auto it = files.find(path);

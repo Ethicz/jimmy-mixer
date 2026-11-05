@@ -191,6 +191,50 @@ try {
       await fits(`settings ${t}`);
     }
 
+    // ---- Lights (Key Lights, no Elgato app) and OBS
+    {
+      const where = `${tag} studio`;
+      await page.locator(".stab", { hasText: "Lights" }).click();
+      await page.waitForTimeout(200);
+      const off = await page.locator(".srow", { hasText: "Air 2" }).count();
+      await page.locator(".srow", { hasText: "Control my Key Lights" }).locator("fluent-switch").click();
+      await page.waitForSelector(".lt-row");
+      if (off !== 0 || (await page.locator(".lt-row").count()) !== 2) fail(where, "lights aren't hidden while off, or aren't all listed once on"); else pass("lights stay hidden until light control is on, then each is listed");
+      for (let i = 0; i < 2; i++) { await page.locator(".lt-row").nth(i).locator("fluent-switch").click(); await page.waitForTimeout(150); }
+      await page.waitForSelector("fluent-button:has-text('Open lights')");
+      await fits("settings: lights on");
+      await page.screenshot({ path: path.join(shots, `${tag}-settings-lights.png`) });
+      await page.locator("fluent-button", { hasText: "Open lights" }).click();
+      await page.waitForSelector(".lt-win");
+      const rows = await page.$$eval(".lt-light", (els) => els.length);
+      if (rows !== 3) fail(where, `the Lights window shows ${rows} rows`); else pass("the Lights window has every light plus All lights");
+      await page.locator('.lt-light[data-id="CW12A1"] .lt-slider.bri').fill("80");
+      await page.waitForTimeout(400);
+      const shown = await page.$eval('.lt-light[data-id="CW12A1"] .lt-val', (e) => e.textContent);
+      if (shown !== "80%") fail(where, `brightness shows ${shown} after moving it to 80`); else pass("moving a brightness slider changes the light and stays put");
+      await page.locator('.lt-light.all fluent-switch').click();
+      await page.waitForTimeout(400);
+      const allOff = await page.$$eval(".lt-light:not(.all)", (els) => els.every((e) => !e.classList.contains("on")));
+      if (!allOff) fail(where, "All lights off left a light on"); else pass("All lights turns every light off together");
+      await fits("lights window");
+      await page.screenshot({ path: path.join(shots, `${tag}-lights.png`) });
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(200);
+      if (!(await page.locator(".ltbtn").count())) fail(where, "no Lights button in the top bar"); else pass("a Lights button sits in the top bar while lights are controlled");
+
+      await page.keyboard.press("Control+Comma");
+      await page.locator(".stab", { hasText: "OBS" }).click();
+      await page.waitForTimeout(200);
+      await page.locator(".srow", { hasText: "Control OBS" }).locator("fluent-switch").click();
+      await page.waitForSelector(".obs-status.ok");
+      pass("switching on OBS control connects");
+      await page.locator(".srow", { hasText: "Send my mixes to OBS" }).locator("fluent-switch").click();
+      await page.locator("fluent-button", { hasText: "Add to OBS" }).click();
+      await page.waitForSelector(".srow:has-text('Added to OBS')", { timeout: 3000 }).then(() => pass("Jimmy Mixer can be added to OBS from here"), () => fail(where, "adding to OBS didn't show as added"));
+      await fits("settings: OBS on");
+      await page.screenshot({ path: path.join(shots, `${tag}-settings-obs.png`) });
+    }
+
     // ---- Deck page: pick a deck, edit keys, the decks dialog, a Ulanzi D200 (one wide key)
     {
       const where = `${tag} deck`;
@@ -258,6 +302,16 @@ try {
       await page.waitForSelector(".de-sub");
       const two = await page.locator(".de-sec h4", { hasText: "Second look" }).count();
       if (!two) fail(where, "two-state key has no second look"); else pass("two-state keys have two actions and a second look");
+      await page.locator(".de-action fluent-button", { hasText: "Change" }).click();
+      await page.locator('.de-tile[data-action="obs"]').click();
+      await page.waitForSelector(".de-picker, .de-row");
+      const obsScene = await page.$$eval(".deck-edit fluent-option", (els) => els.map((e) => e.textContent.trim()));
+      if (!obsScene.includes("Just Chatting")) fail(where, "the OBS key doesn't offer OBS's scenes"); else pass("an OBS key offers the scenes from OBS");
+      await fits("deck: OBS key");
+      await page.locator(".de-action fluent-button", { hasText: "Change" }).click();
+      await page.locator('.de-tile[data-action="light"]').click();
+      const lightOpts = await page.$$eval(".deck-edit fluent-option", (els) => els.map((e) => e.textContent.trim()));
+      if (!lightOpts.includes("All lights") || !lightOpts.includes("Key Light Air 2")) fail(where, "the Light key doesn't list the lights"); else pass("a Light key lists all lights and each one");
       await page.locator(".de-action fluent-button", { hasText: "Change" }).click();
       await page.locator('.de-tile[data-action="sound"]').click();
       await page.locator(".de-open fluent-button", { hasText: "Pick" }).click();
