@@ -1,6 +1,6 @@
 # Built-in effects
 
-Six effects ship with Jimmy Mixer: Noise removal, EQ, Gate, De-esser, Compressor and Limiter. They run inside the per-channel effects sandbox like any VST3 plugin, so they can sit anywhere in a chain. Their editors open inline in the effects panel.
+31 effects ship with Jimmy Mixer: the core six (Noise removal, EQ, Gate, De-esser, Compressor, Limiter) described first, and the 25-effect vocal library after them. They run inside the per-channel effects sandbox like any VST3 plugin, so they can sit anywhere in a chain. Their editors open inline in the effects panel.
 
 Every design below comes from a published reference. Automated tests (`tests/dsp_checks.h`, `tests/eq_curve_test.mjs`) check the real audio against that reference on every build.
 
@@ -60,6 +60,35 @@ Every design below comes from a published reference. Automated tests (`tests/dsp
 | Tested | Bursts of +12 dB peaks into a -1 dB ceiling come out at -1.0001 dB at most. Below the ceiling it's bit-transparent apart from the delay |
 | Ceiling advice | -1 dB for streaming. Lossy encoders (Opus, AAC) create peaks between samples, so material near 0 dBFS can clip after encoding. Spotify's guidance is -1 dBTP, or -2 dBTP for loud material |
 
+## Vocal effects library
+
+25 more built-ins, all written from their standard designs. They share one editor (presets, a live level history, In, Cut and Out meters, grouped knobs and a tip). Each has a behaviour test in `tests/vocal_checks.h`, plus three tests that run on every one of them: Mix at 0 % passes the voice through bit for bit, silence stays silent, and every preset stays in range and processes cleanly.
+
+| Effect | Design | Tested |
+|---|---|---|
+| Expander | Downward expander: each dB under the threshold becomes Ratio dB under, down to Range | 15 dB under at 2:1 comes out 15 dB lower; above the threshold untouched |
+| Multiband compressor | 3 bands from Linkwitz-Riley 4th-order crossovers; the low band also passes the high crossover's all-pass so the bands add back flat; one Giannoulis compressor per band | Flat within 0.001 dB at 1:1; squeezing the lows leaves 1 kHz alone |
+| Auto level | Slow AGC: 200 ms RMS level slews the gain toward Target at Speed dB/s, within Max boost and Max cut; a 5 ms detector holds the gain the moment you stop talking | A -30 dB voice settles at -18 dB; gain holds through silence |
+| De-plosive | LR4 split at Below; the low band's envelope (0.3 ms attack) pulls only that band down at 8:1 | A 300 Hz or 2 kHz voice keeps its level within 0.1 dB; a 50 Hz thump drops 14 dB |
+| Dynamic EQ | Bell whose gain follows the level in its own band (band-pass detector, 4:1), cut or boost | Loud 400 Hz cut by its range; quiet 400 Hz and loud 4 kHz untouched |
+| Tone | Low shelf 100 Hz, bell 250 Hz, bell 3.5 kHz, high shelf 10 kHz (Simper SVF) | Presence +6 measures +6.00 dB; all at 0 is bit-transparent |
+| Exciter | High-pass, biased tanh with anti-aliasing (adds even and odd harmonics), high-pass again, mixed in | 200 Hz changes by less than -45 dB; 4 kHz gains 8 and 12 kHz harmonics |
+| Saturation | Tape (tanh), tube (biased tanh, DC removed) or soft clip, with first-order antiderivative anti-aliasing (Parker et al., DAFx 2016); unity small-signal gain | Third harmonic -102 dB clean, -10 dB at 24 dB drive |
+| Lo-fi | Band limit, drive, bit depth, sample-and-hold rate reduction, hiss | 4 bits leaves 13 levels; telephone bandwidth cuts 80 Hz by 30 dB and keeps 1 kHz |
+| Chorus, Flanger, Vibrato, Doubler | Modulated fractional delay lines (Hermite interpolation); vibrato depth set from the pitch ratio of a sinusoidal delay | Bounded, silent on silence, dry at Mix 0 |
+| Phaser | 4 to 12 first-order all-passes swept exponentially, with feedback | Same |
+| Tremolo, Ring mod | Amplitude LFO / multiplication by a carrier | Full depth swings from silence to full level; ring mod replaces 1 kHz with its 900 and 1100 Hz sidebands |
+| Widener | Haas delay on the right side, plus mid / side width | The right side is delayed by exactly its time |
+| Delay | Filtered feedback delay, ping-pong, ducking from the voice's envelope, tape-style glide on time changes | The echo lands within one sample of its time |
+| Reverb | Schroeder / Moorer network in the public-domain Freeverb layout: 8 damped combs and 4 all-passes per side, pre-delay, low and high cut | The tail falls more than 60 dB in 5 s and stays finite |
+| Pitch shifter, Harmonizer | Two read heads through a delay line at the pitch ratio. Each splice is placed by cross-correlation so the waveforms line up, then crossfaded over 10 ms (pitch-synchronous, after Lent 1989). About 20 ms of latency | +12 turns 220 Hz into 440 Hz at full level; -12 gives 110 Hz |
+| Vocoder | 16 band-passes (100 Hz to 8 kHz) on the voice set the level of the same bands of a PolyBLEP saw synth (one note or a chord); hiss above 5 kHz passes through; level matched to the input | Output level within 6 dB of the input; silent when the voice stops |
+| Pitch correction | YIN pitch tracking on a 12 kHz copy every 5.3 ms, nearest note in the key and scale, a speed control, then the pitch shifter above | Tracks 196 Hz to 0.1 Hz; a 225 Hz note comes out at 220 Hz (A3) |
+| Hum remover | Notches (Simper SVF) at 50 or 60 Hz and up to 8 harmonics | 60 and 180 Hz drop by over 100 dB; 1 kHz untouched |
+| Utility | Gain, pan, width, mono, swap, polarity | +6 dB doubles the level; full left silences the right |
+
+CPU, measured on 10 s of audio in an optimized build: the heaviest is Pitch correction at about 3 % of one core, then Multiband (1.6 %) and Vocoder (1.1 %). Everything else is under 1 %.
+
 ## Presets
 
 They're starting points, so tweak by ear. EQ and compressor values follow common vocal and podcast guidance: high-pass around 80 Hz, mud at 200 to 500 Hz, presence at 1 to 4 kHz, air above 10 kHz; compression around 4:1, 3 to 5 ms attack, 100 ms release.
@@ -117,3 +146,8 @@ Tested on every build (`tests/voice_checks.h` and the engine test): loudness mat
 - Podcast loudness (-16 LUFS, -1 dBFS peak): https://podcasters.apple.com/support/audio-requirements
 - YIN pitch tracking: A. de Cheveigne and H. Kawahara, "YIN, a fundamental frequency estimator for speech and music", JASA 111(4), 2002
 - Long-term average speech spectrum: D. Byrne et al., "An international comparison of long-term average speech spectra", JASA 96(4), 1994
+- Linkwitz-Riley crossovers: S. Linkwitz, "Active Crossover Networks for Noncoincident Drivers", JAES 24(1), 1976
+- Antiderivative anti-aliasing: J. Parker, V. Zavalishin, E. Le Bivic, "Reducing the Aliasing of Nonlinear Waveshaping Using Continuous-Time Convolution", DAFx 2016
+- Reverb: M. Schroeder, "Natural Sounding Artificial Reverberation", JAES 10(3), 1962; J. Moorer, "About This Reverberation Business", CMJ 3(2), 1979; Freeverb by Jezar at Dreampoint (public domain), used here for its comb and all-pass tunings
+- Pitch shifting: K. Lent, "An Efficient Method for Pitch Shifting Digitally Sampled Sounds", CMJ 13(4), 1989
+- Band-limited oscillators (PolyBLEP): V. Valimaki and A. Huovilainen, "Antialiasing Oscillators in Subtractive Synthesis", IEEE Signal Processing Magazine, 2007

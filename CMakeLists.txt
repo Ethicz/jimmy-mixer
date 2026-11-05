@@ -104,6 +104,7 @@ target_sources(JimmyMixer PRIVATE
   engine/src/Sandbox.cpp
   engine/src/fx/Builtins.cpp
   engine/src/fx/Voice.cpp
+  engine/src/fx/Vocal.cpp
   engine/src/ipc/Shm.cpp
   engine/src/Engine.cpp
   engine/src/MainWindow.cpp
@@ -167,7 +168,7 @@ if(NOT WIN32 AND JM_TESTS)
   juce_add_console_app(EngineTest PRODUCT_NAME "EngineTest" VERSION ${PROJECT_VERSION})
   juce_generate_juce_header(EngineTest)
   target_sources(EngineTest PRIVATE tests/engine_test.cpp engine/src/Model.cpp engine/src/AudioCore.cpp
-    engine/src/PluginHost.cpp engine/src/Sandbox.cpp engine/src/fx/Builtins.cpp engine/src/fx/Voice.cpp engine/src/ipc/Shm.cpp engine/src/Engine.cpp
+    engine/src/PluginHost.cpp engine/src/Sandbox.cpp engine/src/fx/Builtins.cpp engine/src/fx/Voice.cpp engine/src/fx/Vocal.cpp engine/src/ipc/Shm.cpp engine/src/Engine.cpp
     engine/src/win/WinAudioStub.cpp engine/src/win/PipeServer.cpp engine/src/win/Cable.cpp engine/src/win/DuoHid.cpp engine/src/ControlInputs.cpp)
   target_include_directories(EngineTest PRIVATE engine/src)
   if(JM_WITH_RNNOISE)

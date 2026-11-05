@@ -1029,13 +1029,20 @@ function renderAppsPanel(box) {
 }
 
 // ---- effects ---------------------------------------------------------------------------------
+const CAT_RULES = [
+  ["Noise and cleanup", /restor|noise|denois|rnnoise|gate|de-?ess|hum|plosive/i],
+  ["EQ and tone", /\beq\b|fx\|eq|filter|tone/i],
+  ["Dynamics", /dynamic|compress|limit|expand|clip|level/i],
+  ["Reverb and delay", /reverb|delay|echo|room/i],
+  ["Modulation", /modulation|chorus|flang|phas|trem|vibrato|ring/i],
+  ["Pitch and voice", /pitch|harmon|vocoder|tune/i],
+  ["Distortion and lo-fi", /distortion|saturat|exciter|lo-?fi|crush/i],
+  ["Space and tools", /spatial|width|widen|doubl|utility|tools/i],
+];
 const CATS = [
   ["All types", () => true],
-  ["Noise reduction", (p) => /restor|noise|denois|rnnoise|gate|de-?ess/i.test(p.category + " " + p.name)],
-  ["EQ / filter", (p) => /eq|filter/i.test(p.category + " " + p.name)],
-  ["Dynamics", (p) => /dynamic|compress|limit|expand|clip/i.test(p.category + " " + p.name)],
-  ["Reverb / delay", (p) => /reverb|delay|echo|spatial|room/i.test(p.category + " " + p.name)],
-  ["Other", (p) => !/restor|noise|denois|rnnoise|gate|de-?ess|eq|filter|dynamic|compress|limit|expand|clip|reverb|delay|echo|spatial|room/i.test(p.category + " " + p.name)],
+  ...CAT_RULES.map(([n, re]) => [n, (p) => re.test(p.category + " " + p.name)]),
+  ["Other", (p) => !CAT_RULES.some(([, re]) => re.test(p.category + " " + p.name))],
 ];
 const pluginMatches = (p) => {
   const q = pluginFilter.trim().toLowerCase();
@@ -2316,7 +2323,8 @@ const mock = (() => {
         { id: "output", name: "Output", unit: "dB", min: -12, max: 12, def: 0, step: 0.1, log: false, choices: [] }],
       presets: [["Light (fan hum)", 70, 0], ["Normal", 100, 0], ["Strong (keyboard and room)", 100, 50], ["Very noisy room", 100, 75]].map(([name, amount, vad]) => ({ name, params: { amount, vad, output: 0 } })) });
     st.builtins = list;
-    st.plugins = [...list.map((b) => ({ id: b.id, name: b.name, vendor: "Jimmy Mixer", category: b.id === "builtin:eq" ? "Fx|EQ" : "Fx|Dynamics", file: "Built in", builtin: true })), ...st.plugins];
+    const everyFx = /[?&]allfx\b/.test(location.search);
+    st.plugins = [...list.map((b) => ({ id: b.id, name: b.name, vendor: "Jimmy Mixer", category: b.category || (b.id === "builtin:eq" ? "Fx|EQ" : "Fx|Dynamics"), file: "Built in", builtin: true })), ...st.plugins];
     const mic = model.channels[0], preset = (id, name) => ({ ...defaultsOf(list.find((b) => b.id === id)), ...((list.find((b) => b.id === id).presets.find((p) => p.name === name) || {}).params || {}) });
     mic.plugins = [{ uid: "fx-dn", pluginId: "builtin:denoise", name: "Noise removal", bypass: false, builtin: true, latencyMs: 30, params: preset("builtin:denoise", "Normal") },
       { uid: "fx-eq", pluginId: "builtin:eq", name: "EQ", bypass: false, builtin: true, params: preset("builtin:eq", "Voice: clean and clear") },
@@ -2324,6 +2332,7 @@ const mock = (() => {
       { uid: "fx-comp", pluginId: "builtin:comp", name: "Compressor", bypass: false, builtin: true, params: preset("builtin:comp", "Voice: podcast") },
       { uid: "fx-gate", pluginId: "builtin:gate", name: "Gate", bypass: false, builtin: true, params: preset("builtin:gate", "Voice: home studio") },
       { uid: "fx-lim", pluginId: "builtin:limiter", name: "Limiter", bypass: false, builtin: true, latencyMs: 95 / 48, params: preset("builtin:limiter", "Streaming safe (-1 dB)") }];
+    if (everyFx) mic.plugins = list.map((b, i) => ({ uid: "fx-all" + i, pluginId: b.id, name: b.name, bypass: false, builtin: true, params: preset(b.id, "") }));
     emit("state", st);
   }).catch(() => {});
   return {

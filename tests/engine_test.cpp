@@ -26,6 +26,7 @@ static int failures = 0;
 
 #include "dsp_checks.h"
 #include "voice_checks.h"
+#include "vocal_checks.h"
 
 static var obj(std::initializer_list<std::pair<const char*, var>> kv) {
     auto* o = new juce::DynamicObject();
@@ -68,6 +69,7 @@ int main(int argc, char** argv) {
 
     dspcheck::runAll(failures);
     voicecheck::runAll(failures);
+    vocalcheck::runAll(failures);
     dspcheck::writeReference(juce::File::getCurrentWorkingDirectory().getChildFile("eq_reference.json"));
     juce::File::getCurrentWorkingDirectory().getChildFile("builtins.json").replaceWithText(juce::JSON::toString(jm::fx::describe())); // for UI previews
 
@@ -419,11 +421,7 @@ int main(int argc, char** argv) {
             bool listed = false;
             const var pv = e.view();
             for (auto& pl : *pv["plugins"].getArray()) listed = listed || pl["id"] == "builtin:eq";
-#if JM_HAVE_RNNOISE
-            CHECK(listed && pv["builtins"].size() == 6, "Noise removal, EQ, Gate, De-esser, Compressor and Limiter are offered");
-#else
-            CHECK(listed && pv["builtins"].size() == 5, "EQ, Gate, De-esser, Compressor and Limiter are offered");
-#endif
+            CHECK(listed && pv["builtins"].size() == int(jm::fx::effects().size()) && pv["builtins"].size() >= 30, "every built-in effect (30 or more) is offered");
             const float base = typicalPeak(jm::win::stubMonitorPeak, 400);
             auto eqAdd = cmd(obj({{"cmd", "plugin.add"}, {"channel", "music"}, {"pluginId", "builtin:eq"}}));
             CHECK(bool(eqAdd["ok"]), "add the built-in EQ after Test Gain");

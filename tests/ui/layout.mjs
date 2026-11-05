@@ -28,7 +28,7 @@ const server = http.createServer((req, res) => {
   fs.createReadStream(file).pipe(res);
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
-const base = `http://127.0.0.1:${server.address().port}/index.html?voicefast`; // demo mode; the voice assistant runs 10x faster
+const base = `http://127.0.0.1:${server.address().port}/index.html?voicefast&allfx`; // demo mode: the voice assistant runs 10x faster, and every built-in effect is on the mic
 
 const failures = [];
 const fail = (where, msg) => { failures.push(`${where}: ${msg}`); console.log(`  FAIL ${msg}`); };

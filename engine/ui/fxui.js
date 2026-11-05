@@ -49,12 +49,17 @@ export function createEditor(spec, plugin, ui) {
   };
   function fmt(p, v) {
     if (p.choices && p.choices.length) return p.choices[Math.round(v)] || "";
+    if (/^(a|b)?pan$/.test(p.id)) return Math.abs(v) < 0.5 ? "Centre" : (v < 0 ? "L " : "R ") + Math.round(Math.abs(v));
     if (p.id === "schpf" && v <= 20.5) return "Off";
     if (p.unit === "Hz") return v >= 1000 ? (v / 1000).toFixed(v >= 10000 ? 1 : 2) + " kHz" : Math.round(v) + " Hz";
     if (p.unit === "ms") return (v < 10 ? v.toFixed(1) : Math.round(v)) + " ms";
     if (p.unit === ":1") return v.toFixed(v < 10 ? 1 : 0) + ":1";
     if (p.unit === "%") return Math.round(v) + " %";
     if (p.unit === "dB") return (v > 0 ? "+" : "") + v.toFixed(1) + " dB";
+    if (p.unit === "dB/s") return v.toFixed(v < 10 ? 1 : 0) + " dB/s";
+    if (p.unit === "st") return (v > 0 ? "+" : "") + Math.round(v) + " st";
+    if (p.unit === "cents") return (v > 0 ? "+" : "") + Math.round(v) + " cents";
+    if (p.step === 1) return String(Math.round(v));
     return v.toFixed(2);
   }
   /** Knob / switch / dropdown for one parameter. `id` may be computed (e.g. the selected EQ band). */
@@ -594,7 +599,7 @@ export function createEditor(spec, plugin, ui) {
   }
 
   // ============================================================================ Limiter
-  else {
+  else if (spec.id === "builtin:limiter") {
     const scope = historyScope({ gr: true, lines: () => [{ db: P.ceiling, label: "Ceiling", color: "rgba(242, 85, 90, .8)", dash: [] }] });
     const meters = h("div", { class: "fxmeters" }, meterBar("In", "in"), meterBar("GR", "gr"), meterBar("Out", "out"));
     redrawers.push(scope.paint);
@@ -602,6 +607,27 @@ export function createEditor(spec, plugin, ui) {
       h("div", { class: "dynrow" }, scope.el, meters),
       groups(group("Level", control("drive"), control("ceiling")), group("Timing", control("release"))),
       h("p", { class: "fxhint", text: "Nothing gets past the ceiling. -1 dB leaves room for streaming encoders." }));
+    onMeters = (m) => scope.push(m);
+  }
+
+
+  // ============================================================================ the vocal effects library
+  // One editor for all of them: presets, a live level history, In / (Cut) / Out meters, the effect's
+  // knobs in its own sections, and its tip.
+  else {
+    const scope = historyScope({ gr: !!spec.reduction, lines: () => [] });
+    const meters = h("div", { class: "fxmeters" }, meterBar("In", "in"), spec.reduction ? meterBar("Cut", "gr") : null, meterBar("Out", "out"));
+    redrawers.push(scope.paint);
+    const order = [], cells = {};
+    for (const p of spec.params) {
+      const g = p.group || spec.name;
+      if (!cells[g]) { cells[g] = []; order.push(g); }
+      cells[g].push(control(p.id));
+    }
+    el = h("div", { class: "fxed gen" }, header(),
+      h("div", { class: "dynrow" }, scope.el, meters),
+      groups(...order.map((g) => group(g, ...cells[g]))),
+      spec.hint ? h("p", { class: "fxhint", text: spec.hint }) : null);
     onMeters = (m) => scope.push(m);
   }
 

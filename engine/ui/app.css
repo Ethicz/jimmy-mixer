@@ -1553,3 +1553,7 @@ table tbody tr:hover { background: rgba(255, 255, 255, .03); }
 .htip { padding: 10px 12px; margin-bottom: 8px; border-radius: var(--r); background: var(--s1); border: 1px solid var(--line); }
 .htip b { font-size: 12.5px; }
 .htip p { margin: 4px 0 0; color: var(--text-2); font-size: 12px; line-height: 1.5; }
+
+/* ---- Build 48: vocal effects library ------------------------------------------------------------- */
+.fxed.gen .kslots .fxc.fdd, .fxed.gen .kslots .fxc.fsw { margin-right: 14px; }
+.fxed.gen .kslots .fxc.fdd .k, .fxed.gen .kslots .fxc.fsw .k { margin-right: 8px; }

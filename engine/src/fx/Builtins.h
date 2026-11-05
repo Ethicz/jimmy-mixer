@@ -19,6 +19,7 @@ struct ParamSpec {
     float min = 0, max = 1, def = 0, step = 0; // step 0 = continuous
     bool log = false;                          // drawn and dragged on a log scale (frequencies, Q, times)
     std::vector<std::string> choices;          // non-empty: value is an index into this list
+    std::string group = {};                    // editor section ("" = the effect's main section)
 };
 
 struct PresetSpec {
@@ -30,8 +31,15 @@ struct EffectSpec {
     std::string id, name, category, blurb;
     std::vector<ParamSpec> params;
     std::vector<PresetSpec> presets;
+    std::string hint = {};  // one line of how-to for the editor
+    bool reduction = false; // the editor shows a gain-reduction meter
     int index(const std::string& paramId) const;
 };
+
+/** The vocal effects library (Vocal.cpp). */
+const std::vector<EffectSpec>& vocalEffects();
+class BuiltinProcessor;
+std::unique_ptr<BuiltinProcessor> createVocal(const juce::String& pluginId);
 
 const std::vector<EffectSpec>& effects();
 const EffectSpec* find(const juce::String& pluginId);

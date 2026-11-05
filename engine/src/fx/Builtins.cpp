@@ -200,11 +200,15 @@ int EffectSpec::index(const std::string& paramId) const {
 }
 
 const std::vector<EffectSpec>& effects() {
+    static const std::vector<EffectSpec> all = [] {
 #if JM_HAVE_RNNOISE
-    static const std::vector<EffectSpec> all{makeDenoise(), makeEq(), makeGate(), makeDeEsser(), makeComp(), makeLimiter()};
+        std::vector<EffectSpec> v{makeDenoise(), makeEq(), makeGate(), makeDeEsser(), makeComp(), makeLimiter()};
 #else
-    static const std::vector<EffectSpec> all{makeEq(), makeGate(), makeDeEsser(), makeComp(), makeLimiter()};
+        std::vector<EffectSpec> v{makeEq(), makeGate(), makeDeEsser(), makeComp(), makeLimiter()};
 #endif
+        for (auto& e : vocalEffects()) v.push_back(e);
+        return v;
+    }();
     return all;
 }
 
@@ -244,6 +248,9 @@ juce::var describe() {
         o->setProperty("id", juce::String(e.id));
         o->setProperty("name", juce::String(e.name));
         o->setProperty("blurb", juce::String(e.blurb));
+        o->setProperty("hint", juce::String(e.hint));
+        o->setProperty("reduction", e.reduction);
+        o->setProperty("category", juce::String(e.category));
         juce::Array<juce::var> ps;
         for (auto& p : e.params) {
             auto* po = new juce::DynamicObject();
@@ -258,6 +265,7 @@ juce::var describe() {
             juce::Array<juce::var> ch;
             for (auto& c : p.choices) ch.add(juce::String(c));
             po->setProperty("choices", ch);
+            if (!p.group.empty()) po->setProperty("group", juce::String(p.group));
             ps.add(juce::var(po));
         }
         o->setProperty("params", ps);
@@ -616,7 +624,7 @@ std::unique_ptr<BuiltinProcessor> create(const juce::String& pluginId) {
     if (pluginId == "builtin:deess") return std::make_unique<DeEsserProcessor>();
     if (pluginId == "builtin:comp") return std::make_unique<CompProcessor>();
     if (pluginId == "builtin:limiter") return std::make_unique<LimiterProcessor>();
-    return nullptr;
+    return createVocal(pluginId);
 }
 
 } // namespace jm::fx
