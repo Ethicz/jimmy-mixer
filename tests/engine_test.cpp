@@ -11,6 +11,8 @@
 
 namespace jm::win {
 extern std::atomic<float> stubMonitorPeak, stubStreamPeak, stubSpeakersPeak;
+extern std::atomic<bool> stubCableBroken;
+extern std::atomic<int> stubPhonesOpens, stubCableOpens;
 }
 
 using juce::var;
@@ -114,6 +116,25 @@ int main(int argc, char** argv) {
         std::printf("       monitor peak %.3f, stream peak %.3f\n", mon, str);
         CHECK(mon > 0.4f && mon < 0.6f, "monitor hears both apps (mic is muted there by default)");
         CHECK(str > mon + 0.02f, "stream gets apps + mic (louder than monitor, which has no mic)");
+
+        std::puts("a broken output (a removed device, say)");
+        {
+            const int phones0 = jm::win::stubPhonesOpens.load(), cable0 = jm::win::stubCableOpens.load();
+            jm::win::stubCableBroken = true;
+            pump(9000);
+            CHECK(jm::win::stubPhonesOpens.load() == phones0, "a failing output never restarts Me (no gaps on your headphones)");
+            const int tries = jm::win::stubCableOpens.load() - cable0;
+            std::printf("       cable retried %d time(s) in 9 s\n", tries);
+            CHECK(tries >= 1 && tries <= 2, "the failing output is retried on its own, waiting longer each time");
+            bool told = false;
+            const var hv = e.view();
+            if (auto* evs = hv["health"]["events"].getArray())
+                for (auto& ev : *evs) told = told || ev["text"].toString().contains("stopped");
+            CHECK(told, "the dropout list says which output stopped");
+            jm::win::stubCableBroken = false;
+            CHECK(peakOver(jm::win::stubStreamPeak, 6000) > 0.2f, "the output comes back by itself once it works again");
+            CHECK(jm::win::stubPhonesOpens.load() == phones0, "...and Me was never touched");
+        }
 
         cmd(obj({{"cmd", "channel.mute"}, {"id", "music"}, {"mix", "both"}, {"mute", true}}));
         cmd(obj({{"cmd", "channel.mute"}, {"id", "system"}, {"mix", "both"}, {"mute", true}}));

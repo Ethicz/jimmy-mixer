@@ -17,6 +17,8 @@ static const std::wstring kSpeakers = L"{0.0.0.00000000}.{eeee}";
 static const std::wstring kMulti = L"{0.0.1.00000000}.{ffff}"; // a 6-channel "multitrack" input
 
 std::atomic<float> stubMonitorPeak{0}, stubStreamPeak{0}, stubSpeakersPeak{0};
+std::atomic<bool> stubCableBroken{false}; // tests: the cable output fails like a removed device
+std::atomic<int> stubPhonesOpens{0}, stubCableOpens{0};
 
 ComScope::ComScope() { ok = true; }
 ComScope::~ComScope() {}
@@ -109,6 +111,8 @@ void CaptureStream::run() {
 }
 
 RenderStream::RenderStream(std::wstring i, Source s, uint32_t ms) : id(std::move(i)), source(std::move(s)), bufferMs(ms) {
+    if (id == kPhones) ++stubPhonesOpens;
+    if (id == kCable) ++stubCableOpens;
     thread = std::thread([this] { run(); });
 }
 std::unique_ptr<RenderStream> RenderStream::open(const std::wstring& id, Source s, uint32_t ms) { return std::unique_ptr<RenderStream>(new RenderStream(id, std::move(s), ms)); }
@@ -121,6 +125,11 @@ void RenderStream::run() {
     float buf[480 * 2];
     auto next = std::chrono::steady_clock::now();
     while (!quit) {
+        if (id == kCable && stubCableBroken) {
+            err = "Device not found";
+            state = 2;
+            return;
+        }
         source(buf, 480);
         float pk = 0;
         for (float v : buf) pk = std::max(pk, std::abs(v));

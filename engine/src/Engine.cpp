@@ -446,11 +446,36 @@ void Engine::closeOutputs() {
     outs.clear();
     core.releaseAllTaps();
     monitorOut.reset();
-    if (nullClock) {
-        nullClockQuit = true;
-        nullClock->join();
-        nullClock.reset();
+    stopNullClock();
+}
+
+void Engine::stopNullClock() {
+    if (!nullClock) return;
+    nullClockQuit = true;
+    nullClock->join();
+    nullClock.reset();
+}
+
+/** (Re)opens one mix output on its own: nothing else that is playing is touched. */
+void Engine::openOneOutput(OutDev& o) {
+    if (!(o.tap = core.claimTap(o.mix, sourceTarget()))) {
+        o.error = "Too many outputs.";
+        return;
     }
+    OutputTap* tap = o.tap;
+    static const uint32_t bufMs[] = {10, 20, 40};
+    o.stream = win::RenderStream::open(w(o.id), [tap](float* out, uint32_t n) { tap->reader.pull(out, n); }, bufMs[juce::jlimit(0, 2, model.latency)]);
+}
+
+/** Brings Me back after its device failed, without touching the other outputs. */
+void Engine::reopenMonitor() {
+    const String mon = model.monitor.isNotEmpty() ? model.monitor : s(win::defaultDevice(false));
+    if (mon.isEmpty() || mon == model.sink) return; // the null clock keeps running
+    static const uint32_t bufMs[] = {10, 20, 40};
+    stopNullClock(); // only one thing may drive the mixer at a time
+    monitorDevUsed = mon;
+    monitorErr = {};
+    monitorOut = win::RenderStream::open(w(mon), [this](float* o, uint32_t n) { core.render(o, n); }, bufMs[juce::jlimit(0, 2, model.latency)]);
 }
 
 void Engine::startNullClock() {
@@ -494,11 +519,9 @@ void Engine::openOutputs() {
         o.id = id;
         if (id == model.sink) o.error = "This is the device apps play into, so it can't be an output.";
         else if (used.contains(id)) o.error = "This device already plays another mix.";
-        else if (!(o.tap = core.claimTap(mix, sourceTarget()))) o.error = "Too many outputs.";
         else {
-            OutputTap* tap = o.tap;
-            o.stream = win::RenderStream::open(w(id), [tap](float* out, uint32_t n) { tap->reader.pull(out, n); }, ms);
-            used.add(id);
+            openOneOutput(o);
+            if (o.stream) used.add(id);
         }
         outs.push_back(std::move(o));
     };
@@ -506,7 +529,8 @@ void Engine::openOutputs() {
         if (m == Stream && model.stream.isNotEmpty()) add(m, model.stream);
         for (auto& id : model.mixes[m].outputs) add(m, id);
     }
-    outputsRetryAt = 0;
+    monitorRetryAt = 0;
+    monitorBackoff = 3000;
 }
 
 void Engine::pollSessions() {
@@ -649,26 +673,43 @@ void Engine::checkStreams() {
             any = true;
         }
     }
-    const bool monFailed = monitorOut && monitorOut->failed();
-    bool outFailed = false;
-    for (auto& o : outs)
+    // Outputs are retried one at a time, waiting longer after each failure. Reopening everything here
+    // used to restart Me too, so one broken output (a removed device, say) made a gap every few seconds.
+    if (monitorOut && monitorOut->failed()) {
+        monitorErr = String(monitorOut->error());
+        monitorOut.reset(); // keep audio moving while we wait for the device to come back
+        startNullClock();
+        if (monitorBackoff == 3000) dropout("output", "Your headphones (Me) stopped: " + monitorErr + ".");
+        monitorRetryAt = now + monitorBackoff;
+        monitorBackoff = std::min<uint32_t>(monitorBackoff * 2, 60000);
+        any = true;
+    } else if (!monitorOut && monitorRetryAt && now >= monitorRetryAt) {
+        monitorRetryAt = 0;
+        reopenMonitor();
+        any = true;
+    } else if (monitorOut && monitorOut->running() && monitorBackoff != 3000 && monitorRetryAt == 0) {
+        monitorBackoff = 3000;
+    }
+    for (auto& o : outs) {
         if (o.stream && o.stream->failed()) {
             o.error = String(o.stream->error());
             o.stream.reset();
             core.releaseTap(o.tap);
             o.tap = nullptr;
-            outFailed = true;
+            if (o.backoff == 3000) dropout("output", s(win::deviceName(w(o.id))) + " stopped: " + o.error + ". Your other outputs keep playing.");
+            o.retryAt = now + o.backoff;
+            o.backoff = std::min<uint32_t>(o.backoff * 2, 60000);
+            any = true;
+        } else if (!o.stream && o.retryAt && now >= o.retryAt) {
+            o.retryAt = 0;
+            openOneOutput(o);
+            any = true;
+        } else if (o.stream && o.stream->running() && o.error.isNotEmpty()) {
+            o.error = {};
+            o.backoff = 3000;
+            any = true;
         }
-    if (monFailed || outFailed) {
-        if (monFailed) {
-            monitorErr = String(monitorOut->error());
-            monitorOut.reset(); // keep audio moving while we wait for the device to come back
-            startNullClock();
-        }
-        outputsRetryAt = now + 3000;
-        any = true;
     }
-    if (outputsRetryAt && now >= outputsRetryAt) openOutputs();
     if (any) stateQueued = true;
 }
 
@@ -734,6 +775,9 @@ void Engine::timerCallback() {
     if (devicesChanged.exchange(false)) {
         if (model.monitor.isEmpty() && monitorDevUsed != s(win::defaultDevice(false))) openOutputs(); // "default" moved
         for (auto& [key, e] : sources) e.retryAt = 0;
+        for (auto& o : outs) // a device came or went: retry failed outputs now
+            if (!o.stream && o.retryAt) o.retryAt = now;
+        if (!monitorOut && monitorRetryAt) monitorRetryAt = now;
         stateQueued = true;
     }
     if (dirty) {

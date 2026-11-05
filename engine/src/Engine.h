@@ -152,13 +152,17 @@ private:
         OutputTap* tap = nullptr;
         std::unique_ptr<win::RenderStream> stream;
         juce::String error;
+        uint32_t retryAt = 0, backoff = 3000; // after a failure: when to try this one output again
     };
     std::vector<OutDev> outs;
     juce::String monitorErr, monitorDevUsed;
     juce::String outputError(int mix, const juce::String& id) const;
     std::unique_ptr<std::thread> nullClock;
     std::atomic<bool> nullClockQuit{false};
-    uint32_t outputsRetryAt = 0;
+    uint32_t monitorRetryAt = 0, monitorBackoff = 3000;
+    void openOneOutput(OutDev& o);
+    void reopenMonitor();
+    void stopNullClock();
     std::unique_ptr<win::DeviceWatcher> watcher;
     std::atomic<bool> devicesChanged{false};
 
