@@ -501,8 +501,7 @@ export function createEditor(spec, plugin, ui) {
     const bandPanel = h("div", { class: "bandpanel" },
       h("div", { class: "bandtop" }, switcher, h("span", { class: "grow" }), shapeSeg, slopeWrap),
       groups(group("Band", control(bandId("freq"), "Frequency", bandColor), gainRow, qRow), group("Output", control("output", "Level"))));
-    el = h("div", { class: "fxed eq" }, header(), graph.box, bandPanel,
-      h("p", { class: "fxhint", text: "Drag a point for frequency and gain, scroll for width. Double-click to add or remove a band. Shift for fine moves." }));
+    el = h("div", { class: "fxed eq" }, header(), graph.box, bandPanel);
     let shown = null;
     onMeters = (m) => {
       if (m.spec) {
@@ -568,8 +567,7 @@ export function createEditor(spec, plugin, ui) {
     el = h("div", { class: "fxed dyn" }, header(state),
       comp ? h("div", { class: "fxopts" }, cells.auto) : null,
       h("div", { class: "dynrow" }, scope.el, h("div", { class: "curvecol" }, curve.box), h("div", { class: "fxmeters" }, grBar)),
-      knobs,
-      h("p", { class: "fxhint", text: comp ? "The history shows input, output and how much is being turned down. The dot rides the curve at your current level." : "Shaded spans are where the gate was closed. It opens above the solid line and closes below the dotted one." }));
+      knobs);
     onMeters = (m) => { scope.push(m); curve.paint(); };
   }
 
@@ -580,8 +578,7 @@ export function createEditor(spec, plugin, ui) {
     redrawers.push(scope.paint);
     el = h("div", { class: "fxed lim dn" }, header(h("span", { class: "fxnote", text: "30 ms delay" })),
       h("div", { class: "dynrow" }, scope.el, meters),
-      groups(group("Cleanup", control("amount")), group("Between words", control("vad")), group("Output", control("output"))),
-      h("p", { class: "fxhint", text: "Shaded spans are where no voice was heard. Strength blends cleaned and original sound. Voice gate turns everything else down 20 dB more; leave it at 0 unless the room is loud. Put this first in the chain." }));
+      groups(group("Cleanup", control("amount")), group("Between words", control("vad")), group("Output", control("output"))));
     onMeters = (m) => scope.push(m);
   }
 
@@ -593,8 +590,7 @@ export function createEditor(spec, plugin, ui) {
     el = h("div", { class: "fxed lim de" }, header(),
       h("div", { class: "fxopts" }, control("mode"), control("listen")),
       h("div", { class: "dynrow" }, scope.el, meters),
-      groups(group("S sounds", control("freq"), control("thresh")), group("Amount", control("range"))),
-      h("p", { class: "fxhint", text: "Turn on Listen to S sounds and move Frequency until you hear mostly the hiss of your S. Then lower Threshold until the Cut meter moves only on S and T sounds. Put this after EQ and before the Compressor." }));
+      groups(group("S sounds", control("freq"), control("thresh")), group("Amount", control("range"))));
     onMeters = (m) => scope.push(m);
   }
 
@@ -603,10 +599,9 @@ export function createEditor(spec, plugin, ui) {
     const scope = historyScope({ gr: true, lines: () => [{ db: P.ceiling, label: "Ceiling", color: "rgba(242, 85, 90, .8)", dash: [] }] });
     const meters = h("div", { class: "fxmeters" }, meterBar("In", "in"), meterBar("GR", "gr"), meterBar("Out", "out"));
     redrawers.push(scope.paint);
-    el = h("div", { class: "fxed lim" }, header(h("span", { class: "fxnote", text: "2 ms look-ahead" })),
+    el = h("div", { class: "fxed lim" }, header(),
       h("div", { class: "dynrow" }, scope.el, meters),
-      groups(group("Level", control("drive"), control("ceiling")), group("Timing", control("release"))),
-      h("p", { class: "fxhint", text: "Nothing gets past the ceiling. -1 dB leaves room for streaming encoders." }));
+      groups(group("Level", control("drive"), control("ceiling")), group("Timing", control("release"))));
     onMeters = (m) => scope.push(m);
   }
 
@@ -626,8 +621,7 @@ export function createEditor(spec, plugin, ui) {
     }
     el = h("div", { class: "fxed gen" }, header(),
       h("div", { class: "dynrow" }, scope.el, meters),
-      groups(...order.map((g) => group(g, ...cells[g]))),
-      spec.hint ? h("p", { class: "fxhint", text: spec.hint }) : null);
+      groups(...order.map((g) => group(g, ...cells[g]))));
     onMeters = (m) => scope.push(m);
   }
 

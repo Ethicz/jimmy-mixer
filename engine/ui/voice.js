@@ -75,17 +75,11 @@ export function voiceAssistant(ui) {
   function drawSetup() {
     const c = ui.channel(st.channel);
     show(h("h2", { text: "Voice assistant" }),
-      h("p", { class: "lead", text: `Record about 30 seconds of yourself talking. Jimmy Mixer will set your level and build an effects chain for ${c ? c.name : "this mic"}. The recording stays on this PC and is deleted when you close this window.` }),
-      h("div", { class: "va-step" }, h("span", { class: "va-num", text: "1" }), h("b", { text: "Pick the sound you want" })),
+      h("div", { class: "va-step" }, h("b", { text: "Sound" })),
       vibePicker(() => drawSetup()),
-      h("div", { class: "va-step" }, h("span", { class: "va-num", text: "2" }), h("b", { text: "What kind of mic is it?" })),
-      h("div", { class: "va-row" }, micPicker(() => {}), h("span", { class: "va-hint", text: "It fine-tunes the tone a little. Not sure is fine." })),
-      h("div", { class: "va-step" }, h("span", { class: "va-num", text: "3" }), h("b", { text: "Get ready" })),
-      h("ul", { class: "va-tips" },
-        h("li", { text: "Sit where and how you normally do, the same distance from the mic." }),
-        h("li", { text: `When it starts, stay quiet for ${QUIET_SECONDS} seconds so it can hear your room.` }),
-        h("li", { text: "Then read the lines on screen at your normal volume. Include one loud line." })),
-      ui.actions(button("Cancel", ui.closeModal, { appearance: "secondary" }), button("Start recording", startRecording, { appearance: "primary", ic: "record" })));
+      h("div", { class: "va-step" }, h("b", { text: "Mic" })),
+      h("div", { class: "va-row" }, micPicker(() => {})),
+      ui.actions(button("Cancel", ui.closeModal, { appearance: "secondary" }), button("Record", startRecording, { appearance: "primary", ic: "record" })));
   }
 
   async function startRecording() {
@@ -143,7 +137,7 @@ export function voiceAssistant(ui) {
       if (phase === "quiet") rec.cue.replaceChildren(h("div", { class: "va-big", text: "Stay quiet for a moment" }), h("p", { text: "Measuring the sound of your room." }));
       else if (phase === "read") rec.cue.replaceChildren(h("div", { class: "va-big", text: "Now read this out loud" }),
         h("div", { class: "va-script" }, ...SCRIPT.map((t) => h("p", { text: t })), h("p", { class: "loud", text: "Then say this one loudly: Let's go, that was amazing!" })));
-      else rec.cue.replaceChildren(h("div", { class: "va-big", text: "Keep talking naturally" }), h("p", { text: "Tell it about your day, or what you're streaming next. Talk like you do on stream until the bar fills up." }));
+      else rec.cue.replaceChildren(h("div", { class: "va-big", text: "Keep talking naturally" }), h("p", { text: "Now just talk like you do on stream." }));
     }
     // meter: fast rise, slow fall, 1.5 s peak hold
     const db = dbOf(s.level || 0);
@@ -153,14 +147,14 @@ export function voiceAssistant(ui) {
     rec.meterFill.style.width = pos(rec.shown) + "%";
     rec.meterPeak.style.left = pos(rec.peak) + "%";
     if (secs >= QUIET_SECONDS + 1)
-      rec.meterNote.textContent = rec.peak > -1 ? "That hit the top. Turn the mic gain on your Duo down a little." : rec.peak < -40 ? "Very quiet. Lean in, or turn the mic gain on your Duo up." : "";
+      rec.meterNote.textContent = rec.peak > -1 ? "Too loud. Turn your mic gain down a little." : rec.peak < -40 ? "Too quiet. Turn your mic gain up." : "";
   }
 
   // ---------------------------------------------------------------------------------------- working
   function drawWorking() {
     show(h("h2", { text: "Voice assistant" }),
       h("div", { class: "va-working" }, h("div", { class: "va-spin", "aria-hidden": "true" }), h("b", { text: "Listening to your voice" }),
-        h("p", { text: "Measuring your level, room, pitch and tone, then trying each effect on your recording." })),
+        h("p", { text: "Listening..." })),
       ui.actions(button("Cancel", ui.closeModal, { appearance: "secondary" })));
   }
   function waitForResult() {
@@ -235,7 +229,7 @@ export function voiceAssistant(ui) {
         h("section", { class: "va-col" }, h("h4", { text: `Suggested for ${VIBES.find((v) => v.id === st.vibe).name}` }), chain, busy)),
       h("div", { class: "va-play" },
         h("div", { class: "va-pbtns" }, playBefore, playAfter, stopBtn), bar, ptime,
-        h("p", { class: "va-hint", text: "Plays on your Me output only, never on stream. Before is matched in loudness, so you hear the difference in sound, not volume." })),
+        h("p", { class: "va-hint", text: "Plays on Me only." })),
       ui.actions(
         button("Record again", () => { call({ cmd: "voice.play", which: "stop" }); st.step = "setup"; drawSetup(); }, { appearance: "subtle", ic: "record" }),
         h("span", { class: "grow" }),

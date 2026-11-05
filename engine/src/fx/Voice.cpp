@@ -446,11 +446,11 @@ Suggestion suggest(const Clip& c, const Measure& m, Vibe vibe, Mic mic, const st
     s.trimDb = std::clamp(round05(trim), -24.0, 24.0);
     const double snr = m.speechDb - m.noiseDb;
     if (m.clipPct > 0.02 || m.peakDb > -0.3)
-        s.advice.push_back({"clipping", "Your loudest moment hit the top before it reached Jimmy Mixer, and software can't undo that. Turn the mic gain on your Duo down a little, then record again."});
+        s.advice.push_back({"clipping", "Your loudest moment clipped before it reached Jimmy Mixer. Turn your mic gain down a little and record again."});
     if (kTargetSpeechDb - m.speechDb > 18)
-        s.advice.push_back({"quiet", "Your mic is coming in very quiet, so Jimmy Mixer has to boost it a lot, and that raises the hiss too. Turn the mic gain on your Duo up until your normal talking reaches about halfway up its level meter, then record again."});
+        s.advice.push_back({"quiet", "Your mic is very quiet, so boosting it adds hiss. Turn your mic gain up until normal talking reaches about halfway on its meter, then record again."});
     else if (m.speechDb > -8)
-        s.advice.push_back({"hot", "Your mic is coming in very hot. Turn the mic gain on your Duo down a little so you have room for laughs and shouts."});
+        s.advice.push_back({"hot", "Your mic is very hot. Turn your mic gain down a little to leave room for shouts."});
     if (snr < 25)
         s.advice.push_back({"noisy", "The room is loud compared with your voice. Moving closer to the mic (about a fist away) helps more than any effect can."});
     if (m.seconds < 15) s.advice.push_back({"short", "Longer recordings give better results. About 30 seconds is ideal."});

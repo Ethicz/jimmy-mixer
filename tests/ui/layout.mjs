@@ -79,7 +79,7 @@ try {
     for (const name of names) {
       const where = `${tag} ${name} editor`;
       const row = page.locator("#inspector .ins.builtin", { hasText: name }).first();
-      if (!(await row.evaluate((el) => el.classList.contains("open")))) await row.click();
+      if (!(await row.evaluate((el) => el.classList.contains("open")))) await row.locator(".n").click();
       await page.waitForSelector("#inspector .edrow .fxed");
       await page.waitForTimeout(250);
       const m = await page.evaluate(() => {
@@ -121,7 +121,7 @@ try {
       await page.waitForSelector(".va-vibe");
       await inModal("set up");
       await fits("voice assistant set up");
-      await page.locator(".modal fluent-button", { hasText: "Start recording" }).click();
+      await page.locator(".modal fluent-button", { hasText: "Record" }).click();
       await page.waitForSelector(".va-meter");
       await page.waitForTimeout(800);
       await inModal("recording");

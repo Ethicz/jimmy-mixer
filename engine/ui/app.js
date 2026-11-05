@@ -514,19 +514,19 @@ function renderStatus() {
 // ---- dropout monitor (status bar) -----------------------------------------------------------------
 function healthButton() {
   const n = (S.health && S.health.dropouts) || 0;
-  return h("button", { class: "health" + (n ? " bad" : ""), onclick: openHealth, title: n ? "Audio dropouts: click for what happened" : "No audio dropouts since Jimmy Mixer started" },
+  return h("button", { class: "health" + (n ? " bad" : ""), onclick: openHealth, title: "Audio dropouts" },
     h("i", { class: "hdot" }), n ? `${n} dropout${n === 1 ? "" : "s"}` : "No dropouts");
 }
 const HEALTH_TIPS = {
-  output: "The mixer ran late, so there was nothing to play. Set Latency to Safe in Settings, Audio. If it keeps happening, close other heavy apps or check for driver updates (graphics, network, USB).",
-  effects: "One channel's effects took too long. Bypass effects on that channel one at a time to find a heavy one. Built-in effects are light; third-party plugins vary a lot.",
-  input: "The mic device delivered audio late. Use a USB port directly on the PC (not a hub), and turn off USB power saving for it in Windows.",
+  output: "Set Latency to Safe in Settings, Audio.",
+  effects: "Bypass that channel's effects one at a time to find the heavy one.",
+  input: "Plug the mic into a USB port on the PC itself, not a hub.",
 };
 function openHealth() {
   const hl = S.health || { dropouts: 0, events: [] };
   const kinds = [...new Set(hl.events.map((e) => e.kind))];
   modal(h("h2", { text: "Audio dropouts" }),
-    h("p", { class: "lead", text: hl.dropouts ? "Every gap in the sound since Jimmy Mixer started, newest first, and what caused it." : "No gaps in the sound since Jimmy Mixer started. If you hear one, it will show up here with its cause." }),
+    hl.dropouts ? null : h("p", { class: "lead", text: "None since Jimmy Mixer started." }),
     hl.events.length ? h("ol", { class: "hlist" }, ...hl.events.map((e) => h("li", {}, h("span", { class: "ht", text: e.time }), h("span", { class: "hk " + e.kind, text: { output: "Output", effects: "Effects", input: "Input" }[e.kind] || "Audio" }), h("span", { text: e.text })))) : null,
     ...kinds.map((k) => HEALTH_TIPS[k] ? h("div", { class: "htip" }, h("b", { text: { output: "Output ran dry", effects: "Effects were late", input: "Input ran dry" }[k] }), h("p", { text: HEALTH_TIPS[k] })) : null),
     actions(button("Clear", () => jm("health.clear").then(() => closeModal()), { appearance: "secondary", disabled: !hl.dropouts }), button("Close", closeModal, { appearance: "primary" })));
@@ -704,7 +704,7 @@ function mixerView() {
             ? h("button", { class: "mapps", "aria-haspopup": "dialog", "aria-expanded": String(!!(appsPop && appsPop.id === c.id)), title: playing.length ? `Playing: ${playing.map((a) => a.name).join(", ")}\nClick for all apps on ${c.name}` : `Apps on ${c.name}`, "aria-label": `Show the apps in ${c.name}`, onclick: (e) => openAppsPop(e, c) },
                 ...playing.slice(0, 3).map((a) => appIcon(a.exe)), h("span", { text: sub || "No apps" }), icon("chev"))
             : voiceOn(c)
-              ? h("button", { class: "vbadge", title: `Voice FX: ${voiceNames()[voiceOn(c)]} is on. Click to change or turn it off.`, onclick: () => { voiceChannel = c.id; togglePanel({ kind: "voice" }, true); } }, icon(VOICE_ICONS[voiceOn(c)] || "masks"), h("span", { text: voiceNames()[voiceOn(c)] }))
+              ? h("button", { class: "vbadge", title: `Voice FX: ${voiceNames()[voiceOn(c)]}`, onclick: () => { voiceChannel = c.id; togglePanel({ kind: "voice" }, true); } }, icon(VOICE_ICONS[voiceOn(c)] || "masks"), h("span", { text: voiceNames()[voiceOn(c)] }))
               : h("small", { class: c.status !== "ok" && (c.kind === "input" || c.kind === "loopback") ? "bad" : "", text: sub, title: c.status !== "ok" ? c.status : deviceName(c.kind === "input" ? "capture" : "render", c.device) || "" }))),
       h("button", { class: "mall" + (allMuted ? " on" : ""), "data-muteall": c.id, title: allMuted ? `Unmute ${c.name} everywhere` : `Mute ${c.name} everywhere`, "aria-label": `Mute ${c.name} everywhere`, "aria-pressed": String(allMuted),
         onclick: () => jm("channel.mute", { id: c.id, mix: "all", mute: !mxs.every((mx) => lv(S.model.channels.find((x) => x.id === c.id) || c, mx.id).mute) }) }, icon(allMuted ? "muted" : "speaker")));
@@ -742,7 +742,7 @@ function mixerView() {
       h("div", { class: "lcol" + (L.mute ? " off" : "") }, f.readout, f.el,
         h("button", { class: "lmute", "data-mute": key, title: `Mute ${mx.name} output`, "aria-label": `Mute ${mx.name} output`, onclick: () => jm("master.mute", { mix: mx.id }) }, icon(L.mute ? "muted" : "speaker")))));
   }
-  if (mxs.length < 5) outs.append(h("button", { class: "maddmix", onclick: addMixDialog, title: "Add a mix, like one for Discord without music, or a VOD track" }, icon("plus"), h("span", { text: "Add mix" })));
+  if (mxs.length < 5) outs.append(h("button", { class: "maddmix", onclick: addMixDialog, title: "Add a mix" }, icon("plus"), h("span", { text: "Add mix" })));
   // The mixes live in a drawer on the right. Closed, a slim bar keeps each mix's meter and mute in view.
   const pinned = !!drawer.pinned;
   const rail = h("div", { class: "mrail" },
@@ -940,7 +940,6 @@ function addMixDialog() {
     if (r.ok) { closeModal(); toast("Mix added. Pick a device for it in Outputs."); }
   };
   modal(h("h2", { text: "Add a mix" }),
-    h("p", { class: "lead", text: "A separate mix with its own level for every channel. For example a Chat mix for Discord without your music, or a VOD mix that leaves out copyrighted songs. It starts as a copy of your Stream mix." }),
     field("Name", "", name), field("Icon", "", icons),
     actions(button("Cancel", closeModal), button("Add mix", submit, { appearance: "primary" })));
   setTimeout(() => name.focus(), 50);
@@ -1045,11 +1044,10 @@ function renderVoicePanel(box) {
   const grid = h("div", { class: "vfxgrid", role: "group", "aria-label": "Voices" });
   VOICE_IDS.forEach((id, i) => {
     if (i === 0) return;
-    grid.append(h("button", { class: "vfxtile" + (on === i ? " on" : ""), "aria-pressed": String(on === i), "data-voice": id, title: on === i ? `${names[i]} is on. Click to go back to your voice.` : `Switch to ${names[i]}`, onclick: () => pick(id) },
+    grid.append(h("button", { class: "vfxtile" + (on === i ? " on" : ""), "aria-pressed": String(on === i), "data-voice": id, title: names[i], onclick: () => pick(id) },
       h("span", { class: "vfxic" }, icon(VOICE_ICONS[i] || "masks")), h("span", { class: "vfxname", text: names[i] || id })));
   });
-  body.append(grid,
-    h("p", { class: "fxhint", text: "Click a voice to switch instantly; click it again for your normal voice. The voice changer sits at the end of " + c.name + "'s effects, so your other effects stay as they are. Put voices on Stream Deck keys with the Voice FX action." }));
+  body.append(grid);
   keepFocus(box, () => box.replaceChildren(head, body));
 }
 
@@ -1082,7 +1080,6 @@ function renderAppsPanel(box) {
     body.append(h("div", { class: "psec", text: `Not running (${assigned.length})` }));
     for (const [exe, ch] of assigned) body.append(row(exe, exe.replace(/\.exe$/, ""), false, ch, false));
   }
-  body.append(h("div", { class: "pfoot", text: "Apps without a channel play on System. Drag an app onto a channel, or pick one here." }));
   keepFocus(box, () => box.replaceChildren(h("div", { class: "ph" }, h("span", { class: "t", text: "Apps" }), h("span", { class: "grow" }), iconButton("x", "Close", closePanel)), body));
 }
 
@@ -1136,11 +1133,10 @@ function renderChannelPanel(box) {
     device ? field("Device", c.status && c.status !== "ok" ? c.status : "", device) : null,
     c.kind === "input" ? hwChannelPicker(c) : null,
     h("div", { class: "inputline flat" }, h("span", { class: "k", text: "Level" }), h("div", { class: "meter" }, meterEl(c.id + ":in", true))),
-    h("div", { class: "field trimrow" }, trimKnob(c, 52), h("div", { class: "hint", text: "Trim boosts or cuts the signal before the effects. Drag, scroll, or double-click to reset." })),
-    field("Channels", c.kind === "input" ? "Left only or Right only fixes a mic that only comes out of one side." : "Mono helps when one side is much louder than the other.", dropdown(MODES, c.channels || "stereo", (v) => jm("channel.update", { id: c.id, channels: v }), { label: "Channels", cls: "wide" })),
+    h("div", { class: "field trimrow" }, trimKnob(c, 52)),
+    field("Channels", "", dropdown(MODES, c.channels || "stereo", (v) => jm("channel.update", { id: c.id, channels: v }), { label: "Channels", cls: "wide" })),
     h("div", { class: "field" }, h("div", { class: "row-flex spread" }, h("label", { text: "Invert phase" }),
-      fswitch(!!c.invert, (on) => jm("channel.update", { id: c.id, invert: on }), "Invert phase")),
-      h("div", { class: "hint", text: "Flips the waveform. Use it when two mics on the same source sound thin together." }))));
+      fswitch(!!c.invert, (on) => jm("channel.update", { id: c.id, invert: on }), "Invert phase")))));
 
   // Sends
   body.append(sec("Sends to",
@@ -1164,7 +1160,7 @@ function renderChannelPanel(box) {
     const idle = c.kind === "apps" ? c.apps.filter((e) => !myApps.some((a) => a.exe === e)).map((e) => e.replace(/\.exe$/, "")) : [];
     body.append(sec("Apps",
       names.length || idle.length ? h("div", { class: "chips" }, ...names.map((n) => h("span", { class: "chip", text: n })), ...idle.map((n) => h("span", { class: "chip idle", text: n, title: "Not running" })))
-        : h("div", { class: "hint", text: c.kind === "system" ? "Nothing is playing on System right now." : "No apps yet. Drag one onto this channel." }),
+        : h("div", { class: "hint", text: c.kind === "system" ? "Nothing playing" : "No apps yet" }),
       h("div", { class: "row-flex" }, button("Manage apps", openApps, { appearance: "subtle", ic: "apps" }))));
   }
 
@@ -1209,7 +1205,7 @@ function renderFxPanel(box) {
     iconButton("paste", pasteFrom ? `Paste effects from ${pasteFrom.name}` : "Paste effects (copy them from another channel first)", (e) => pasteMenu(e, c, pasteFrom), { disabled: !pasteFrom }),
     h("span", { class: "grow" }),
     total ? h("span", { class: "note", text: `${total.toFixed(1)} ms` }) : null,
-    c.kind === "input" ? button("Voice assistant", () => openVoice(c.id), { appearance: "subtle", ic: "wand", title: "Record yourself and get a suggested level and effects" }) : null);
+    c.kind === "input" ? button("Voice assistant", () => openVoice(c.id), { appearance: "subtle", ic: "wand" }) : null);
   const body = h("div", { class: "pbody" });
   if (c.fxCrashed) {
     const culprit = c.plugins.find((p) => p.uid === c.fxCulprit);
@@ -1228,8 +1224,7 @@ function renderFxPanel(box) {
   const addFx = () => { picking = !picking || insertAt !== null; insertAt = null; panelSig = ""; renderPanel(); };
   list.append(c.plugins.length
     ? h("li", { class: "ins empty" }, h("span", { class: "n", text: String(c.plugins.length + 1) }), button("Add effect", addFx, { appearance: "subtle", ic: "plus" }))
-    : h("li", { class: "fxnone" }, icon("fxwave"), h("b", { text: `No effects on ${c.name} yet` }),
-        h("span", { text: c.kind === "input" ? "Let the voice assistant listen to you and build a chain, or add effects yourself." : "Add an EQ or a Limiter to shape and tame this channel." }),
+    : h("li", { class: "fxnone" }, icon("fxwave"), h("b", { text: "No effects yet" }),
         c.kind === "input"
           ? h("div", { class: "fxnonebtns" }, button("Voice assistant", () => openVoice(c.id), { appearance: "primary", ic: "wand" }), button("Add effect", addFx, { appearance: "secondary", ic: "plus" }))
           : button("Add effect", addFx, { appearance: "primary", ic: "plus" })));
@@ -1264,7 +1259,8 @@ function insertRow(c, p, i) {
   name.addEventListener("dblclick", (e) => { e.stopPropagation(); inlineRename(name, p.name, (v) => jm("plugin.rename", { uid: p.uid, newName: v })); });
   const vendor = S.plugins.find((x) => x.id === p.pluginId)?.vendor || "";
   const spec = p.builtin ? builtinSpec(p.pluginId) : null;
-  const meta = p.error ? h("small", { class: "err", text: p.error, title: p.error }) : h("small", { text: spec ? spec.blurb : [vendor, p.mono ? "mono" : ""].filter(Boolean).join(", ") });
+  const sub = [spec ? "" : vendor, p.mono ? "mono" : ""].filter(Boolean).join(", ");
+  const meta = p.error ? h("small", { class: "err", text: p.error, title: p.error }) : sub ? h("small", { text: sub }) : null;
   const toggleEditor = () => { fxOpen = fxOpen === p.uid ? null : p.uid; panelSig = ""; renderPanel(); };
   const nameBox = h("div", { class: "nm", draggable: "true" }, name, meta);
   const row = h("li", { class: "ins" + (p.bypass ? " off" : "") },
@@ -1565,7 +1561,7 @@ function renderSettings() {
     ...SETTINGS_PAGES.map((p) => h("button", { class: "stab" + (p.id === settingsTab ? " on" : ""), "aria-current": p.id === settingsTab ? "page" : null,
       onclick: () => { settingsTab = p.id; pref.set("settingsTab", p.id); renderSettings(); } }, icon(p.ic), h("span", { text: p.name }))));
   const body = h("div", { class: "spage", "data-tab": settingsTab },
-    h("header", { class: "shead" }, h("div", {}, h("h3", { text: page.name }), page.lead ? h("p", { text: page.lead }) : null),
+    h("header", { class: "shead" }, h("div", {}, h("h3", { text: page.name }), null),
       iconButton("x", "Close settings", closeModal)),
     h("div", { class: "sbody" }, ...settingsPage(settingsTab)));
   modal(h("div", { class: "swin" }, nav, body));
@@ -1652,7 +1648,7 @@ function hwChannelPicker(c) {
     h("div", { class: "row-flex" }, button("Find my mic", () => {
       bars.classList.remove("hidden");
       probeView = { device: c.device, channel: c.id, bars: [], el: bars, n };
-      bars.replaceChildren(h("div", { class: "hint", text: "Talk now. The bar that jumps is your mic: click it." }),
+      bars.replaceChildren(h("div", { class: "hint", text: "Talk, then click the bar that moves." }),
         ...Array.from({ length: n }, (_, i) => {
           const fill = h("i");
           const b = h("button", { class: "pbar", title: `Use channel ${i + 1}`, onclick: () => { jm("channel.update", { id: c.id, inputs: String(i + 1) }); jm("input.probe", { device: "" }); probeView = null; } }, h("span", { text: String(i + 1) }), h("div", { class: "pm" }, fill));
@@ -1661,7 +1657,6 @@ function hwChannelPicker(c) {
         }));
       jm("input.probe", { device: c.device });
     }, { ic: "mic" })),
-    h("div", { class: "hint", text: "Your device sends " + n + " channels. Pick the one your mic is on so nothing else leaks into this channel." }),
     bars);
   return box;
 }
@@ -1674,8 +1669,8 @@ function onProbe(d) {
 var ctl = null; // { log, learn: null | msg, waiting, session: { added } | null, edit: { index, map } | null, hit, sig } (var: closeModal reads it and is declared earlier)
 const ACTIONS = [["level", "Volume (fader or knob)"], ["mute", "Mute"], ["preset", "Apply preset"], ["fx", "Effects on/off"], ["switch", "Output switch"]];
 const ctlName = (m) => {
-  if (m.type === "usb") return `Fader (Duo channel ${m.number})`;
-  if (m.type === "usbmute") return `Mute button (Duo channel ${m.number})`;
+  if (m.type === "usb") return `Fader (USB channel ${m.number})`;
+  if (m.type === "usbmute") return `Mute button (USB channel ${m.number})`;
   if (m.type === "axis") return `Axis ${m.number + 1}`;
   if (m.type === "button") return m.number >= 1000 ? `D-pad ${["up", "right", "down", "left"][(m.number - 1000) % 4]}` : `Button ${m.number + 1}`;
   if (m.type === "osc" || m.type === "serial") return m.address || "?";
@@ -1809,8 +1804,8 @@ function controlsBody() {
   const busy = S.midiBusy || [];
   const maps = S.model.midiMaps || [];
   const body = [
-    h("div", { class: "sfound" + (devs.length ? "" : " none") }, h("span", { class: "dot" }), h("span", { text: devs.length ? `Connected: ${devs.join(", ")}` : "Nothing connected yet. Plug in your RØDECaster, a MIDI controller or a game controller." })),
-    busy.length ? h("p", { class: "wiz-warn", text: `Can't listen to ${busy.join(", ")}: another app is using it. Windows lets only one app open a MIDI device at a time. Close the other app (a Stream Deck plugin for your RØDECaster, Bitfocus Companion, or a DAW) and it connects by itself within a few seconds.` }) : null];
+    h("div", { class: "sfound" + (devs.length ? "" : " none") }, h("span", { class: "dot" }), h("span", { text: devs.length ? `Connected: ${devs.join(", ")}` : "Nothing connected" })),
+    busy.length ? h("p", { class: "wiz-warn", text: `${busy.join(", ")} is in use by another app. Close that app and it connects by itself.` }) : null];
   const sess = ctl.session;
   if (ctl.learn) {
     // A control was touched: say what it should do.
@@ -1862,9 +1857,9 @@ function controlsBody() {
       h("h4", { class: "hrow" }, h("span", { text: maps.length ? `Your controls (${maps.length})` : "Your controls" }), h("span", { class: "grow" }),
         ctl.waiting ? null : button(maps.length ? "Add controls" : "Add your first control", () => { ctl.session = { added: [] }; startLearn(); }, { appearance: "primary", ic: "plus" })),
       maps.length ? h("div", { class: "mcards" }, ...cards)
-        : h("div", { class: "cempty" }, icon("knobs"), h("div", { class: "sname", text: "No controls yet" }), h("div", { class: "shint", text: "Click Add your first control, then touch faders, knobs and buttons one after another. Each one gets its own job." }))),
+        : h("div", { class: "cempty" }, icon("knobs"), h("div", { class: "sname", text: "No controls yet" }))),
       sgroup("What your devices are sending",
-        h("div", { class: "midilog flat" }, ...(ctl.log.length ? ctl.log.map((x) => h("div", { text: `${x.device}: ${ctlName(x)} = ${x.value}` })) : [h("span", { class: "hint", text: "Touch a control on any connected device. If nothing appears here, it isn't sending anything for that control." })]))),
+        h("div", { class: "midilog flat" }, ...(ctl.log.length ? ctl.log.map((x) => h("div", { text: `${x.device}: ${ctlName(x)} = ${x.value}` })) : [h("span", { class: "hint", text: "Touch a control" })]))),
       ...connectionsSection());
   }
   return body;
@@ -1969,15 +1964,8 @@ function wizPage() {
   if (id === "welcome") {
     return {
       title: "Let's set up your sound",
-      lead: "Four quick questions, about two minutes. Jimmy Mixer has already picked the likely answer for each, so you can mostly just click Next.",
-      body: h("div", { class: "wiz-plan" },
-        h("p", { text: "You'll pick:" }),
-        h("ul", {},
-          h("li", { text: "Where you listen (your headphones or speakers)" }),
-          h("li", { text: "Your microphone" }),
-          h("li", { text: "Where apps play, so Jimmy Mixer can give each one its own fader" }),
-          h("li", { text: "Whether to send a mix to OBS, Discord or Zoom" })),
-        h("p", { class: "dim", text: "You can change any of it later in Settings." })),
+      lead: "Four quick picks. The likely answers are already chosen.",
+      body: null,
       next: "Start",
     };
   }
@@ -1986,13 +1974,13 @@ function wizPage() {
     if (cur && cur !== S.model.monitorDevice) wizApply("monitor", cur);
     return {
       title: "What do you listen on?",
-      lead: "Your headphones or speakers. Everything you hear from Jimmy Mixer (the Monitor mix) plays here.",
+      lead: "Your headphones or speakers.",
       body: list.length
         ? deviceList("Listening device", list, cur, (devId) => wizApply("monitor", devId), {
             tags: defTag,
             extra: () => h("div", { class: "wiz-test" },
               button("Play test sound", () => { jm("test.tone"); wiz.heard = true; renderWizard(false); }, { ic: "speaker" }),
-              h("span", { class: "dim", text: wiz.heard ? "Heard two short notes? You're set. Nothing? Check the volume, or pick another device." : "Plays two short notes here." })),
+              h("span", { class: "dim", text: wiz.heard ? "Nothing? Pick another device." : "" })),
           })
         : h("p", { class: "wiz-warn", text: "No playback devices found. Plug in your headphones or speakers. This page updates by itself." }),
       ok: !!cur,
@@ -2004,13 +1992,13 @@ function wizPage() {
     if (cur && (!mic || mic.device !== cur)) wizApply("mic", cur);
     return {
       title: "Which microphone?",
-      lead: "It feeds the Mic channel. You can add more inputs later, like a second mic or a guitar.",
+      lead: "",
       body: list.length
         ? deviceList("Microphone", list, cur, (devId) => wizApply("mic", devId), {
             tags: defTag,
             extra: () => {
               const m = micChannel();
-              const status = h("span", { class: "wiz-hear dim", id: "wizHear", text: "Say something. The bar should move." });
+              const status = h("span", { class: "wiz-hear dim", id: "wizHear", text: "Say something." });
               return h("div", {}, h("div", { class: "wiz-meter" }, m ? h("div", { class: "meter wiz-bar" }, meterEl(m.id + ":in", true)) : null, status), m ? hwChannelPicker(m) : null);
             },
           })
@@ -2023,12 +2011,12 @@ function wizPage() {
     if (cur && cur !== S.model.sink) wizApply("sink", cur);
     return {
       title: "Where should apps play?",
-      lead: "Games, Spotify, Discord and your browser need an output to play into. Jimmy Mixer gives them one nobody listens to, picks each app up from there, and gives it its own fader. You won't hear this output directly.",
+      lead: "Pick an output you never listen to. Each app gets its own fader from there.",
       body: list.length
         ? h("div", {},
             deviceList("Output apps play into", list, cur, (devId) => wizApply("sink", devId), { tags: (d) => [...(guess && d.id === guess.id ? [{ text: "Recommended", good: true }] : []), ...defTag(d)] }),
-            h("p", { class: "dim wiz-note", text: "Best picks: an unused digital (S/PDIF) or HDMI output, or Steam Streaming Speakers. When you finish, Windows will use it as its default output." }))
-        : h("p", { class: "wiz-warn", text: "There's no spare output to use. Installing Steam adds one (Steam Streaming Speakers). Or plug in a monitor with speakers over HDMI. This page updates by itself." }),
+            null)
+        : h("p", { class: "wiz-warn", text: "No spare output. Installing Steam adds one (Steam Streaming Speakers)." }),
       ok: !!cur,
     };
   }
@@ -2041,7 +2029,7 @@ function wizPage() {
   const cable = cableInput();
   return {
     title: "You're all set",
-    lead: "Here's what Jimmy Mixer will do. Each app gets its own channel when it makes a sound for the first time.",
+    lead: "",
     body: h("div", {},
       h("div", { class: "wiz-sums" },
         row("You listen on", name("render", S.model.monitorDevice || S.status.monitorDevice), "monitor"),
@@ -2049,7 +2037,7 @@ function wizPage() {
         row("Apps play into", name("render", S.model.sink), "apps"),
         row("Stream mix goes to", S.model.streamDevice ? name("render", S.model.streamDevice) : "Off", "stream")),
       S.model.streamDevice && cable && S.model.streamDevice === cable.id
-        ? h("p", { class: "wiz-tip", text: "In OBS, Discord or Zoom, choose \"CABLE Output (VB-Audio Virtual Cable)\" as the microphone. They'll get your Stream mix." })
+        ? h("p", { class: "wiz-tip", text: "In OBS, Discord or Zoom, pick \"CABLE Output\" as the mic." })
         : null),
     next: "Start mixing",
     ok: !!S.model.sink,
@@ -2070,18 +2058,17 @@ function streamPage() {
       h("p", { class: "wiz-ok", text: "VB-CABLE is installed." }),
       deviceList("Stream mix", opts, wiz.streamChoice,
         (v) => { wiz.streamChoice = v; renderWizard(false); }, { tags: (d) => (d.id === (cur ? "keep" : "cable") ? [{ text: cur ? "Current" : "Recommended", good: !cur }] : []) }),
-      wiz.streamChoice === "cable" ? h("p", { class: "wiz-tip", text: "Then in OBS, Discord or Zoom choose \"CABLE Output (VB-Audio Virtual Cable)\" as the microphone. They get the Stream mix while you hear the Monitor mix, so you can turn music down for viewers without changing it for yourself." }) : null);
+      wiz.streamChoice === "cable" ? h("p", { class: "wiz-tip", text: "In OBS, Discord or Zoom, pick \"CABLE Output\" as the mic." }) : null);
   } else if (st === "installed") {
     body = h("div", {},
       h("p", { class: "wiz-ok", text: "VB-CABLE is installed." }),
-      h("p", { text: "Windows needs a restart before it shows up. Restart your PC when you're ready. Setup opens again and continues from this page." }),
-      h("p", { class: "dim", text: "Or click Next to finish without it for now." }));
+      h("p", { text: "Restart your PC to finish. Setup continues from here." }));
   } else {
     const busy = S.cableBusy || st === "busy";
     const msg = { cancelled: ["wiz-warn", "Not installed: the Windows prompt was declined. You can try again."], untrusted: ["wiz-err", wiz.cable.detail], failed: ["wiz-err", wiz.cable.detail], missing: ["wiz-warn", wiz.cable.detail] }[st];
     body = h("div", {},
       cur ? h("p", { class: "wiz-ok", text: `Your Stream mix goes to ${deviceName("render", cur) || "a device you picked"}. That keeps working.` }) : null,
-      h("p", { text: cur ? "VB-CABLE is an alternative that works with any app: a free virtual cable by VB-Audio. It's included, so there's nothing to download." : "To send a separate mix to OBS, Discord or Zoom, Jimmy Mixer uses VB-CABLE, a free virtual cable by VB-Audio. It's included, so there's nothing to download." }),
+      null,
       S.cableBundled
         ? h("div", { class: "wiz-install" },
             button(busy ? "Installing..." : "Install VB-CABLE", () => {
@@ -2094,11 +2081,11 @@ function streamPage() {
               h("ol", {}, h("li", { text: "\"Do you want to allow this app to make changes?\" Click Yes. It should say Verified publisher: Vincent Burel." }),
                 h("li", { text: "\"Would you like to install this device software?\" Click Install." }))))
         : h("div", { class: "wiz-install" }, button("Get VB-CABLE from vb-audio.com", () => jm("open.vbaudio"), { ic: "open" }),
-            h("p", { class: "dim", text: "This copy doesn't include it. Install it, restart, and run setup again from Settings." })),
+            null),
       msg ? h("p", { class: msg[0], text: msg[1] }) : null,
-      h("p", { class: "dim wiz-note", text: "Don't stream or use calls? Click Next to skip this. You can add it later." }));
+      null);
   }
-  return { title: "Stream and calls", lead: "Optional. Send OBS, Discord or Zoom their own mix, separate from what you hear.", body, ok: !(S.cableBusy || st === "busy") };
+  return { title: "Stream and calls", lead: "Optional. A separate mix for OBS, Discord or Zoom.", body, ok: !(S.cableBusy || st === "busy") };
 }
 async function wizApply(kind, devId) {
   if (!wiz) return;
@@ -2143,7 +2130,7 @@ function renderWizard(stepChanged) {
   wiz.el.replaceChildren(
     h("aside", { class: "wiz-side" }, h("div", { class: "wiz-brand" }, icon("bars"), h("span", { text: "Jimmy Mixer setup" })), steps),
     h("section", { class: "wiz-main" },
-      h("div", { class: "wiz-body" }, h("div", { class: "wiz-count dim", text: `Step ${wiz.step + 1} of ${WIZ_STEPS.length}` }), title, h("p", { class: "wiz-lead", text: pg.lead }), pg.body),
+      h("div", { class: "wiz-body" }, h("div", { class: "wiz-count dim", text: `Step ${wiz.step + 1} of ${WIZ_STEPS.length}` }), title, pg.lead ? h("p", { class: "wiz-lead", text: pg.lead }) : null, pg.body),
       h("footer", { class: "wiz-foot" },
         !last ? button("Set up later", () => { closeWizard(); }, { appearance: "subtle", title: "Close setup. It opens again next time, on this page." }) : h("span"),
         h("span", { class: "grow" }),
