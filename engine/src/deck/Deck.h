@@ -13,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <thread>
 
 #include "DeckProtocol.h"
@@ -117,6 +118,8 @@ private:
     int frame = 0;
     bool elgatoRunning = false;
     std::map<juce::String, juce::int64> identifyUntil;
+    std::map<juce::String, std::pair<uint64_t, juce::int64>> ulanziSent; // last D200 bundle (picture hash, when)
+    std::set<juce::String> openFailed;
 
     // the page the Deck page shows (its key pictures stream to the UI)
     juce::String watchProfile, watchPage;

@@ -599,7 +599,7 @@ Bytes ulanziZip(const std::vector<Bytes>& pngs, int salt) {
     juce::ZipFile::Builder zb;
     const juce::Time when(2026, 0, 1, 0, 0); // fixed, so identical icons give identical bundles
     auto add = [&](const juce::String& path, const void* data, size_t n) {
-        zb.addEntry(new juce::MemoryInputStream(data, n, true), 9, path, when);
+        zb.addEntry(new juce::MemoryInputStream(data, n, true), 1, path, when); // PNGs are already compressed: fast is enough
     };
     juce::String pad = "init";
     for (int i = 0; i < salt; ++i) pad << juce::String::charToString(juce::juce_wchar('a' + (i * 7 + salt) % 26));

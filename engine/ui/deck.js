@@ -213,7 +213,7 @@ export function deckPage(ui) {
       const rows = devs.map((d) => h("div", { class: "ddev" + (d.on ? " on" : "") },
         h("fluent-checkbox", { "aria-label": `Run ${d.name} with Jimmy Mixer`, checked: d.on ? "" : null, disabled: !D.enabled ? "" : null,
           onchange: (e) => jm("deck.device", { key: d.key, on: e.target.checked }).then(load).then(draw) }),
-        h("div", { class: "ddn" }, h("b", { text: d.name }), h("small", { class: d.connected ? "ok" : "", text: d.connected ? "Connected" : d.present ? (d.on ? "Connecting" : "Plugged in") : "Not plugged in" })),
+        h("div", { class: "ddn" }, h("b", { text: d.name }), h("small", { class: d.connected ? "ok" : d.error ? "bad" : "", text: d.connected ? "Connected" : d.error && d.on ? d.error : d.present ? (d.on ? "Connecting" : "Plugged in") : "Not plugged in" })),
         d.on && sameModel(d).length ? dropdown(sameModel(d), d.profile, (v) => jm("deck.device", { key: d.key, profile: v }), { label: "Layout", cls: "ddl" }) : h("span"),
         d.connected ? h("input", { type: "range", min: "0", max: "100", step: "5", value: String(d.brightness), class: "dbright", "aria-label": `${d.name} brightness`, title: "Brightness",
           onchange: (e) => jm("deck.device", { key: d.key, brightness: Number(e.target.value) }) }) : h("span"),

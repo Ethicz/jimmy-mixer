@@ -120,10 +120,18 @@ struct DeckManager::Conn {
     String profile, page;
     std::vector<String> stack;
     std::map<int, String> sigs;
-    // Ulanzi takes whole bundles only
+    // Ulanzi takes whole bundles only; the zip is built on this deck's own thread (it can take a few tries)
     std::vector<Bytes> pngs;
     bool bundleDirty = false;
     juce::int64 dirtyAt = 0, lastBundle = 0;
+    std::vector<Bytes> bundleJob;
+    bool bundlePending = false;
+
+    void queueBundle(const std::vector<Bytes>& icons) {
+        std::lock_guard<std::mutex> l(lock);
+        bundleJob = icons;
+        bundlePending = true;
+    }
 
     Conn(const Found& found, std::unique_ptr<Transport> tr) : f(found), m(*found.model), t(std::move(tr)) {}
 
@@ -142,10 +150,18 @@ struct DeckManager::Conn {
         auto lastSend = nowMs();
         while (!quit) {
             std::vector<std::pair<int, Reports>> work;
+            std::vector<Bytes> job;
+            bool bundle = false;
             {
                 std::lock_guard<std::mutex> l(lock);
                 work.swap(out);
+                if (bundlePending) {
+                    job.swap(bundleJob);
+                    bundle = true;
+                    bundlePending = false;
+                }
             }
+            if (bundle) work.emplace_back(9999, ulanziSend(ulanziBundle(job)));
             for (auto& [slot, rs] : work)
                 for (auto& r : rs)
                     if (!t->send(r)) {
@@ -309,6 +325,16 @@ var DeckManager::defaultPage(const Model& m, const String& name) {
             put(dial, "p", p);
             put(dials, String(d++), dial);
         }
+    if (String(m.id) == "neo") { // the two touch points under the keys: previous / next page
+        for (int i = 0; i < 2; ++i) {
+            var a = obj();
+            put(a, "t", "page");
+            put(a, "to", i == 0 ? String("prev") : String("next"));
+            var key = obj();
+            put(key, "a", a);
+            put(keys, String(m.screenKeys() + i), key);
+        }
+    }
     put(page, "keys", keys);
     put(page, "dials", dials);
     return page;
@@ -437,7 +463,11 @@ int DeckManager::brightnessOf(const String& key) { return juce::jlimit(0, 100, i
 
 void DeckManager::connect(const Found& f) {
     auto t = opener ? opener(f) : nullptr;
-    if (!t) return;
+    if (!t) {
+        openFailed.insert(f.key);
+        return;
+    }
+    openFailed.erase(f.key);
     var dev = devices()[juce::Identifier(f.key)];
     String profile = dev["profile"].toString();
     if (profileById(profile).isVoid() || profileById(profile)["model"].toString() != f.model->id) {
@@ -700,7 +730,15 @@ void DeckManager::refresh(Conn& c, bool force) {
     if (c.m.family == Family::Ulanzi && c.bundleDirty && (force || (nowMs() - c.dirtyAt >= 350 && nowMs() - c.lastBundle >= 1500))) {
         c.bundleDirty = false;
         c.lastBundle = nowMs();
-        c.queue(9999, ulanziSend(ulanziBundle(c.pngs)));
+        // The D200 drops off USB for a moment while it unpacks a bundle. When it comes back, don't send it the same pictures again.
+        uint64_t hsh = 1469598103934665603ull;
+        for (auto& p : c.pngs)
+            for (uint8_t b : p) hsh = (hsh ^ b) * 1099511628211ull;
+        auto& last = ulanziSent[c.f.key];
+        if (!(last.first == hsh && nowMs() - last.second < 30000)) {
+            last = {hsh, nowMs()};
+            c.queueBundle(c.pngs);
+        }
     }
 }
 
@@ -987,6 +1025,7 @@ var DeckManager::view() {
         put(o, "present", present);
         put(o, "connected", std::any_of(conns.begin(), conns.end(), [&](auto& c) { return c->f.key == key; }));
         put(o, "on", bool(d["on"]));
+        if (openFailed.count(key)) put(o, "error", "Couldn't open it. Another app may be using it.");
         put(o, "profile", d["profile"]);
         put(o, "brightness", brightnessOf(key));
         devs.add(o);

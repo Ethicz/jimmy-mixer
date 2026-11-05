@@ -1721,6 +1721,7 @@ table tbody tr:hover { background: rgba(255, 255, 255, .03); }
 .ddn { display: flex; flex-direction: column; min-width: 0; }
 .ddn small { color: var(--text-3); }
 .ddn small.ok { color: var(--teal); }
+.ddn small.bad { color: var(--danger); white-space: normal; }
 .ddl { min-width: 0; width: 100%; }
 .dbright { width: 100%; accent-color: var(--teal); }
 .ddnone { color: var(--text-3); padding: 10px 2px; }

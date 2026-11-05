@@ -390,6 +390,44 @@ inline void runManager() {
               "deck settings are saved");
     }
 
+    // A Ulanzi D200 gets one bundle of every picture, built off the UI thread.
+    {
+        const juce::File t2 = tmp.getSiblingFile("jm-deck-test-2");
+        t2.deleteRecursively();
+        FakeDeck* d200 = nullptr;
+        DeckManager um(t2, host, false);
+        um.scanner = [] {
+            Found f;
+            f.key = "d200:U1";
+            f.model = findModel("d200");
+            return std::vector<Found>{f};
+        };
+        um.opener = [&](const Found&) -> std::unique_ptr<Transport> {
+            auto t = std::make_unique<FakeDeck>();
+            d200 = t.get();
+            return t;
+        };
+        um.command("deck.enable", o({{"on", true}}));
+        um.scanNow();
+        um.command("deck.device", o({{"key", "d200:U1"}, {"on", true}}));
+        auto bundleSent = [&] {
+            if (!d200) return false;
+            std::lock_guard<std::mutex> l(d200->lock);
+            return std::any_of(d200->sent.begin(), d200->sent.end(), [](auto& r) { return r.bytes.size() == 1025 && r.bytes[1] == 0x7C && r.bytes[3] == 0x00 && r.bytes[4] == 0x01; });
+        };
+        CHECK(waitFor(um, bundleSent, 5000), "D200: connecting sends a full picture bundle");
+        t2.deleteRecursively();
+    }
+    {
+        const juce::File t3 = tmp.getSiblingFile("jm-deck-test-3");
+        t3.deleteRecursively();
+        DeckManager nm(t3, host, false);
+        nm.command("deck.profile.add", o({{"model", "neo"}}));
+        const juce::var keys = nm.view()["profiles"][0]["pages"][0]["keys"];
+        CHECK(keys["8"]["a"]["to"].toString() == "prev" && keys["9"]["a"]["to"].toString() == "next", "Neo: the touch points change pages by default");
+        t3.deleteRecursively();
+    }
+
     // Unticking lets go and puts the deck back to its own screen.
     dm.command("deck.device", o({{"key", "mk2:TEST1"}, {"on", false}}));
     CHECK(dm.connectedCount() == 0, "unticking a deck lets go of it");
