@@ -31,6 +31,7 @@ const ICONS = {
   trophy: "trophy", target: "target", crosshair: "crosshair", sword: "sword", shield: "shield", map: "map", flag: "flag",
   bookmark: "bookmark", calendar: "calendar", mail: "mail", screen: "screen-share", cpu: "cpu", bulb: "bulb", hand: "hand-stop",
   eye: "eye", eyeoff: "eye-off", zoom: "zoom-in", layers: "stack-2", stopwatch: "stopwatch", alarm: "alarm", command: "command",
+  matrix: "table", studio: "video-plus", eqicon: "wave-saw-tool",
   hash: "hash", multi: "list-numbers", deck: "layout-grid-add", micoff: "microphone-off", ptt: "hand-click",
 };
 
@@ -73,6 +74,15 @@ writeFileSync("../engine/src/deck/DeckIcons.h",
   "namespace jm::deck {\ninline const std::map<std::string, std::vector<const char*>>& iconPaths() {\n  static const std::map<std::string, std::vector<const char*>> m{\n" +
   Object.entries(out).map(([k, v]) => `    {${JSON.stringify(k)}, {${v.map((d) => JSON.stringify(d)).join(", ")}}},`).join("\n") +
   "\n  };\n  return m;\n}\n} // namespace jm::deck\n");
+
+// Fonts (SIL Open Font License, pinned in package.json): Barlow for text, Barlow Semi Condensed for strip labels.
+// Latin only; anything else falls back to Segoe UI. Copied as-is into engine/ui/fonts.
+{
+  const { copyFileSync, mkdirSync } = await import("node:fs");
+  mkdirSync("../engine/ui/fonts", { recursive: true });
+  for (const w of [400, 500, 600, 700]) copyFileSync(`node_modules/@fontsource/barlow/files/barlow-latin-${w}-normal.woff2`, `../engine/ui/fonts/barlow${w}.woff2`);
+  for (const w of [500, 600, 700]) copyFileSync(`node_modules/@fontsource/barlow-semi-condensed/files/barlow-semi-condensed-latin-${w}-normal.woff2`, `../engine/ui/fonts/barlowsc${w}.woff2`);
+}
 
 await build({
   entryPoints: ["entry.js"],

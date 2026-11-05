@@ -6,7 +6,7 @@
 // Checks, at the smallest window size the app allows and at a normal one:
 //   * no script errors while loading or clicking around
 //   * every built-in effect editor fills its row, stays inside it, and its graph has real size
-//   * the mixes drawer, Compact view and every Settings page fit the window
+//   * the Mixer (one fader per channel, mix tabs), Routing, Home, Studio and every Settings page fit the window
 //   * the Deck page: picking a deck, editing keys and dials, the decks dialog
 import http from "node:http";
 import fs from "node:fs";
@@ -45,6 +45,8 @@ try {
     page.on("pageerror", (e) => errors.push(e.message));
     page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
     await page.goto(base);
+    await page.waitForSelector("#navMixer");
+    await page.locator("#navMixer").click();
     await page.waitForSelector(".mstrip");
     await page.waitForTimeout(500);
     console.log(`\n== ${tag}`);
@@ -168,18 +170,58 @@ try {
     await page.waitForTimeout(200);
 
     await fits("mixer");
-    await page.locator(".mrail-open").click();
-    await page.waitForTimeout(400);
-    const drawer = await page.evaluate(() => { const d = document.querySelector(".mdrawer").getBoundingClientRect(); return { left: d.left, right: d.right, vw: innerWidth }; });
-    if (drawer.left < 0 || drawer.right > drawer.vw + 1) fail(`${tag} drawer`, "open drawer is outside the window"); else pass("mixes drawer opens inside the window");
-    await page.screenshot({ path: path.join(shots, `${tag}-drawer.png`) });
-    await page.keyboard.press("Escape");
-    await page.waitForTimeout(300);
 
-    await page.getByText("Compact", { exact: true }).click();
-    await page.waitForTimeout(400);
-    await fits("compact view");
-    await page.getByText("Mixer", { exact: true }).click();
+    // ---- Mixer: one fader and one mute per channel; the tabs pick the mix; a new mix is a tab, not more buttons
+    {
+      const where = `${tag} mixer`;
+      const perStrip = () => page.evaluate(() => [...document.querySelectorAll(".mstrip")].map((s) => ({ faders: s.querySelectorAll(".vf").length, mutes: s.querySelectorAll(".mbtns .mute").length, chips: s.querySelectorAll(".mchip").length })));
+      const before = await perStrip();
+      if (!before.length || before.some((x) => x.faders !== 1 || x.mutes !== 1)) fail(where, `strips should have one fader and one mute each: ${JSON.stringify(before[0])}`); else pass(`${before.length} channels, one fader and one mute each`);
+      await page.locator(".mixtab", { hasText: "Stream" }).click();
+      await page.waitForTimeout(300);
+      const focus = await page.evaluate(() => ({ label: document.querySelector(".mstrip .vf").getAttribute("aria-label"), out: document.querySelector(".mmaster .mm-h b").textContent }));
+      if (!focus.label.endsWith("in Stream") || focus.out !== "Stream out") fail(where, `Stream tab: fader "${focus.label}", output "${focus.out}"`); else pass("the Stream tab puts every fader and the output strip on Stream");
+      await page.locator(".mixtab.add").click();
+      await page.waitForSelector(".modal fluent-text-input");
+      await page.locator(".modal fluent-text-input").click();
+      await page.keyboard.type("Chat");
+      await page.locator(".modal fluent-button", { hasText: "Add mix" }).click();
+      await page.waitForTimeout(500);
+      const after = await perStrip();
+      const tabs = await page.$$eval(".mixtab:not(.add)", (els) => els.length);
+      if (tabs !== 3 || after.some((x) => x.faders !== 1 || x.mutes !== 1 || x.chips !== 3)) fail(where, `after adding a mix: ${tabs} tabs, strip ${JSON.stringify(after[0])}`); else pass("adding a mix adds a tab and a chip, never another fader or mute");
+      await page.locator(".mstrip").nth(1).locator(".mname").click();
+      await page.waitForTimeout(300);
+      const ins = await page.evaluate(() => ({ sends: document.querySelectorAll("#inspector .isend").length, sel: document.querySelector(".mstrip.sel .mname").textContent }));
+      if (ins.sends !== 3) fail(where, `the inspector shows ${ins.sends} mix levels for ${ins.sel}`); else pass(`the inspector shows ${ins.sel} in all 3 mixes`);
+      if (!(await page.locator("#dock").isVisible())) fail(where, "no effects dock"); else {
+        if (await page.locator("#dock.shut").count()) await page.locator("#dock .dtog").click();
+        await page.locator(".mstrip").first().locator(".mname").click();
+        await page.waitForSelector(".fxdev .knob");
+        const dock = await page.evaluate(() => ({ tiles: document.querySelectorAll(".fxdev:not(.add)").length, knobs: document.querySelectorAll(".fxdev .knob").length }));
+        if (dock.tiles < 3 || dock.knobs < 3) fail(where, `effects dock: ${dock.tiles} effects, ${dock.knobs} knobs`); else pass(`effects dock shows ${dock.tiles} effects with their main knobs`);
+      }
+      await fits("mixer: three mixes");
+      await page.screenshot({ path: path.join(shots, `${tag}-mixer-focus.png`) });
+      await page.locator(".mixtab", { hasText: "Chat" }).click({ button: "right" });
+      await page.getByRole("menuitem", { name: "Remove mix" }).click();
+      await page.locator(".modal fluent-button", { hasText: "Remove" }).click();
+      await page.waitForTimeout(400);
+      await page.locator(".mixtab", { hasText: "Me" }).click();
+    }
+
+    // ---- Routing, Home, Studio pages
+    await page.locator("#navRouting").click();
+    await page.waitForSelector(".table .tr.ch");
+    await fits("routing");
+    await page.locator("#navHome").click();
+    await page.waitForSelector(".home .hp");
+    await fits("home");
+    await page.locator("#navStudio").click();
+    await page.waitForSelector(".studio-pg");
+    await fits("studio");
+    await page.locator("#navMixer").click();
+    await page.waitForSelector(".mstrip");
 
     await page.keyboard.press("Control+Comma");
     await page.waitForSelector(".stab");
@@ -221,6 +263,11 @@ try {
       await page.keyboard.press("Escape");
       await page.waitForTimeout(200);
       if (!(await page.locator(".ltbtn").count())) fail(where, "no Lights button in the top bar"); else pass("a Lights button sits in the top bar while lights are controlled");
+      await page.locator("#navStudio").click();
+      await page.waitForSelector(".st-lights .lt-light");
+      const stRows = await page.$$eval(".st-lights .lt-light", (els) => els.length);
+      if (stRows !== 3) fail(where, `the Studio page shows ${stRows} light rows`); else pass("the Studio page has every light plus All lights");
+      await page.locator("#navMixer").click();
 
       // Cameras (any webcam): off until switched on, tick a camera, its settings, looks and positions.
       await page.keyboard.press("Control+Comma");
@@ -256,6 +303,8 @@ try {
       await page.locator("fluent-button", { hasText: "Add to OBS" }).click();
       await page.waitForSelector(".srow:has-text('Added to OBS')", { timeout: 3000 }).then(() => pass("Jimmy Mixer can be added to OBS from here"), () => fail(where, "adding to OBS didn't show as added"));
       await fits("settings: OBS on");
+      const air = await page.locator(".air-box .air.rec").count();
+      if (!air) fail(where, "no OBS controls in the top bar once OBS is connected"); else pass("OBS record, live and scene sit in the top bar once connected");
       await page.screenshot({ path: path.join(shots, `${tag}-settings-obs.png`) });
     }
 

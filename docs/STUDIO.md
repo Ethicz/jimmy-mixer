@@ -9,7 +9,7 @@ Works with Key Light, Key Light Air, Key Light Mini and Ring Light: anything tha
 1. Open **Settings > Lights**.
 2. Switch on **Control my Key Lights**. Jimmy Mixer looks for lights on your network.
 3. Tick each light you want it to control. Unticked lights are never sent anything.
-4. Click **Open lights**, or the **Lights** button at the top of the mixer, for on/off, brightness and warmth.
+4. Use them on the **Studio** page (or **Home**, or the **Lights** button in the top bar): on/off, brightness and warmth.
 
 If a light isn't found, type its address under **Add by address** (your router's device list shows it). **Flash it** blinks a light so you can tell which one is which.
 
@@ -39,6 +39,8 @@ Works with any webcam: OBSBOT, Elgato Facecam, Logitech, Razer, Insta360, a lapt
 5. **Pan, tilt and zoom:** on a gimbal camera like the OBSBOT Tiny series this moves the camera itself. **Home** centres it and zooms all the way out. Name and save positions to jump back to.
 6. **Looks:** save the picture settings under a name and **Apply** them any time. **Always use** puts a look back by itself whenever the camera is plugged in or Jimmy Mixer starts, because webcams often forget their settings.
 7. **Reset to the camera's defaults** puts everything back to how the camera came, automatic wherever it can be.
+
+Day to day, the **Studio** page has the preview, a pan/tilt/zoom pad, your looks and positions, AI tracking and the picture settings; **Home** has the looks and positions too.
 
 Deck keys can apply a look, go to a position, go home, zoom, pan, tilt, and switch autofocus or auto exposure on and off. Stream Deck + dials can turn any camera setting (zoom, pan, tilt, focus...).
 
@@ -70,7 +72,7 @@ Needs OBS 28 or later (its WebSocket server is built in).
 
 1. In OBS: **Tools > WebSocket Server Settings**. Tick **Enable WebSocket server**. Click **Show Connect Info** and copy the password.
 2. In Jimmy Mixer: **Settings > OBS**. Switch on **Control OBS** and paste the password.
-3. Status says **Connected**. Deck keys can now switch scenes, record, pause, stream, run the virtual camera and replay buffer, save a replay, mute an OBS source, and show or hide a source in a scene.
+3. Status says **Connected**. The top bar now shows **Record**, **Go live**, **Virtual cam** and the scene, on every page. Stopping a recording or a stream asks first. The **Studio** page adds the sources in the current scene and OBS's audio inputs. Deck keys can now switch scenes, record, pause, stream, run the virtual camera and replay buffer, save a replay, mute an OBS source, and show or hide a source in a scene.
 
 ### Mixes straight into OBS (no virtual cable)
 

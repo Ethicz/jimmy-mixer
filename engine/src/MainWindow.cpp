@@ -22,6 +22,13 @@ std::optional<juce::WebBrowserComponent::Resource> resource(const juce::String& 
         {"/controls.js", {"controls_js", "text/javascript"}},
         {"/voice.js", {"voice_js", "text/javascript"}}, {"/deck.js", {"deck_js", "text/javascript"}},
         {"/iconpack.js", {"iconpack_js", "text/javascript"}}, {"/studio.js", {"studio_js", "text/javascript"}},
+        {"/fonts/barlow400.woff2", {"barlow400_woff2", "font/woff2"}},
+        {"/fonts/barlow500.woff2", {"barlow500_woff2", "font/woff2"}},
+        {"/fonts/barlow600.woff2", {"barlow600_woff2", "font/woff2"}},
+        {"/fonts/barlow700.woff2", {"barlow700_woff2", "font/woff2"}},
+        {"/fonts/barlowsc500.woff2", {"barlowsc500_woff2", "font/woff2"}},
+        {"/fonts/barlowsc600.woff2", {"barlowsc600_woff2", "font/woff2"}},
+        {"/fonts/barlowsc700.woff2", {"barlowsc700_woff2", "font/woff2"}},
     };
     const juce::String path = url.upToFirstOccurrenceOf("?", false, false);
     const auto it = files.find(path);

@@ -1,9 +1,10 @@
-// Jimmy Mixer window. Built on Fluent UI web components (Microsoft's Windows 11 design system), bundled into fluent.js.
+// Jimmy Mixer window: a studio workspace (pages along the bottom, inspector on the right, effects chain docked below).
+// Controls are Fluent UI web components (bundled into fluent.js), restyled by app.css.
 // Talks to the engine through one native function (jm) and two events (state, meters).
 // Rule for this file: text from the engine is only ever set with textContent, never parsed as HTML.
 import "./fluent.js";
 import { ICON_PATHS } from "./icons.js";
-import { createEditor } from "./fxui.js";
+import { createEditor, fmtParam } from "./fxui.js";
 import { knob } from "./controls.js";
 import { voiceAssistant } from "./voice.js";
 import { deckPage, mockDeck } from "./deck.js";
@@ -178,9 +179,13 @@ const peakToPos = (pk) => (pk <= 0.000001 ? 0 : Math.min(1, Math.max(0, (20 * Ma
 
 // ============================================================================ state
 let S = null;                        // latest view from the engine
-let page = "mixer";                  // mixer | deck | effects
-let view = pref.get("view2", "mixer"); // mixer (channel strips) | rows (compact list)
-let panel = null;                    // { kind: "fx", id } | { kind: "apps" } | null
+const PAGES = [["home", "Home", "home"], ["mixer", "Mixer", "sliders"], ["routing", "Routing", "matrix"], ["effects", "Effects", "fxwave"], ["deck", "Deck", "deck"], ["studio", "Studio", "camera"]];
+let page = PAGES.some(([id]) => id === pref.get("page", "home")) ? pref.get("page", "home") : "home";
+let panel = null;                    // inspector: { kind: "fx" | "voice" | "apps" } | null (the selected channel)
+let focusId = pref.get("focusMix", "monitor"); // the mix the Mixer's faders control
+let selId = pref.get("selCh", "");   // the channel the inspector and the effects dock show
+let browserOpen = pref.get("browser", innerWidth >= 1280);
+let dockOpen = pref.get("dock", innerHeight >= 760);
 let insertAt = null, picking = false;
 let pluginFilter = "", pluginCat = "All types", appFilter = "";
 let chainClip = null;
@@ -261,14 +266,14 @@ const SCALE_MARKS = [12, 6, 0, -6, -12, -20, -30, -40, -60];
  * Hardware-style fader: recessed slot, dB scale, metal cap with a colored stripe, LED meter alongside.
  * Grab the cap to move it from where it is (no jump); click the slot to jump. Shift: fine. Double-click: 0 dB.
  */
-function makeFader({ key, label, horizontal, onSet, scale, variant }) {
+function makeFader({ key, label, horizontal, onSet, scale, variant, meter }) {
   const glow = h("i", { class: "glow" });
   const groove = h("div", { class: "groove" }, glow, h("i", { class: "unity" }));
   const cap = h("div", { class: "fcap" }, h("i", { class: "stripe" }));
   const parts = [groove];
   if (!horizontal && scale) parts.unshift(h("div", { class: "scale", "aria-hidden": "true" },
     ...SCALE_MARKS.map((d) => h("span", { class: d === 0 ? "u" : "", style: { "--p": dbToPos(d).toFixed(4) }, text: d === -60 ? "\u221E" : d > 0 ? "+" + d : String(d) }))));
-  parts.push(h("div", { class: "meter" }, meterEl(key, horizontal, variant === "track" ? (pk) => (pk <= 0.000001 ? 0 : dbToPos(20 * Math.log10(pk))) : null)), cap);
+  parts.push(h("div", { class: "meter" }, meterEl(meter || baseKey(key), horizontal, variant === "track" ? (pk) => (pk <= 0.000001 ? 0 : dbToPos(20 * Math.log10(pk))) : null)), cap);
   const el = h("div", { class: variant === "track" ? (horizontal ? "lf h" : "lf") : horizontal ? "hf" : "vf", tabindex: 0, role: "slider", "aria-label": label, "aria-orientation": horizontal ? "horizontal" : "vertical", "aria-valuemin": MIN_DB, "aria-valuemax": MAX_DB, title: `${label}\nDrag, scroll or use the arrow keys. Shift for fine moves, double-click for 0 dB.` }, ...parts);
   const readout = h("div", { class: "val", title: "Click to type a level", role: "button", tabindex: "0", "aria-label": `Type a level for ${label}` });
   let value = 0, drag = null, lastSent = 0, timer = null;
@@ -342,6 +347,31 @@ function makeFader({ key, label, horizontal, onSet, scale, variant }) {
   faders.set(key, ctl);
   return ctl;
 }
+/** "ins:ch1:monitor" -> "ch1:monitor": the same level shown in another place (inspector, Home). */
+const baseKey = (key) => key.replace(/^(ins|home):/, "");
+/** The level and mute a fader or button key stands for: "ch:mix" or "master:mix". */
+function levelOf(key) {
+  const k = baseKey(key);
+  if (k.startsWith("master:")) return masterLv(k.slice(7));
+  const i = k.lastIndexOf(":");
+  const c = S.model.channels.find((x) => x.id === k.slice(0, i));
+  return c ? lv(c, k.slice(i + 1)) : null;
+}
+const MIX_COLORS = ["#2ee6d6", "#9b7bff", "#5aa9ff", "#ffb547", "#f272b6"];
+const mixColor = (mx) => MIX_COLORS[mx.idx % MIX_COLORS.length];
+function focusMix() { const ms = mixList(); return ms.find((m) => m.id === focusId) || ms[0]; }
+function setFocus(id) { focusId = id; pref.set("focusMix", id); boardSig = ""; render(); }
+function selected() { const cs = S.model.channels; return cs.find((c) => c.id === selId) || cs[0] || null; }
+function selectChannel(c, kind) {
+  selId = c.id;
+  pref.set("selCh", c.id);
+  if (kind !== undefined) panel = kind ? { kind, id: c.id } : null;
+  else if (panel && panel.kind === "fx") panel = { kind: "fx", id: c.id };
+  else if (panel && panel.kind !== "voice" && panel.kind !== "apps") panel = null;
+  insertAt = null; picking = false;
+  boardSig = ""; panelSig = ""; dockSig = "";
+  render();
+}
 function channelLevel(c, mix, db, prev) {
   call({ cmd: "channel.level", id: c.id, mix, db });
   if (!links.has(c.id)) return;
@@ -374,18 +404,25 @@ function setMuteBtn(b, muted) {
 // ============================================================================ render
 function render() {
   if (!S || !S.model) return;
-  if (panel && panel.kind === "fx" && !S.model.channels.some((c) => c.id === panel.id)) panel = null;
+  if (panel && panel.id && !S.model.channels.some((c) => c.id === panel.id)) panel = null;
   renderNav();
   renderTop();
   renderBanner();
   renderStatus();
-  if (page === "mixer") renderMixer(); else if (page === "deck") renderDeckPage(); else renderEffectsPage();
+  if (page === "mixer" || page === "routing") renderMixer();
+  else if (page === "home") renderHome();
+  else if (page === "studio") renderStudioPage();
+  else if (page === "deck") renderDeckPage();
+  else renderEffectsPage();
+  renderBrowser();
   renderPanel();
+  renderDock();
   renderDiscover();
   drawAppsPop();
+  updateMicBtn();
   if (S.iconsVersion !== undefined && S.iconsVersion !== iconsVersion) {
     iconsVersion = S.iconsVersion;
-    call({ cmd: "icons" }).then((r) => { if (r && r.ok) { const { ok, ...icons } = r; appIcons = icons; boardSig = ""; panelSig = ""; render(); } });
+    call({ cmd: "icons" }).then((r) => { if (r && r.ok) { const { ok, ...icons } = r; appIcons = icons; boardSig = ""; panelSig = ""; browserSig = ""; render(); } });
   }
   if (!S.model.setupDone && !setupShown) { setupShown = true; openWizard(pref.get("wizStep", "welcome")); }
   wizOnState();
@@ -422,21 +459,12 @@ function renderDiscover() {
 function renderNav() {
   if (!$("mark").firstChild) {
     $("mark").append(icon("bars"));
-    $("navMixer").append(icon("sliders"));
-    $("navEffects").append(icon("fxwave"));
-    $("navDeck").append(icon("deck"));
-    $("navSettings").append(icon("gear"));
-    $("navMixer").onclick = () => go("mixer");
-    $("navDeck").onclick = () => go("deck");
-    $("navEffects").onclick = () => go("effects");
-    $("navSettings").onclick = () => openSettings();
-    $("navSettings").title = "Settings (Ctrl+,)";
+    $("pages").replaceChildren(...PAGES.map(([id, name, ic], i) => h("button", { class: "pgbtn", id: "nav" + id[0].toUpperCase() + id.slice(1), role: "tab", "data-page": id,
+      title: `${name} (Ctrl+${i + 1})`, onclick: () => go(id) }, icon(ic), h("span", { text: name }))));
+    $("pbRight").replaceChildren(h("button", { class: "pgbtn gear", id: "navSettings", title: "Settings (Ctrl+,)", "aria-label": "Settings", onclick: () => openSettings() }, icon("gear")));
   }
-  $("navMixer").classList.toggle("on", page === "mixer");
-  $("navEffects").classList.toggle("on", page === "effects");
-  $("navDeck").classList.toggle("on", page === "deck");
+  for (const b of $("pages").children) { const on = b.dataset.page === page; b.classList.toggle("on", on); b.setAttribute("aria-selected", String(on)); }
 }
-
 // ---- deck (deck.js) --------------------------------------------------------------------------
 let deckUiObj = null;
 /** Made on first use: it takes helpers defined further down this file. */
@@ -453,7 +481,7 @@ function studioUi() {
   if (!studioObj) studioObj = studio({ h, icon, button, iconButton, dropdown, fswitch, textInput, toast, modal, closeModal, actions, call, jm, srow, sgroup, askName, confirmBox, pref,
     settingsShowing: (tab) => settingsOpen && settingsTab === tab, rerender: () => renderSettings(), openSettings: (tab) => openSettings(tab),
     leaveSettings: () => { settingsOpen = false; $("modal").classList.remove("settings-win"); },
-    changed: () => { if (S) { topSig = ""; renderTop(); } } });
+    changed: () => { if (S) { topSig = ""; renderTop(); if (page === "home") renderHome(); else if (page === "studio") renderStudioPage(); } } });
   return studioObj;
 }
 let deckSig = "";
@@ -463,48 +491,74 @@ function renderDeckPage() {
   if (boardSig !== "deck") { boardSig = "deck"; deckSig = sig; deckUi().render($("page")); }
   else if (sig !== deckSig) { deckSig = sig; deckUi().refresh(); }
 }
-function go(p) { page = p; if (p !== "mixer") panel = null; boardSig = ""; panelSig = ""; topSig = ""; render(); }
+function go(p) {
+  if (!PAGES.some(([id]) => id === p)) return;
+  page = p;
+  pref.set("page", p);
+  if (p !== "mixer") panel = null;
+  boardSig = ""; panelSig = ""; topSig = ""; dockSig = ""; browserSig = "";
+  closeAppsPop();
+  render();
+  $("page").scrollTop = 0;
+}
 function deviceName(list, id) { const d = (S.devices[list] || []).find((x) => x.id === id); return d ? d.name : ""; }
 
+// ---------------------------------------------------------------------------- top bar
 let topSig = "";
 function renderTop() {
   const active = S.presets.find((p) => p.id === S.model.activePreset);
-  const playing = S.apps.length;
   const vt = voiceTarget(), vOn = voiceOn(vt);
-  const lt = studioObj && studioObj.lights();
+  const st = studioObj;
+  const lt = st && st.lights(), ob = st && st.obs();
   const lightsSig = lt && lt.enabled ? lt.lights.filter((l) => l.ticked).map((l) => l.power) : [];
-  const sig = JSON.stringify([S.presets, S.model.activePreset, S.presetModified, page, view, panel, playing, vOn, (S.builtins || []).length, lightsSig]);
+  const obsSig = ob ? [ob.enabled, ob.connected, ob.status, ob.scenes, ob.scene, ob.recording, ob.recPaused, ob.streaming, ob.vcam, ob.replay] : null;
+  const sig = JSON.stringify([S.presets, S.model.activePreset, S.presetModified, page, panel && panel.kind, browserOpen, S.apps.length, vOn, (S.builtins || []).length, lightsSig, obsSig, S.health && S.health.dropouts, S.model.latency]);
   if (sig === topSig) return;
   topSig = sig;
   const opts = [{ value: "", text: S.presets.length ? "None" : "No presets" }, ...S.presets.map((p) => ({ value: p.id, text: p.name }))];
   $("presets").replaceChildren(...[
     h("span", { class: "lbl", text: "Preset" }),
     dropdown(opts, S.model.activePreset || "", (v) => v && jm("preset.apply", { id: v }), { label: "Preset", cls: "preset-dd" }),
-    S.presetModified && active ? h("span", { class: "edited", title: `Changed since ${active.name} was saved` }, h("i"), "Unsaved changes") : null,
+    S.presetModified && active ? h("span", { class: "edited", title: `Changed since ${active.name} was saved` }, h("i"), "Unsaved") : null,
     active ? button("Save", savePreset, { disabled: !S.presetModified, appearance: S.presetModified ? "primary" : "secondary", title: "Save (Ctrl+S)" }) : null,
-    button("Save as...", () => askName("Save as new preset", "", "", (name) => jm("preset.save", { name }).then((r) => r.ok && toast(`Saved ${name}`)))),
+    button("Save as...", () => askName("Save as new preset", "", "", (name) => jm("preset.save", { name }).then((r) => r.ok && toast(`Saved ${name}`))), { appearance: "subtle" }),
     active ? iconButton("dots", "Rename or delete preset", (e) => presetMenu(e, active)) : null,
   ].filter(Boolean));
-
+  const air = st ? st.onAir() : null;
+  $("onair").replaceChildren(...(air ? [air] : []));
   const right = [];
-  if (page === "mixer") {
-    const appsOpen = panel && panel.kind === "apps";
-    const appsBtn = h("fluent-toggle-button", { appearance: "subtle", size: "small", pressed: appsOpen ? "" : null, title: "Show apps and where they're routed", onclick: () => togglePanel({ kind: "apps" }) },
-      icon("apps", "start"), "Apps", h("fluent-counter-badge", { slot: "end", count: playing, size: "small", appearance: "ghost", "show-zero": "" }));
-    const tabs = h("fluent-tablist", { size: "small", activeid: view === "rows" ? "tabRows" : "tabMixer", "aria-label": "Layout" },
-      h("fluent-tab", { id: "tabMixer" }, "Mixer"), h("fluent-tab", { id: "tabRows" }, "Compact"));
-    tabs.addEventListener("change", () => { const v = tabs.activeid === "tabRows" ? "rows" : "mixer"; if (v !== view) setView(v); });
-    const voiceOpen = panel && panel.kind === "voice";
-    const voiceBtn = h("fluent-toggle-button", { appearance: "subtle", size: "small", class: "voicebtn" + (vOn ? " live" : ""), pressed: voiceOpen ? "" : null,
-      title: vOn ? `Voice FX: ${voiceNames()[vOn]} is on${vt ? " (" + vt.name + ")" : ""}` : "Voice FX: fun voices you can switch instantly", onclick: () => togglePanel({ kind: "voice" }) },
-      icon(vOn ? VOICE_ICONS[vOn] || "masks" : "masks", "start"), vOn ? voiceNames()[vOn] : "Voice FX");
-    right.push(voiceBtn, appsBtn, h("fluent-divider", { orientation: "vertical", class: "vdiv" }), tabs);
-  }
-  const lightsBtn = studioObj && studioObj.lightsButton();
-  if (lightsBtn) right.unshift(lightsBtn);
+  const lightsBtn = st && st.lightsButton();
+  if (lightsBtn) right.push(lightsBtn);
+  if (page === "mixer") right.push(h("fluent-toggle-button", { appearance: "subtle", size: "small", class: "appsbtn", pressed: browserOpen ? "" : null, title: "Apps: what's playing and which channel it's on", onclick: () => setBrowser(!browserOpen) },
+    icon("apps", "start"), "Apps", h("fluent-counter-badge", { slot: "end", count: S.apps.length, size: "small", appearance: "ghost", "show-zero": "" })));
+  const voiceOpen = panel && panel.kind === "voice";
+  right.push(h("fluent-toggle-button", { appearance: "subtle", size: "small", class: "voicebtn" + (vOn ? " live" : ""), pressed: voiceOpen ? "" : null,
+    title: vOn ? `Voice FX: ${voiceNames()[vOn]} is on${vt ? " (" + vt.name + ")" : ""}` : "Voice FX: fun voices you can switch instantly", onclick: () => { if (page !== "mixer") go("mixer"); togglePanel({ kind: "voice" }); } },
+    icon(vOn ? VOICE_ICONS[vOn] || "masks" : "masks", "start"), vOn ? voiceNames()[vOn] : "Voice FX"));
+  right.push(h("div", { class: "metrics" }, healthButton(), h("span", { text: (["Low", "Normal", "Safe"][S.model.latency] || "Normal") + " latency" }), h("span", { text: "48 kHz" })));
+  right.push(h("button", { class: "micbtn", id: "micBtn", onclick: toggleMic }, icon("mic"), h("span", { class: "mt" })));
   $("topRight").replaceChildren(...right);
+  updateMicBtn();
 }
-function setView(v) { view = v; pref.set("view2", v); boardSig = ""; render(); }
+/** The big mic button: mutes your mic in every mix at once (nobody hears it, you included). */
+function toggleMic() {
+  const c = micChannel();
+  if (!c) return toast("Add a mic channel first");
+  const all = mixList().every((mx) => lv(c, mx.id).mute);
+  jm("channel.mute", { id: c.id, mix: "all", mute: !all });
+}
+function updateMicBtn() {
+  const b = $("micBtn");
+  if (!b || !S) return;
+  const c = micChannel();
+  const muted = !!c && mixList().every((mx) => lv(c, mx.id).mute);
+  b.classList.toggle("muted", muted);
+  b.classList.toggle("none", !c);
+  b.setAttribute("aria-pressed", String(muted));
+  b.title = !c ? "No mic channel" : muted ? `${c.name} is muted everywhere. Click to unmute.` : `${c.name} is live. Click to mute it everywhere.`;
+  b.querySelector(".mt").textContent = !c ? "No mic" : muted ? "Mic muted" : "Mic live";
+  b.replaceChild(icon(muted ? "micoff" : "mic"), b.firstChild);
+}
 function presetMenu(e, p) {
   menu(e, [
     ["edit", "Rename...", () => askName("Rename preset", "", p.name, (name) => jm("preset.rename", { id: p.id, name }))],
@@ -534,17 +588,14 @@ function renderBanner() {
     action ? h("div", { slot: "actions" }, button(action[0], action[1]), action2 ? button(action2[0], action2[1], { appearance: "subtle" }) : null) : null));
   b.classList.remove("hidden");
 }
+/** Bottom left: where each mix and the apps are going right now. */
 function renderStatus() {
   const st = S.status;
-  const seg = (k, v, bad) => h("span", { class: bad ? "bad" : "" }, k ? k + " " : "", h("b", { text: v }));
+  const seg = (k, v, bad) => h("span", { class: bad ? "bad" : "", title: `${k}: ${v}` }, k ? k + " " : "", h("b", { text: v }));
   $("statusbar").replaceChildren(
-    seg("Monitor", deviceName("render", st.monitorDevice) || "None", st.monitor !== "ok"),
-    seg("Stream", S.model.streamDevice ? deviceName("render", S.model.streamDevice) || "Disconnected" : "Off", st.stream !== "ok" && st.stream !== "off"),
-    seg("Apps play into", deviceName("render", S.model.sink) || "Not set", st.sink !== "ok"),
-    h("span", { class: "grow" }),
-    healthButton(),
-    seg("Latency", ["Low", "Normal", "Safe"][S.model.latency] || "Normal", false),
-    seg("", "48 kHz", false));
+    seg("Me", shortDevice(deviceName("render", st.monitorDevice)) || "None", st.monitor !== "ok"),
+    seg("Stream", S.model.streamDevice ? shortDevice(deviceName("render", S.model.streamDevice)) || "Disconnected" : "Off", st.stream !== "ok" && st.stream !== "off"),
+    seg("Apps into", shortDevice(deviceName("render", S.model.sink)) || "Not set", st.sink !== "ok"));
 }
 
 // ---- dropout monitor (status bar) -----------------------------------------------------------------
@@ -572,35 +623,27 @@ function openHealth() {
 const appCount = (c) => (c.kind === "apps" || c.kind === "system" ? S.apps.filter((a) => a.channel === c.id).length : 0);
 function mixerSignature() {
   const m = S.model;
-  return JSON.stringify([page, view, panel, [...links], m.monitorDevice, m.streamDevice, m.monitorAlt, (m.mixes || []).map((x) => [x.id, x.name, x.icon, x.outputs]), S.status.outputs, S.status.monitorDevice, S.status.monitor, S.status.stream,
+  return JSON.stringify([page, page === "mixer" ? [focusMix().id, selected() && selected().id] : 0, [...links], m.monitorDevice, m.streamDevice, m.monitorAlt, (m.mixes || []).map((x) => [x.id, x.name, x.icon, x.outputs]), S.status.outputs, S.status.monitorDevice, S.status.monitor, S.status.stream,
     m.channels.map((c) => [c.id, c.name, c.kind, c.color, c.icon, c.device, c.status, c.plugins.map((p) => [p.uid, p.bypass, !!p.error]), !!c.fxCrashed, appCount(c), channelSub(c), voiceOn(c)]), iconsVersion,
-    S.devices.render.map((d) => d.id + d.name)]);
+    S.devices.render.map((d) => d.id + d.name), appsPop && appsPop.id]);
 }
 function renderMixer() {
   const sig = mixerSignature();
   if (sig !== boardSig) {
     boardSig = sig;
-    faders.clear();
-    $("page").replaceChildren(view === "rows" ? rowsView() : mixerView());
+    for (const k of [...faders.keys()]) if (!k.startsWith("ins:")) faders.delete(k);
+    $("page").replaceChildren(page === "routing" ? routingView() : mixerView());
   }
-  for (const c of S.model.channels)
-    for (const mx of mixList()) {
-      const f = faders.get(c.id + ":" + mx.id);
-      if (f) f.set(lv(c, mx.id).db);
-      for (const cell of document.querySelectorAll(`[data-cell="${CSS.escape(c.id + ":" + mx.id)}"]`)) cell.classList.toggle("off", lv(c, mx.id).mute);
-      for (const b of document.querySelectorAll(`[data-mute="${CSS.escape(c.id + ":" + mx.id)}"]`)) setMuteBtn(b, lv(c, mx.id).mute);
-    }
-  for (const c of S.model.channels) {
-    const all = mixList().every((mx) => lv(c, mx.id).mute);
-    for (const b of document.querySelectorAll(`[data-muteall="${CSS.escape(c.id)}"]`)) setMuteBtn(b, all);
-  }
-  for (const mx of mixList()) {
-    const L = masterLv(mx.id);
-    const f = faders.get("master:" + mx.id);
-    if (f) f.set(L.db);
-    for (const b of document.querySelectorAll(`[data-mute="master:${mx.id}"]`)) setMuteBtn(b, L.mute);
-    for (const el of document.querySelectorAll(`[data-mix="${mx.id}"]`)) el.classList.toggle("off", L.mute);
-  }
+  syncLevels();
+}
+/** Moves every fader, mute button and mix chip on screen to the engine's levels (no rebuilds, so drags survive). */
+function syncLevels() {
+  for (const [key, f] of faders) { if (!f.el.isConnected) { faders.delete(key); continue; } const v = levelOf(key); if (v) f.set(v.db); }
+  for (const b of document.querySelectorAll("[data-mute]")) { const v = levelOf(b.dataset.mute); if (v) setMuteBtn(b, v.mute); }
+  for (const el of document.querySelectorAll("[data-cell]")) { const v = levelOf(el.dataset.cell); if (v) el.classList.toggle("off", v.mute); }
+  for (const b of document.querySelectorAll("[data-in]")) { const v = levelOf(b.dataset.in); if (v) { b.classList.toggle("in", !v.mute); b.setAttribute("aria-pressed", String(!v.mute)); } }
+  for (const b of document.querySelectorAll("[data-muteall]")) { const c = S.model.channels.find((x) => x.id === b.dataset.muteall); if (c) setMuteBtn(b, mixList().every((mx) => lv(c, mx.id).mute)); }
+  for (const el of document.querySelectorAll("[data-mix]")) el.classList.toggle("off", masterLv(el.dataset.mix).mute);
 }
 function outputLabel(mx) {
   if (mx.id === "monitor") return { text: deviceName("render", S.status.monitorDevice) || "No output", bad: S.status.monitor !== "ok" };
@@ -623,11 +666,6 @@ function outputButton(mx) {
   const out = outputLabel(mx);
   return h("button", { class: "dev" + (out.bad ? " bad" : ""), title: `${mx.name} output: ${out.text}`, onclick: (e) => outputMenu(e, mx) }, h("span", { text: out.text }), icon("chev"));
 }
-function fxButton(c) {
-  const n = c.plugins.length, on = c.plugins.filter((p) => !p.bypass).length, err = c.plugins.some((p) => p.error);
-  const sel = panel && panel.kind === "fx" && panel.id === c.id;
-  return h("button", { class: "fxbtn" + (on ? " live" : "") + (err || c.fxCrashed ? " err" : "") + (sel ? " sel" : ""), title: c.fxCrashed ? "Effects crashed: click to reload" : n ? `${on} of ${n} effects active` : "Add effects", "aria-label": `Effects for ${c.name}`, onclick: () => togglePanel({ kind: "fx", id: c.id }) }, "FX", n ? h("span", { class: "n", text: String(on) }) : null);
-}
 function acceptApps(el, c) {
   if (c.kind !== "apps" && c.kind !== "system") return;
   el.addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("text/x-jm-app")) { e.preventDefault(); el.classList.add("drop"); } });
@@ -645,7 +683,8 @@ function channelBadge(c) {
   return h("button", { class: "count", title: `${n} app${n === 1 ? "" : "s"} playing here`, "aria-label": `${n} apps. Show apps.`, onclick: (e) => openAppsPop(e, c) }, String(n));
 }
 
-function rowsView() {
+/** Routing: every channel in every mix, one grid. Rows are channels, columns are mixes. */
+function routingView() {
   const table = h("div", { class: "table", style: { "--n": String(mixList().length) } });
   const head = h("div", { class: "tr thead" },
     h("div", { class: "th first" }, h("div", { class: "th-top" }, h("span", { class: "dim", text: `${S.model.channels.length} channels` }), h("span", { class: "grow" }),
@@ -653,23 +692,22 @@ function rowsView() {
   for (const mx of mixList()) {
     const L = masterLv(mx.id);
     const f = makeFader({ key: "master:" + mx.id, label: `${mx.name} output level`, horizontal: true, variant: "track", onSet: (db) => call({ cmd: "master.level", mix: mx.id, db }) });
-    head.append(h("div", { class: "th" + (L.mute ? " off" : ""), "data-mix": mx.id },
-      h("div", { class: "th-top" }, h("span", { class: "name", text: mx.name }), h("span", { class: "grow" }), outputButton(mx)),
+    head.append(h("div", { class: "th" + (L.mute ? " off" : ""), "data-mix": mx.id, style: { "--mx": mixColor(mx) } },
+      h("div", { class: "th-top" }, h("i", { class: "msw" }), h("span", { class: "name", text: mx.name }), h("span", { class: "grow" }), outputButton(mx)),
       h("div", { class: "ctl" }, muteButton("master:" + mx.id, `Mute ${mx.name} output`, () => jm("master.mute", { mix: mx.id }), L.mute), f.el, f.readout)));
   }
   table.append(head);
   S.model.channels.forEach((c, index) => {
     const nm = h("span", { class: "nm", text: c.name, title: "Click for channel settings, double-click to rename" });
     let clickTimer = 0;
-    nm.addEventListener("click", () => { clearTimeout(clickTimer); clickTimer = setTimeout(() => togglePanel({ kind: "channel", id: c.id }), 230); });
+    nm.addEventListener("click", () => { clearTimeout(clickTimer); clickTimer = setTimeout(() => { selId = c.id; pref.set("selCh", c.id); go("mixer"); }, 230); });
     nm.addEventListener("dblclick", () => { clearTimeout(clickTimer); inlineRename(nm, c.name, (v) => jm("channel.update", { id: c.id, name: v })); });
     const grip = h("button", { class: "grip", draggable: "true", title: "Drag to reorder", "aria-label": `Reorder ${c.name}` }, icon("grip"));
-    const sel = panel && (panel.kind === "fx" || panel.kind === "channel") && panel.id === c.id;
-    const row = h("div", { class: "tr ch" + (sel ? " sel" : ""), "data-ch": c.id, style: { "--ch": c.color } },
+    const row = h("div", { class: "tr ch", "data-ch": c.id, style: { "--ch": c.color } },
       h("div", { class: "in" },
         grip, h("i", { class: "dot" }), h("span", { class: "ico" }, icon(c.icon)), nm, channelBadge(c), h("span", { class: "grow" }),
         h("div", { class: "tools" },
-          fxButton(c),
+          h("button", { class: "fxbtn" + (c.plugins.some((p) => !p.bypass) ? " live" : ""), title: "Effects", "aria-label": `Effects for ${c.name}`, onclick: () => { selId = c.id; pref.set("selCh", c.id); go("mixer"); togglePanel({ kind: "fx", id: c.id }, true); } }, "FX", c.plugins.length ? h("span", { class: "n", text: String(c.plugins.filter((p) => !p.bypass).length) }) : null),
           iconButton("link", links.has(c.id) ? "Unlink Monitor and Stream" : "Link Monitor and Stream", () => toggleLink(c.id), { pressed: links.has(c.id) }),
           iconButton("dots", `${c.name} options`, (e) => channelMenu(e, c)))));
     acceptApps(row, c);
@@ -711,120 +749,79 @@ function shortDevice(name) {
   const m = /^(.*?)\s*\((.+)\)\s*$/.exec(name);
   return (m ? m[2] : name).replace(/^\d+-\s*/, "").trim();
 }
-/** One mix's fader for a channel: the track is the volume, the bright bar inside it is the live level. */
-function levelCol(key, label, mx, value, muted, onSet, onMute) {
-  const f = makeFader({ key, label, onSet, variant: "track" });
-  return h("div", { class: "lcol" + (muted ? " off" : ""), "data-cell": key },
-    f.readout, f.el,
-    h("button", { class: "lmute", "data-mute": key, title: `Mute: ${label}`, "aria-label": `Mute ${label}`, onclick: onMute }, icon(muted ? "muted" : "speaker")),
-    h("span", { class: "lname", title: mx.idx === 0 ? "Me: what you hear" : mx.idx === 1 ? "Stream: what OBS, Discord or Zoom get" : `${mx.name} mix` }, icon(mx.icon || "broadcast"), mx.short));
-}
+// ---------------------------------------------------------------------------- Mixer page
+// One fader and one mute per channel. The tabs pick which mix they control; the chips under each strip show
+// (and change) which mixes the channel is in. The focused mix's own output sits at the right end.
 function mixerView() {
-  const wrap = h("div", { class: "mixer" });
+  const mxs = mixList(), fm = focusMix(), cur = selected();
+  const tabs = h("div", { class: "mixtabs", role: "tablist", "aria-label": "Which mix the faders control" },
+    ...mxs.map((mx) => h("button", { class: "mixtab" + (mx.id === fm.id ? " on" : "") + (masterLv(mx.id).mute ? " off" : ""), role: "tab", "aria-selected": String(mx.id === fm.id), "data-mix": mx.id,
+      style: { "--mx": mixColor(mx) }, title: `${mx.idx === 0 ? "Me: what you hear" : mx.idx === 1 ? "Stream: what OBS, Discord or Zoom get" : mx.name + " mix"}\nRight-click for options`,
+      onclick: () => setFocus(mx.id), oncontextmenu: (e) => { e.preventDefault(); mixMenu(e, mx); } }, h("i", { class: "sw" }), mx.name)),
+    mxs.length < 5 ? h("button", { class: "mixtab add", title: "Add a mix", onclick: addMixDialog }, icon("plus"), "Mix") : null);
+  const head = h("div", { class: "mhd" }, h("span", { class: "mhd-l", text: "Faders control" }), tabs, h("span", { class: "grow" }),
+    h("span", { class: "mhd-hint", text: "Chips under a channel: the mixes it's in" }),
+    button("Add channel", openAddChannel, { appearance: "subtle", ic: "plus" }));
   const strips = h("div", { class: "mstrips" });
-  const mxs = mixList();
-  for (const c of S.model.channels) {
-    const sel = panel && (panel.kind === "fx" || panel.kind === "channel") && panel.id === c.id;
-    const fxOn = c.plugins.filter((p) => !p.bypass).length, fxErr = c.fxCrashed || c.plugins.some((p) => p.error);
-    const allMuted = mxs.every((mx) => lv(c, mx.id).mute);
-    const hasApps = c.kind === "apps" || c.kind === "system";
-    const sub = channelSub(c);
-    const playing = S.apps.filter((a) => a.channel === c.id && a.active);
-    const settings = () => togglePanel({ kind: "channel", id: c.id });
-    const head = h("div", { class: "mhead", draggable: "true", title: `Drag to move ${c.name}. Alt+Left or Alt+Right moves it too.`, tabindex: "-1" },
-      h("div", { class: "mwho" },
-        h("button", { class: "mtile", title: `${c.name}: settings`, "aria-label": `${c.name} settings`, onclick: settings }, icon(c.icon)),
-        h("span", { class: "mtext" },
-          h("button", { class: "mname", title: `${c.name}\nClick for channel settings`, onclick: settings, text: c.name }),
-          hasApps
-            ? h("button", { class: "mapps", "aria-haspopup": "dialog", "aria-expanded": String(!!(appsPop && appsPop.id === c.id)), title: playing.length ? `Playing: ${playing.map((a) => a.name).join(", ")}\nClick for all apps on ${c.name}` : `Apps on ${c.name}`, "aria-label": `Show the apps in ${c.name}`, onclick: (e) => openAppsPop(e, c) },
-                ...playing.slice(0, 3).map((a) => appIcon(a.exe)), h("span", { text: sub || "No apps" }), icon("chev"))
-            : voiceOn(c)
-              ? h("button", { class: "vbadge", title: `Voice FX: ${voiceNames()[voiceOn(c)]}`, onclick: () => { voiceChannel = c.id; togglePanel({ kind: "voice" }, true); } }, icon(VOICE_ICONS[voiceOn(c)] || "masks"), h("span", { text: voiceNames()[voiceOn(c)] }))
-              : h("small", { class: c.status !== "ok" && (c.kind === "input" || c.kind === "loopback") ? "bad" : "", text: sub, title: c.status !== "ok" ? c.status : deviceName(c.kind === "input" ? "capture" : "render", c.device) || "" }))),
-      h("button", { class: "mall" + (allMuted ? " on" : ""), "data-muteall": c.id, title: allMuted ? `Unmute ${c.name} everywhere` : `Mute ${c.name} everywhere`, "aria-label": `Mute ${c.name} everywhere`, "aria-pressed": String(allMuted),
-        onclick: () => jm("channel.mute", { id: c.id, mix: "all", mute: !mxs.every((mx) => lv(S.model.channels.find((x) => x.id === c.id) || c, mx.id).mute) }) }, icon(allMuted ? "muted" : "speaker")));
-    const linked = links.has(c.id);
-    const pair = h("div", { class: "lpair" }, ...mxs.map((mx) => {
-      const L = lv(c, mx.id);
-      return levelCol(c.id + ":" + mx.id, `${c.name} in ${mx.name}`, mx, L.db, L.mute, (db, prev) => channelLevel(c, mx.id, db, prev), () => jm("channel.mute", { id: c.id, mix: mx.id }));
-    }));
-    const foot = h("div", { class: "mfoot" },
-      h("button", { class: "mfx" + (fxOn ? " on" : "") + (fxErr ? " err" : ""), title: fxErr ? "Effects stopped: click to reload" : c.plugins.length ? `${fxOn} of ${c.plugins.length} effects on` : "Add effects", "aria-label": `Effects for ${c.name}`, onclick: () => togglePanel({ kind: "fx", id: c.id }) },
-        icon("fx"), h("span", { text: fxErr ? "Stopped" : "Effects" }), fxOn && !fxErr ? h("span", { class: "mfxn", text: String(fxOn) }) : null),
-      h("button", { class: "llink" + (linked ? " on" : ""), title: linked ? "Linked: all faders move together. Click to unlink." : "Link the faders so they move together", "aria-label": linked ? `Unlink ${c.name} faders` : `Link ${c.name} faders`, "aria-pressed": String(linked), onclick: () => toggleLink(c.id) }, icon("link")),
-      iconButton("dots", `${c.name} options`, (e) => channelMenu(e, c)));
-    const strip = h("div", { class: "mstrip" + (sel ? " sel" : ""), "data-ch": c.id, style: { "--ch": c.color, "--n": String(mxs.length) } }, head, pair, foot);
-    acceptApps(strip, c);
-    dragChannel(strip, head, c);
-    strips.append(strip);
-  }
+  for (const c of S.model.channels) strips.append(stripEl(c, fm, mxs, cur && cur.id === c.id));
   const add = h("button", { class: "madd", onclick: openAddChannel, title: "Add a channel" }, icon("plus"), h("span", { text: "Add channel" }));
   add.addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("text/x-jm-ch")) { e.preventDefault(); add.classList.add("dropl"); } });
   add.addEventListener("dragleave", () => add.classList.remove("dropl"));
   add.addEventListener("drop", (e) => { add.classList.remove("dropl"); const id = e.dataTransfer.getData("text/x-jm-ch"); if (id) { e.preventDefault(); moveChannel(id, S.model.channels.length); } });
   strips.append(add);
-  const outs = h("div", { class: "mouts" });
-  for (const mx of mxs) {
-    const L = masterLv(mx.id);
-    const key = "master:" + mx.id;
-    const f = makeFader({ key, label: `${mx.name} output level`, onSet: (db) => call({ cmd: "master.level", mix: mx.id, db }), variant: "track" });
-    const devs = mixDevices(mx);
-    outs.append(h("div", { class: "mout" + (L.mute ? " off" : ""), "data-mix": mx.id },
-      h("div", { class: "mout-h" }, icon(mx.icon || "broadcast"), h("b", { text: mx.name }), h("span", { class: "grow" }),
-        iconButton("dots", `${mx.name} options`, (e) => mixMenu(e, mx))),
-      h("div", { class: "mdevs" }, ...devs.map((d) => h("button", { class: "dev" + (d.bad ? " bad" : ""), title: d.title, onclick: (e) => outputMenu(e, mx, d) }, h("span", { text: d.text }), icon("chev"))),
-        devs.length < 4 ? h("button", { class: "devadd", title: `Also play ${mx.name} on another device`, onclick: (e) => addOutputMenu(e, mx) }, icon("plus"), "Add output") : null),
-      h("div", { class: "lcol" + (L.mute ? " off" : "") }, f.readout, f.el,
-        h("button", { class: "lmute", "data-mute": key, title: `Mute ${mx.name} output`, "aria-label": `Mute ${mx.name} output`, onclick: () => jm("master.mute", { mix: mx.id }) }, icon(L.mute ? "muted" : "speaker")))));
-  }
-  if (mxs.length < 5) outs.append(h("button", { class: "maddmix", onclick: addMixDialog, title: "Add a mix" }, icon("plus"), h("span", { text: "Add mix" })));
-  // The mixes live in a drawer on the right. Closed, a slim bar keeps each mix's meter and mute in view.
-  const pinned = !!drawer.pinned;
-  const rail = h("div", { class: "mrail" },
-    h("button", { class: "mrail-open", title: `${pinned ? "Mixes are pinned open" : "Show mixes"}\nCtrl+M`, "aria-label": "Show mixes", "aria-expanded": String(pinned || drawer.open), "aria-controls": "mixdrawer", onclick: () => setDrawer({ open: !drawer.open }) }, icon("chevl")),
-    ...mxs.map((mx) => {
-      const L = masterLv(mx.id), key = "master:" + mx.id;
-      return h("div", { class: "mrail-mix" + (L.mute ? " off" : ""), "data-mix": mx.id, style: { "--ch": "#7c8cff" } },
-        h("button", { class: "mrail-who", title: `${mx.name}\nClick to show the mixes`, onclick: () => setDrawer({ open: true }) }, icon(mx.icon || "broadcast"), h("span", { text: mx.short || mx.name.slice(0, 2) })),
-        h("div", { class: "mrail-meter" }, meterEl(key, false, (pk) => (pk <= 0.000001 ? 0 : dbToPos(20 * Math.log10(pk))))),
-        h("button", { class: "lmute", "data-mute": key, title: `Mute ${mx.name} output`, "aria-label": `Mute ${mx.name} output`, onclick: () => jm("master.mute", { mix: mx.id }) }, icon(L.mute ? "muted" : "speaker")));
-    }));
-  const dhead = h("div", { class: "mdhead" }, h("b", { text: "Mixes" }), h("span", { class: "grow" }),
-    iconButton("pin", pinned ? "Unpin: slide the mixes away when you're done" : "Pin open: keep the mixes beside the channels", () => setDrawer({ pinned: !pinned, open: false }), { pressed: pinned }),
-    pinned ? null : iconButton("chevr", "Hide mixes (Esc)", () => setDrawer({ open: false })));
-  const panelEl = h("div", { class: "mdrawer", id: "mixdrawer", role: pinned ? "region" : "dialog", "aria-label": "Mixes" }, dhead, outs);
-  wrap.classList.toggle("pinned", pinned);
-  wrap.classList.toggle("dopen", !pinned && !!drawer.open);
-  wrap.append(...[strips, pinned ? null : rail, panelEl].filter(Boolean));
-  return wrap;
+  return h("div", { class: "mixer", style: { "--mx": mixColor(fm) } }, head, h("div", { class: "mboard" }, strips, masterStrip(fm)));
 }
-// ---- the mixes drawer --------------------------------------------------------------------------------
-const drawer = { open: false, pinned: !!pref.get("mixPinned", false) };
-function setDrawer(ch) {
-  Object.assign(drawer, ch);
-  if ("pinned" in ch) { pref.set("mixPinned", drawer.pinned); boardSig = ""; render(); return; }
-  const w = document.querySelector(".mixer");
-  if (w) {
-    w.classList.toggle("dopen", !drawer.pinned && drawer.open);
-    const b = w.querySelector(".mrail-open");
-    if (b) b.setAttribute("aria-expanded", String(drawer.open));
-    if (drawer.open) setTimeout(() => { const f = w.querySelector(".mdrawer button, .mdrawer [tabindex]"); if (f) f.focus(); }, 180);
-  }
+function stripEl(c, fm, mxs, sel) {
+  const key = c.id + ":" + fm.id, L = lv(c, fm.id);
+  const fxOn = c.plugins.filter((p) => !p.bypass).length, fxErr = c.fxCrashed || c.plugins.some((p) => p.error);
+  const hasApps = c.kind === "apps" || c.kind === "system";
+  const sub = channelSub(c);
+  const playing = S.apps.filter((a) => a.channel === c.id && a.active);
+  const f = makeFader({ key, label: `${c.name} in ${fm.name}`, scale: true, onSet: (db, prev) => channelLevel(c, fm.id, db, prev) });
+  f.set(L.db);
+  const head = h("div", { class: "mhead", draggable: "true", title: `${c.name}\nClick to select. Drag to move it. Alt+Left or Alt+Right moves it too.` },
+    h("button", { class: "mname", onclick: () => selectChannel(c) }, icon(c.icon), h("span", { text: c.name })),
+    hasApps
+      ? h("button", { class: "mapps", "aria-haspopup": "dialog", "aria-expanded": String(!!(appsPop && appsPop.id === c.id)), title: playing.length ? `Playing: ${playing.map((a) => a.name).join(", ")}\nClick for all apps on ${c.name}` : `Apps on ${c.name}`, "aria-label": `Show the apps in ${c.name}`, onclick: (e) => openAppsPop(e, c) },
+          ...playing.slice(0, 2).map((a) => appIcon(a.exe)), h("span", { text: sub || "No apps" }))
+      : voiceOn(c)
+        ? h("button", { class: "vbadge", title: `Voice FX: ${voiceNames()[voiceOn(c)]}`, onclick: () => { voiceChannel = c.id; selectChannel(c, "voice"); } }, icon(VOICE_ICONS[voiceOn(c)] || "masks"), h("span", { text: voiceNames()[voiceOn(c)] }))
+        : h("small", { class: "msub" + (c.status !== "ok" && (c.kind === "input" || c.kind === "loopback") ? " bad" : ""), text: sub, title: c.status !== "ok" ? c.status : deviceName(c.kind === "input" ? "capture" : "render", c.device) || "" }));
+  const fx = h("button", { class: "mfx" + (fxOn ? " on" : "") + (fxErr ? " err" : ""), title: fxErr ? "Effects stopped: click to reload" : c.plugins.length ? `${fxOn} of ${c.plugins.length} effects on` : "Add effects", "aria-label": `Effects for ${c.name}`,
+    onclick: () => selectChannel(c, "fx") }, fxErr ? "Stopped" : c.plugins.length ? `${fxOn} effect${fxOn === 1 ? "" : "s"}` : "No effects");
+  const chips = h("div", { class: "mchips", role: "group", "aria-label": `Mixes ${c.name} is in` }, ...mxs.map((mx) => {
+    const inMix = !lv(c, mx.id).mute;
+    return h("button", { class: "mchip" + (inMix ? " in" : "") + (mx.id === fm.id ? " cur" : ""), "data-in": c.id + ":" + mx.id, "aria-pressed": String(inMix), style: { "--mx": mixColor(mx) },
+      title: `${mx.name}: click to ${inMix ? "take " + c.name + " out of" : "put " + c.name + " in"} this mix`, "aria-label": `${c.name} in ${mx.name}`, onclick: () => jm("channel.mute", { id: c.id, mix: mx.id }) }, mx.name.slice(0, 2));
+  }));
+  const strip = h("div", { class: "mstrip" + (sel ? " sel" : ""), "data-ch": c.id, style: { "--ch": c.color } },
+    h("i", { class: "mbar" }), head, fx,
+    h("div", { class: "mbody" + (L.mute ? " off" : ""), "data-cell": key }, f.el),
+    f.readout,
+    h("div", { class: "mbtns" }, muteButton(key, `Mute ${c.name} in ${fm.name}`, () => jm("channel.mute", { id: c.id, mix: fm.id }), L.mute),
+      iconButton(links.has(c.id) ? "link" : "dots", links.has(c.id) ? `${c.name}: faders linked across mixes. More options` : `${c.name} options`, (e) => channelMenu(e, c), { pressed: links.has(c.id) || undefined })),
+    chips);
+  strip.addEventListener("pointerdown", (e) => { if (!sel && !e.target.closest("button, .vf, .val, input")) selectChannel(c); });
+  acceptApps(strip, c);
+  dragChannel(strip, head, c);
+  return strip;
 }
-document.addEventListener("keydown", (e) => {
-  if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "m" && page === "mixer" && view === "mixer") { e.preventDefault(); if (drawer.pinned) setDrawer({ pinned: false, open: false }); else setDrawer({ open: !drawer.open }); return; }
-  if (e.key === "Escape" && drawer.open && !drawer.pinned && !openMenuEl && !appsPop && $("modalBack").classList.contains("hidden")) { e.stopPropagation(); setDrawer({ open: false }); const b = document.querySelector(".mrail-open"); if (b) b.focus(); }
-}, true);
-// A click outside the open drawer only closes it, so it never moves a fader by accident.
-document.addEventListener("pointerdown", (e) => {
-  if (!drawer.open || drawer.pinned || e.button !== 0) return;
-  const t = e.target;
-  if (!t.closest || t.closest(".mdrawer, .mrail, .menu, .modal-back, .apop, .toast, .tip")) return;
-  e.preventDefault();
-  e.stopPropagation();
-  setDrawer({ open: false });
-}, true);
+/** The focused mix's own output: where it plays, its level, its mute. */
+function masterStrip(mx) {
+  const L = masterLv(mx.id), key = "master:" + mx.id;
+  const f = makeFader({ key, label: `${mx.name} output level`, scale: true, onSet: (db) => call({ cmd: "master.level", mix: mx.id, db }) });
+  f.set(L.db);
+  const devs = mixDevices(mx);
+  return h("div", { class: "mmaster" + (L.mute ? " off" : ""), "data-mix": mx.id, style: { "--mx": mixColor(mx) }, role: "group", "aria-label": `${mx.name} output` },
+    h("i", { class: "mbar" }),
+    h("div", { class: "mm-h" }, icon(mx.icon || "broadcast"), h("b", { text: `${mx.name} out` }), h("span", { class: "grow" }), iconButton("dots", `${mx.name} options`, (e) => mixMenu(e, mx))),
+    h("div", { class: "mdevs" }, ...devs.map((d) => h("button", { class: "dev" + (d.bad ? " bad" : ""), title: d.title, onclick: (e) => outputMenu(e, mx, d) }, h("span", { text: shortDevice(d.text) || d.text }), icon("chev"))),
+      devs.length < 4 ? h("button", { class: "devadd", title: `Also play ${mx.name} on another device`, onclick: (e) => addOutputMenu(e, mx) }, icon("plus"), "Add output") : null),
+    h("div", { class: "mbody", "data-cell": key }, f.el),
+    f.readout,
+    h("div", { class: "mbtns" }, muteButton(key, `Mute ${mx.name} output`, () => jm("master.mute", { mix: mx.id }), L.mute)),
+    h("div", { class: "mm-band", text: `${mx.name} mix` }));
+}
 /** Puts a channel before position `before` (0 = first, channels.length = last). */
 function moveChannel(id, before) {
   const from = S.model.channels.findIndex((x) => x.id === id);
@@ -973,7 +970,7 @@ function addMixDialog() {
   drawIcons();
   const submit = async () => {
     const r = await jm("mix.add", { name: String(name.value || "").trim(), icon: ic });
-    if (r.ok) { closeModal(); toast("Mix added. Pick a device for it in Outputs."); }
+    if (r.ok) { closeModal(); toast("Mix added. Pick where it plays on its output strip, at the right of the Mixer."); }
   };
   modal(h("h2", { text: "Add a mix" }),
     field("Name", "", name), field("Icon", "", icons),
@@ -1011,15 +1008,19 @@ function inlineRename(el, current, save) {
 }
 function channelMenu(e, c) {
   const i = S.model.channels.findIndex((x) => x.id === c.id);
+  const allMuted = mixList().every((mx) => lv(c, mx.id).mute);
   menu(e, [
-    ["bars", "Channel settings", () => togglePanel({ kind: "channel", id: c.id }, true)],
+    ["bars", "Channel settings", () => selectChannel(c, null)],
     ["edit", "Edit name, color, icon...", () => openEditChannel(c)],
-    ["fx", "Effects", () => togglePanel({ kind: "fx", id: c.id }, true)],
+    ["fx", "Effects", () => selectChannel(c, "fx")],
     ["wand", "Voice assistant", c.kind === "input" ? () => openVoice(c.id) : null], // (a null action hides the item; a null item is a divider)
     c.kind === "apps" || c.kind === "system" ? ["apps", "Apps on this channel", () => openAppsPop({ stopPropagation() {}, currentTarget: document.querySelector(`.mstrip[data-ch="${c.id}"] .mapps, .tr.ch[data-ch="${c.id}"] .count`) || e.currentTarget }, c)] : null,
     null,
-    [view === "mixer" ? "chevl" : "up", view === "mixer" ? "Move left" : "Move up", i > 0 ? () => jm("channel.move", { id: c.id, index: i - 1 }) : null],
-    [view === "mixer" ? "chevr" : "down", view === "mixer" ? "Move right" : "Move down", i < S.model.channels.length - 1 ? () => jm("channel.move", { id: c.id, index: i + 1 }) : null],
+    [allMuted ? "speaker" : "muted", allMuted ? "Unmute everywhere" : "Mute in every mix", () => jm("channel.mute", { id: c.id, mix: "all", mute: !allMuted })],
+    ["link", links.has(c.id) ? "Unlink faders" : "Link faders (one move changes every mix)", () => toggleLink(c.id)],
+    null,
+    ["chevl", "Move left", i > 0 ? () => jm("channel.move", { id: c.id, index: i - 1 }) : null],
+    ["chevr", "Move right", i < S.model.channels.length - 1 ? () => jm("channel.move", { id: c.id, index: i + 1 }) : null],
     null,
     c.kind === "system" ? null : ["trash", "Remove", () => confirmBox(`Remove ${c.name}?`, c.kind === "apps" ? "Its apps move to System." : "", "Remove", () => jm("channel.remove", { id: c.id })), "danger"],
   ]);
@@ -1027,23 +1028,39 @@ function channelMenu(e, c) {
 
 // ============================================================================ side panel (effects or apps)
 function togglePanel(p, forceOpen) {
-  const same = panel && panel.kind === p.kind && panel.id === p.id;
+  if (p.kind === "channel") p = null;
+  const same = panel && p && panel.kind === p.kind && panel.id === p.id;
+  if (p && p.id) { selId = p.id; pref.set("selCh", p.id); }
   panel = same && !forceOpen ? null : p;
   insertAt = null;
   picking = false;
-  boardSig = ""; panelSig = ""; topSig = "";
+  boardSig = ""; panelSig = ""; topSig = ""; dockSig = "";
   render();
 }
-function openApps() { togglePanel({ kind: "apps" }, true); }
-function closePanel() { panel = null; insertAt = null; picking = false; boardSig = ""; panelSig = ""; topSig = ""; render(); }
+function openApps() { if (page !== "mixer") go("mixer"); togglePanel({ kind: "apps" }, true); }
+function closePanel() { panel = null; insertAt = null; picking = false; boardSig = ""; panelSig = ""; topSig = ""; dockSig = ""; render(); }
+/** The inspector (right): the selected channel, its effects, Voice FX or the apps list. Mixer page only. */
 function renderPanel() {
   const box = $("inspector");
-  if (!panel || page !== "mixer") { box.classList.add("hidden"); box.classList.remove("wide"); panelSig = ""; watchFx(""); return; }
+  const c = selected();
+  if (page !== "mixer" || !c) { box.classList.add("hidden"); box.classList.remove("wide"); panelSig = ""; watchFx(""); return; }
   box.classList.remove("hidden");
-  if (panel.kind === "apps") renderAppsPanel(box); else if (panel.kind === "voice") renderVoicePanel(box); else if (panel.kind === "channel") renderChannelPanel(box); else renderFxPanel(box);
-  const ch = panel.kind === "fx" ? S.model.channels.find((x) => x.id === panel.id) : null;
+  if (panel && panel.kind === "fx" && panel.id !== c.id) panel = { kind: "fx", id: c.id };
+  if (!panel) renderChannelPanel(box, c);
+  else if (panel.kind === "apps") renderAppsPanel(box);
+  else if (panel.kind === "voice") renderVoicePanel(box);
+  else renderFxPanel(box);
+  const ch = panel && panel.kind === "fx" ? c : null;
   box.classList.toggle("wide", !!(ch && fxOpen && ch.plugins.some((p) => p.uid === fxOpen && p.builtin)));
   watchFx(ch ? ch.id : "");
+}
+/** Channel | Effects tabs at the top of the inspector. */
+function inspTabs(c, on) {
+  const n = c.plugins.filter((p) => !p.bypass).length;
+  const tab = (id, label, fn) => h("button", { class: "itab" + (on === id ? " on" : ""), role: "tab", "aria-selected": String(on === id), onclick: fn }, label);
+  return h("div", { class: "itabs", role: "tablist", "aria-label": `${c.name}` },
+    tab("channel", "Channel", () => { if (on !== "channel") closePanel(); }),
+    tab("fx", c.plugins.length ? `Effects (${n})` : "Effects", () => { if (on !== "fx") togglePanel({ kind: "fx", id: c.id }, true); }));
 }
 /** Re-render without losing focus in a search box. */
 function keepFocus(box, fn) {
@@ -1145,22 +1162,37 @@ const pluginType = (p) => (p.category || "").replace(/^Fx\|?/, "").replace(/\|/g
 // ---- channel drawer: everything about one channel ----------------------------------------------
 const KIND_TEXT = { input: "Input device", loopback: "Playback capture", apps: "Apps", system: "System (every other app)" };
 const MODES = [{ value: "stereo", text: "Stereo" }, { value: "mono", text: "Mono (mix left + right)" }, { value: "left", text: "Left only" }, { value: "right", text: "Right only" }];
-function renderChannelPanel(box) {
-  const c = S.model.channels.find((x) => x.id === panel.id);
-  if (!c) return closePanel();
+function renderChannelPanel(box, c) {
   const myApps = (S.apps || []).filter((a) => a.channel === c.id);
-  const sig = JSON.stringify(["ch", c, myApps, S.devices, S.status.monitorDevice]);
+  // Levels stay out of the signature: the faders here move in place, so a drag is never interrupted.
+  const sig = JSON.stringify(["ch", { ...c, monitor: 0, stream: 0, levels: 0 }, myApps, S.devices, S.status.monitorDevice, mixList().map((m) => [m.id, m.name]), links.has(c.id)]);
   if (sig === panelSig) return;
   panelSig = sig;
+  for (const k of [...faders.keys()]) if (k.startsWith("ins:")) faders.delete(k);
   const sec = (title, ...kids) => h("section", { class: "psec" }, h("h3", { text: title }), ...kids);
   const kv = (k, v, bad) => h("div", { class: "kv" }, h("span", { text: k }), h("b", { class: bad ? "bad" : "", text: v }));
 
-  const head = h("div", { class: "ph", style: { "--ch": c.color } }, h("i", { class: "dot" }), h("span", { class: "t", text: c.name }), h("span", { class: "s", text: KIND_TEXT[c.kind] || "" }), h("span", { class: "grow" }), iconButton("x", "Close", closePanel));
-  const tools = h("div", { class: "pt" },
-    button("Edit", () => openEditChannel(c), { appearance: "subtle", ic: "edit", title: "Name, color and icon" }),
-    button("Effects", () => togglePanel({ kind: "fx", id: c.id }, true), { appearance: "subtle", ic: "fx" }),
-    c.kind === "apps" || c.kind === "system" ? button("Apps", openApps, { appearance: "subtle", ic: "apps" }) : null);
+  const head = h("div", { class: "ph", style: { "--ch": c.color } }, h("i", { class: "dot" }), h("span", { class: "t", text: c.name }), h("span", { class: "s", text: KIND_TEXT[c.kind] || "" }), h("span", { class: "grow" }),
+    iconButton("edit", "Name, color and icon", () => openEditChannel(c)), iconButton("dots", `${c.name} options`, (e) => channelMenu(e, c)));
   const body = h("div", { class: "pbody" });
+
+  // Every mix at once: the one place a channel's level in each mix sits side by side.
+  const sends = h("div", { class: "isends" }, ...mixList().map((mx) => {
+    const key = "ins:" + c.id + ":" + mx.id, L = lv(c, mx.id);
+    const f = makeFader({ key, label: `${c.name} in ${mx.name}`, horizontal: true, variant: "track", onSet: (db, prev) => channelLevel(c, mx.id, db, prev) });
+    f.set(L.db);
+    return h("div", { class: "isend" + (L.mute ? " off" : ""), "data-cell": key, style: { "--mx": mixColor(mx) } },
+      h("button", { class: "isw" + (L.mute ? "" : " in"), "data-in": key, "aria-pressed": String(!L.mute), title: `${mx.name}: click to ${L.mute ? "put " + c.name + " in" : "take " + c.name + " out of"} this mix`, "aria-label": `${c.name} in ${mx.name}`,
+        onclick: () => jm("channel.mute", { id: c.id, mix: mx.id }) }, h("i"), h("span", { text: mx.name })),
+      f.el, f.readout);
+  }));
+  const allMuted = mixList().every((mx) => lv(c, mx.id).mute);
+  body.append(sec("Level in every mix", sends,
+    h("div", { class: "row-flex isendtools" },
+      h("button", { class: "mute wide", "data-muteall": c.id, title: allMuted ? `Unmute ${c.name} everywhere` : `Mute ${c.name} in every mix`, "aria-label": `Mute ${c.name} in every mix`,
+        onclick: () => jm("channel.mute", { id: c.id, mix: "all", mute: !mixList().every((mx) => lv(S.model.channels.find((x) => x.id === c.id) || c, mx.id).mute) }) }, icon(allMuted ? "muted" : "speaker")),
+      h("span", { class: "grow", text: "Mute everywhere" }),
+      h("span", { class: "isl", text: "Link faders" }), fswitch(links.has(c.id), () => toggleLink(c.id), "Link faders: one move changes every mix"))));
 
   // Input
   const device = c.kind === "input" ? devicePicker("capture", c.device, { noneLabel: "No device" }, (v) => jm("channel.update", { id: c.id, device: v || "" }))
@@ -1174,20 +1206,13 @@ function renderChannelPanel(box) {
     h("div", { class: "field" }, h("div", { class: "row-flex spread" }, h("label", { text: "Invert phase" }),
       fswitch(!!c.invert, (on) => jm("channel.update", { id: c.id, invert: on }), "Invert phase")))));
 
-  // Sends
-  body.append(sec("Sends to",
-    ...mixList().map((mx) => h("div", { class: "send" + (lv(c, mx.id).mute ? " off" : "") },
-      fswitch(!lv(c, mx.id).mute, (on) => jm("channel.mute", { id: c.id, mix: mx.id, mute: !on }), `Send ${c.name} to ${mx.name}`),
-      h("span", { class: "nm", text: mx.name }), h("span", { class: "grow" }),
-      h("b", { text: lv(c, mx.id).mute ? "Off" : fmtDb(lv(c, mx.id).db) })))));
-
   // Effects
-  const on = c.plugins.filter((p) => !p.bypass);
-  const lat = on.reduce((t, p) => t + (p.latencyMs || 0), 0);
+  const fxOnN = c.plugins.filter((p) => !p.bypass);
+  const lat = fxOnN.reduce((t, p) => t + (p.latencyMs || 0), 0);
   body.append(sec("Effects",
     h("div", { class: "row-flex spread" },
-      h("span", { text: c.plugins.length ? `${on.length} of ${c.plugins.length} on${lat ? `, ${lat.toFixed(1)} ms` : ""}` : "None yet" }),
-      button(c.plugins.length ? "Open" : "Add effects", () => togglePanel({ kind: "fx", id: c.id }, true), { appearance: "subtle", ic: "fx" })),
+      h("span", { text: c.plugins.length ? `${fxOnN.length} of ${c.plugins.length} on${lat ? `, ${lat.toFixed(1)} ms` : ""}` : "None yet" }),
+      button(c.plugins.length ? "Edit effects" : "Add effects", () => togglePanel({ kind: "fx", id: c.id }, true), { appearance: "subtle", ic: "fx" })),
     c.fxCrashed ? h("div", { class: "hint bad", text: "Crashed. Open the effects to reload them." }) : null));
 
   // Apps
@@ -1214,7 +1239,7 @@ function renderChannelPanel(box) {
 
   if (c.kind !== "system")
     body.append(h("div", { class: "pfoot" }, button("Remove channel", () => confirmBox(`Remove ${c.name}?`, c.kind === "apps" ? "Its apps move to System." : "", "Remove", () => jm("channel.remove", { id: c.id })), { appearance: "subtle", ic: "trash" })));
-  keepFocus(box, () => box.replaceChildren(head, tools, body));
+  keepFocus(box, () => box.replaceChildren(head, inspTabs(c, "channel"), body));
 }
 function fmtTrim(v) { return (v > 0 ? "+" : "") + Number(v).toFixed(1) + " dB"; }
 
@@ -1224,7 +1249,7 @@ function watchFx(id) {
   call({ cmd: "fx.watch", channel: id });
 }
 function renderFxPanel(box) {
-  const c = S.model.channels.find((x) => x.id === panel.id);
+  const c = selected();
   if (!c) return closePanel();
   // Built-in editors update in place; their settings stay out of the signature so a drag isn't interrupted.
   for (const p of c.plugins) if (p.builtin && editors.has(p.uid)) editors.get(p.uid).update(p);
@@ -1234,7 +1259,8 @@ function renderFxPanel(box) {
   const total = c.plugins.reduce((t, p) => t + (p.bypass ? 0 : p.latencyMs || 0), 0);
   const allOff = c.plugins.length && c.plugins.every((p) => p.bypass);
   const pasteFrom = chainClip && chainClip !== c.id && S.model.channels.find((x) => x.id === chainClip);
-  const head = h("div", { class: "ph", style: { "--ch": c.color } }, h("i", { class: "dot" }), h("span", { class: "t", text: c.name }), h("span", { class: "s", text: "Effects" }), h("span", { class: "grow" }), iconButton("x", "Close", closePanel));
+  const head = h("div", { class: "ph", style: { "--ch": c.color } }, h("i", { class: "dot" }), h("span", { class: "t", text: c.name }), h("span", { class: "s", text: KIND_TEXT[c.kind] || "" }), h("span", { class: "grow" }),
+    iconButton("dots", `${c.name} options`, (e) => channelMenu(e, c)));
   const tools = h("div", { class: "pt" },
     button(allOff ? "Enable all" : "Bypass all", () => jm("chain.bypass", { channel: c.id }), { appearance: "subtle", ic: "power", disabled: !c.plugins.length }),
     iconButton("copy", "Copy these effects", () => { chainClip = c.id; toast(`Copied ${c.plugins.length} effect${c.plugins.length === 1 ? "" : "s"}`); panelSig = ""; renderPanel(); }, { disabled: !c.plugins.length }),
@@ -1266,8 +1292,7 @@ function renderFxPanel(box) {
           : button("Add effect", addFx, { appearance: "primary", ic: "plus" })));
   body.append(list);
   if (picking) body.append(pickerEl(c));
-  body.append(h("div", { class: "sends" }, ...mixList().flatMap((mx) => [h("span", { text: `To ${mx.name}` }), h("b", { text: lv(c, mx.id).mute ? "Muted" : fmtDb(lv(c, mx.id).db) })])));
-  keepFocus(box, () => box.replaceChildren(head, tools, body));
+  keepFocus(box, () => box.replaceChildren(head, inspTabs(c, "fx"), tools, body));
 }
 function pickerEl(c) {
   const search = textInput({ value: pluginFilter, placeholder: "Search plugins", label: "Search plugins", oninput: (v) => { pluginFilter = v; panelSig = ""; renderPanel(); } });
@@ -1359,6 +1384,208 @@ function pasteMenu(e, c, from) {
   ]);
 }
 
+// ============================================================================ apps browser (left of the Mixer)
+let browserSig = "", browserFilter = "";
+function setBrowser(open) { browserOpen = open; pref.set("browser", open); browserSig = ""; topSig = ""; render(); }
+function renderBrowser() {
+  const box = $("browser");
+  if (page !== "mixer" || !browserOpen) { box.classList.add("hidden"); browserSig = ""; return; }
+  box.classList.remove("hidden");
+  const targets = S.model.channels.filter((c) => c.kind === "apps" || c.kind === "system");
+  const sig = JSON.stringify([S.apps, targets.map((c) => [c.id, c.name, c.color, c.icon, c.apps]), browserFilter, iconsVersion]);
+  if (sig === browserSig) return;
+  browserSig = sig;
+  const q = browserFilter.trim().toLowerCase();
+  const match = (n, e) => !q || (n + " " + e).toLowerCase().includes(q);
+  const row = (exe, name, chId, active, running) => {
+    const ch = targets.find((t) => t.id === chId);
+    const move = (e) => menu(e, [{ header: `${name} plays on` }, ...targets.map((t) => [t.icon, t.name, () => jm("app.assign", { exe, channel: t.id }), t.id === chId ? "cur" : ""])]);
+    const r = h("div", { class: "brow" + (running ? "" : " idle") + (active ? " live" : ""), draggable: "true", title: `${exe}${running ? "" : " (not running)"}\nDrag onto a channel to move its sound there.` },
+      h("span", { class: "bic" }, appIcon(exe, "aico") || icon("app")),
+      h("span", { class: "bnm", text: name }),
+      active ? h("span", { class: "apbars", "aria-label": "Playing" }, h("i"), h("i"), h("i")) : null,
+      h("button", { class: "bch", style: { "--ch": ch ? ch.color : "#5f6b82" }, title: `On ${ch ? ch.name : "no channel"}. Click to move it.`, "aria-label": `${name} plays on ${ch ? ch.name : "no channel"}. Move it.`, onclick: move }, h("i"), h("span", { text: ch ? ch.name : "None" })));
+    r.addEventListener("dragstart", (e) => { e.dataTransfer.setData("text/x-jm-app", exe); e.dataTransfer.effectAllowed = "move"; });
+    return r;
+  };
+  const playing = S.apps.filter((a) => match(a.name, a.exe)).sort((a, b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name));
+  const idle = [];
+  for (const c of targets) if (c.kind === "apps") for (const exe of c.apps || []) if (!S.apps.some((a) => a.exe === exe) && match(exe, exe)) idle.push([exe, c.id]);
+  const search = textInput({ value: browserFilter, placeholder: "Search apps", label: "Search apps", oninput: (v) => { browserFilter = v; renderBrowser(); } });
+  search.setAttribute("data-k", "bsearch");
+  keepFocus(box, () => box.replaceChildren(
+    h("div", { class: "bhead" }, icon("apps"), h("b", { text: "Apps" }), h("span", { class: "grow" }), iconButton("chevl", "Hide apps", () => setBrowser(false))),
+    h("div", { class: "bsearch" }, search),
+    h("div", { class: "blist" },
+      h("div", { class: "bsec", text: `Running (${playing.length})` }),
+      ...(playing.length ? playing.map((a) => row(a.exe, a.name, a.channel, a.active, true)) : [h("div", { class: "bempty", text: q ? "No matches" : "Nothing is playing" })]),
+      idle.length ? h("div", { class: "bsec", text: `Not running (${idle.length})` }) : null,
+      ...idle.map(([exe, ch]) => row(exe, exe.replace(/\.exe$/i, ""), ch, false, false))),
+    h("div", { class: "bfoot", text: "Drag an app onto a channel to move its sound there." })));
+}
+
+// ============================================================================ effects dock (below the Mixer)
+// The selected channel's effects, left to right, with each built-in effect's main knobs. The full editor is in
+// the inspector's Effects tab.
+let dockSig = "";
+const dockKnobs = new Map(); // "uid:param" -> { k, at }
+function setDock(open) { dockOpen = open; pref.set("dock", open); dockSig = ""; renderDock(); }
+function renderDock() {
+  const box = $("dock"), c = selected();
+  if (page !== "mixer" || !c) { box.classList.add("hidden"); dockSig = ""; return; }
+  box.classList.remove("hidden");
+  box.classList.toggle("shut", !dockOpen);
+  const sig = JSON.stringify([c.id, c.name, c.color, c.plugins.map((p) => [p.uid, p.name, p.bypass, p.error, p.pluginId, p.latencyMs]), c.fxCrashed, dockOpen, panel && panel.kind, fxOpen, (S.builtins || []).length]);
+  if (sig !== dockSig) { dockSig = sig; buildDock(box, c); }
+  const now = performance.now(); // follow changes made elsewhere (the editor, a deck dial), but not while turning here
+  for (const p of c.plugins) if (p.params) for (const [id, v] of Object.entries(p.params)) { const d = dockKnobs.get(p.uid + ":" + id); if (d && now - d.at > 600) d.k.set(v); }
+}
+function buildDock(box, c) {
+  dockKnobs.clear();
+  const on = c.plugins.filter((p) => !p.bypass), lat = on.reduce((t, p) => t + (p.latencyMs || 0), 0);
+  const head = h("div", { class: "dhead" },
+    h("button", { class: "dtog", "aria-expanded": String(dockOpen), title: dockOpen ? "Hide the effects chain" : "Show the effects chain", onclick: () => setDock(!dockOpen) }, icon(dockOpen ? "down" : "up")),
+    h("i", { class: "dot", style: { "--ch": c.color } }), h("b", { text: `Effects on ${c.name}` }),
+    h("span", { class: "dsub", text: c.plugins.length ? `${on.length} of ${c.plugins.length} on, left to right${lat ? `, ${lat.toFixed(1)} ms` : ""}` : "None yet" }),
+    h("span", { class: "grow" }),
+    c.plugins.length ? button(c.plugins.every((p) => p.bypass) ? "Turn all on" : "Bypass all", () => jm("chain.bypass", { channel: c.id }), { appearance: "subtle", ic: "power" }) : null,
+    button("Full editor", () => togglePanel({ kind: "fx", id: c.id }, true), { appearance: "subtle", ic: "fx" }));
+  if (!dockOpen) { box.replaceChildren(head); return; }
+  const row = h("div", { class: "dchain" });
+  c.plugins.forEach((p, i) => row.append(fxTile(c, p, i)));
+  row.append(h("button", { class: "fxdev add", title: "Add an effect at the end", "aria-label": "Add effect",
+    onclick: () => { selId = c.id; panel = { kind: "fx", id: c.id }; picking = true; insertAt = null; panelSig = ""; dockSig = ""; render(); } }, icon("plus"), h("span", { text: c.plugins.length ? "Add" : "Add effect" })));
+  box.replaceChildren(head, row);
+}
+function fxTile(c, p, i) {
+  const spec = p.builtin ? builtinSpec(p.pluginId) : null;
+  const open = () => { if (p.error) return; if (p.builtin) { fxOpen = p.uid; togglePanel({ kind: "fx", id: c.id }, true); } else jm("plugin.editor", { uid: p.uid }); };
+  const nameEl = h("button", { class: "fxn", text: p.name, title: p.builtin ? `${p.name}: open its settings` : `${p.name}: open the plugin window`, onclick: open });
+  const body = h("div", { class: "fxb" });
+  if (p.error) body.append(h("small", { class: "err", text: p.error, title: p.error }));
+  else if (spec && p.params) {
+    for (const x of spec.params.filter((q) => !(q.choices && q.choices.length)).slice(0, 3)) {
+      let last = 0;
+      const k = knob({ label: x.name, min: x.min, max: x.max, log: x.log, step: x.step, def: x.def, value: p.params[x.id] ?? x.def, size: 34, color: c.color, format: (v) => fmtParam(x, v),
+        onChange: (v, final) => {
+          const d = dockKnobs.get(p.uid + ":" + x.id);
+          const now = performance.now();
+          if (d) d.at = now;
+          if (final || now - last > 50) { last = now; call({ cmd: "fx.set", uid: p.uid, params: { [x.id]: v } }); }
+        } });
+      dockKnobs.set(p.uid + ":" + x.id, { k, at: 0 });
+      body.append(k.el);
+    }
+  } else body.append(button("Open window", () => jm("plugin.editor", { uid: p.uid }), { appearance: "subtle", ic: "open" }));
+  const fh = h("div", { class: "fxh", draggable: "true", title: "Drag to reorder" },
+    h("button", { class: "pwr" + (p.bypass ? "" : " on"), "aria-pressed": String(!p.bypass), title: p.bypass ? `Turn ${p.name} on` : `Turn ${p.name} off`, "aria-label": `${p.name} on`, onclick: () => jm("plugin.bypass", { uid: p.uid, bypass: !p.bypass }) }, icon("power")),
+    nameEl, iconButton("dots", `${p.name} options`, (e) => fxMenu(e, c, p, i, nameEl)));
+  const tile = h("div", { class: "fxdev" + (p.bypass ? " off" : "") + (p.error ? " err" : "") + (panel && panel.kind === "fx" && fxOpen === p.uid ? " sel" : ""), "data-uid": p.uid }, fh, body);
+  fh.addEventListener("dragstart", (e) => { e.dataTransfer.setData("text/x-jm-fx", p.uid); e.dataTransfer.effectAllowed = "move"; tile.classList.add("dragging"); });
+  fh.addEventListener("dragend", () => tile.classList.remove("dragging"));
+  tile.addEventListener("dragover", (e) => { if (!e.dataTransfer.types.includes("text/x-jm-fx")) return; e.preventDefault(); const right = e.offsetX > tile.clientWidth / 2; tile.classList.toggle("dropr", right); tile.classList.toggle("dropl", !right); });
+  tile.addEventListener("dragleave", () => tile.classList.remove("dropl", "dropr"));
+  tile.addEventListener("drop", (e) => {
+    const right = tile.classList.contains("dropr");
+    tile.classList.remove("dropl", "dropr");
+    const uid = e.dataTransfer.getData("text/x-jm-fx");
+    if (!uid) return;
+    e.preventDefault();
+    const from = c.plugins.findIndex((x) => x.uid === uid);
+    let to = i + (right ? 1 : 0);
+    if (from < to) to -= 1;
+    if (from !== to) jm("plugin.move", { uid, index: to });
+  });
+  return tile;
+}
+
+// ============================================================================ Home: everything at a glance
+let homeSig = "";
+function panelBox(title, ic, opts, ...kids) {
+  const { span = 4, extra = null, cls = "" } = opts || {};
+  return h("section", { class: "hp " + cls, style: { "--span": String(span) }, "aria-label": title },
+    h("div", { class: "hp-h" }, icon(ic), h("b", { text: title }), h("span", { class: "grow" }), extra), h("div", { class: "hp-b" }, ...kids));
+}
+function renderHome() {
+  const st = studioUi();
+  const mic = micChannel();
+  const sig = JSON.stringify(["home", S.presets, S.model.activePreset, S.presetModified, mixList().map((m) => [m.id, m.name, m.outputs, m.icon]), S.status.monitorDevice, S.status.monitor, S.model.streamDevice, S.status.stream,
+    mic && { ...mic, monitor: 0, stream: 0, levels: 0, plugins: mic.plugins.map((p) => [p.name, p.bypass]) }, S.apps.filter((a) => a.active), S.model.channels.map((c) => [c.id, c.name, c.color]), iconsVersion, st.shape(), S.health, S.model.latency]);
+  const pg = $("page");
+  if (sig !== homeSig || boardSig !== "home") {
+    boardSig = "home"; homeSig = sig;
+    for (const k of [...faders.keys()]) if (!k.startsWith("ins:")) faders.delete(k);
+    pg.replaceChildren(h("div", { class: "home" }, ...homePanels(st, mic)));
+  }
+  st.updateLights(pg);
+  syncLevels();
+}
+function homePanels(st, mic) {
+  const out = [];
+  // My mic: level, effects chain, voice
+  if (mic) {
+    const vOn = voiceOn(mic);
+    out.push(panelBox("My mic", "mic", { span: 5, extra: button("Open in Mixer", () => { selId = mic.id; pref.set("selCh", mic.id); go("mixer"); }, { appearance: "subtle" }) },
+      h("div", { class: "hm-mic" }, h("div", { class: "hm-who" }, h("b", { text: mic.name }), h("small", { text: channelSub(mic) })), h("div", { class: "meter hm-meter" }, meterEl(mic.id + ":in", true))),
+      h("div", { class: "hm-chain" }, ...(mic.plugins.length ? mic.plugins.map((p, i) => [i ? h("span", { class: "arr", text: "›" }) : null, h("button", { class: "chipbtn sm" + (p.bypass ? " dim" : " on"), title: p.bypass ? `${p.name} (off)` : p.name,
+        onclick: () => { selId = mic.id; pref.set("selCh", mic.id); fxOpen = p.builtin ? p.uid : fxOpen; go("mixer"); togglePanel({ kind: "fx", id: mic.id }, true); }, text: p.name })]).flat().filter(Boolean) : [h("span", { class: "st-empty", text: "No effects yet" })])),
+      h("div", { class: "st-chips" },
+        button(vOn ? `Voice FX: ${voiceNames()[vOn]}` : "Voice FX: off", () => { voiceChannel = mic.id; go("mixer"); togglePanel({ kind: "voice" }, true); }, { ic: VOICE_ICONS[vOn] || "masks", appearance: vOn ? "primary" : "secondary" }),
+        button("Voice assistant", () => openVoice(mic.id), { ic: "wand", appearance: "subtle" }))));
+  }
+  // Mixes: every mix's output level and mute
+  out.push(panelBox("Mixes", "headphones", { span: mic ? 7 : 12, extra: mixList().length < 5 ? button("Add mix", addMixDialog, { appearance: "subtle", ic: "plus" }) : null },
+    ...mixList().map((mx) => {
+      const L = masterLv(mx.id), key = "home:master:" + mx.id;
+      const f = makeFader({ key, label: `${mx.name} output level`, horizontal: true, variant: "track", onSet: (db) => call({ cmd: "master.level", mix: mx.id, db }) });
+      f.set(L.db);
+      const devs = mixDevices(mx);
+      return h("div", { class: "hm-mix" + (L.mute ? " off" : ""), "data-cell": key, style: { "--mx": mixColor(mx) } },
+        h("i", { class: "msw" }),
+        h("button", { class: "hm-mixname", title: `Show ${mx.name} in the Mixer`, onclick: () => { focusId = mx.id; pref.set("focusMix", mx.id); go("mixer"); } }, h("b", { text: mx.name }), h("small", { text: devs.map((d) => shortDevice(d.text) || d.text).join(", ") })),
+        f.el, f.readout, muteButton(key, `Mute ${mx.name} output`, () => jm("master.mute", { mix: mx.id }), L.mute));
+    })));
+  // Presets
+  out.push(panelBox("Presets", "layers", { span: 3 },
+    h("div", { class: "hm-presets" }, ...S.presets.map((p) => h("button", { class: "chipbtn wide" + (p.id === S.model.activePreset ? " on" : ""), "aria-pressed": String(p.id === S.model.activePreset), onclick: () => jm("preset.apply", { id: p.id }) },
+      h("span", { text: p.name }), p.id === S.model.activePreset ? h("small", { text: S.presetModified ? "Unsaved changes" : "On" }) : null)),
+      h("button", { class: "chipbtn wide ghost", onclick: () => askName("Save as new preset", "", "", (name) => jm("preset.save", { name }).then((r) => r.ok && toast(`Saved ${name}`))) }, icon("plus"), "Save current as..."))));
+  out.push(panelBox("OBS", "record", { span: 5, extra: button("Studio", () => go("studio"), { appearance: "subtle" }) }, st.obsPanel(false)));
+  out.push(panelBox("Lights", "bulb", { span: 4 }, st.lightsPanel()));
+  out.push(panelBox("Camera", "camera", { span: 5, extra: button("Studio", () => go("studio"), { appearance: "subtle" }) }, st.camPanel(false)));
+  // Playing now
+  const playing = S.apps.filter((a) => a.active);
+  out.push(panelBox("Playing now", "music", { span: 4, extra: button("Apps", () => { setBrowser(true); go("mixer"); }, { appearance: "subtle" }) },
+    playing.length ? h("div", { class: "st-list" }, ...playing.map((a) => { const ch = S.model.channels.find((c) => c.id === a.channel); return h("div", { class: "st-li" }, h("span", { class: "hm-app" }, appIcon(a.exe) || icon("app"), h("span", { text: a.name })), h("span", { class: "bch static", style: { "--ch": ch ? ch.color : "#5f6b82" } }, h("i"), h("span", { text: ch ? ch.name : "" }))); }))
+      : h("div", { class: "st-empty", text: "Nothing is playing" })));
+  // Sound health
+  const n = (S.health && S.health.dropouts) || 0;
+  out.push(panelBox("Sound", "wave", { span: 3 },
+    h("div", { class: "st-list" },
+      h("div", { class: "st-li" }, h("span", { text: "Dropouts" }), h("button", { class: "chipbtn sm" + (n ? " bad" : " on"), onclick: openHealth, text: n ? String(n) : "None" })),
+      h("div", { class: "st-li" }, h("span", { text: "Latency" }), h("b", { text: ["Low", "Normal", "Safe"][S.model.latency] || "Normal" })),
+      h("div", { class: "st-li" }, h("span", { text: "Format" }), h("b", { text: "48 kHz" }))),
+    button("Audio settings", () => openSettings("audio"), { appearance: "subtle", ic: "gear" })));
+  return out;
+}
+
+// ============================================================================ Studio: camera, lights, OBS
+function renderStudioPage() {
+  const st = studioUi();
+  const sig = JSON.stringify(["studio", st.shape()]);
+  const pg = $("page");
+  if (sig !== homeSig || boardSig !== "studio") {
+    boardSig = "studio"; homeSig = sig;
+    pg.replaceChildren(h("div", { class: "home studio-pg" },
+      panelBox("Camera", "camera", { span: 6 }, st.camPanel(true)),
+      h("div", { class: "hp-col", style: { "--span": "6" } },
+        panelBox("Lights", "bulb", { span: 12, extra: button("Light settings", () => openSettings("lights"), { appearance: "subtle", ic: "gear" }) }, st.lightsPanel()),
+        panelBox("OBS", "record", { span: 12, extra: button("OBS settings", () => openSettings("obs"), { appearance: "subtle", ic: "gear" }) }, st.obsPanel(true)))));
+  }
+  st.updateLights(pg);
+  st.updateCams(pg);
+}
+
 // ============================================================================ effects library page
 function renderEffectsPage() {
   const sig = JSON.stringify(["lib", S.plugins, S.scanning, S.scanProgress, pluginFilter, pluginCat, S.model.channels.map((c) => [c.id, c.name, c.color, c.plugins.map((p) => p.pluginId)])]);
@@ -1425,6 +1652,7 @@ document.addEventListener("keydown", (e) => {
   // shortcuts
   if (e.ctrlKey && !e.shiftKey && !e.altKey && k === "s") { e.preventDefault(); if (S && S.presetModified) savePreset(); return; }
   if (e.ctrlKey && !e.shiftKey && !e.altKey && k === ",") { e.preventDefault(); if (!settingsOpen) openSettings(); return; }
+  if (e.ctrlKey && !e.shiftKey && !e.altKey && /^[1-6]$/.test(e.key) && $("modalBack").classList.contains("hidden")) { e.preventDefault(); go(PAGES[Number(e.key) - 1][0]); return; }
   // browser keys that make no sense here: reload, print, find, zoom, save page, view source, history
   if (e.key === "F5" || e.key === "F7" || e.key === "F12" && !e.ctrlKey ||
       e.ctrlKey && ["r", "p", "f", "g", "u", "h", "j", "=", "+", "-", "0"].includes(k) ||

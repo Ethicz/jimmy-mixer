@@ -3,6 +3,7 @@
 A Wave Link style mixer for Windows that works with any audio setup, hosts VST3 effects, runs your stream decks
 itself, and controls Key Lights, webcams and OBS. No Elgato, OBSBOT or Logitech software needed.
 
+- **One hub**: Home (everything at a glance), Mixer, Routing, Effects, Deck and Studio, along the bottom. The Mixer has one fader and one mute per channel; tabs at the top pick which mix they control, so adding a mix adds a tab, not more buttons. Routing shows every channel in every mix as one grid. Click a channel for its inspector (its level in every mix, input, apps) and its effects chain, docked under the faders.
 - **Channels** for your mic, other inputs and apps (up to 16). Apps are captured one by one; drag them between channels.
 - **Mixes**: Me (what you hear) and Stream (what OBS, Discord or Zoom hear), plus up to three more, each with its own level and mute per channel and up to 3 output devices.
 - **Effects**: 32 built-in effects (noise removal, EQ, compressor, de-esser, limiter, a 25-effect vocal library and a 21-voice voice changer) and any VST3 plugin. Each channel's effects run in their own process, so a crashing plugin never takes the mixer down. See [docs/EFFECTS.md](docs/EFFECTS.md).

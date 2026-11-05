@@ -8,27 +8,28 @@
   <title>Jimmy Mixer</title>
   <link rel="stylesheet" href="app.css">
 </head>
-<body>
-  <nav class="sidenav" aria-label="Sections">
-    <div class="mark" aria-hidden="true" id="mark"></div>
-    <button class="rail-btn on" data-page="mixer" id="navMixer" title="Mixer" aria-label="Mixer"></button>
-    <button class="rail-btn" data-page="deck" id="navDeck" title="Deck" aria-label="Deck"></button>
-    <button class="rail-btn" data-page="effects" id="navEffects" title="Effects library" aria-label="Effects library"></button>
-    <span class="rail-gap"></span>
-    <button class="rail-btn" id="navSettings" title="Settings" aria-label="Settings"></button>
-  </nav>
-
+<body class="studio">
   <div class="app">
     <header class="top">
+      <div class="brand"><span class="mark" aria-hidden="true" id="mark"></span><span class="bname">Jimmy Mixer</span></div>
       <div class="presets" id="presets"></div>
+      <div class="onair" id="onair"></div>
       <div class="top-right" id="topRight"></div>
     </header>
     <div class="banner hidden" id="banner" role="status"></div>
     <div class="body">
-      <main class="page" id="page"></main>
-      <aside class="inspector hidden" id="inspector" aria-label="Effects"></aside>
+      <aside class="browser hidden" id="browser" aria-label="Apps"></aside>
+      <div class="center">
+        <main class="page" id="page"></main>
+        <section class="dock hidden" id="dock" aria-label="Effects chain"></section>
+      </div>
+      <aside class="inspector hidden" id="inspector" aria-label="Inspector"></aside>
     </div>
-    <footer class="statusbar" id="statusbar"></footer>
+    <nav class="pagebar" id="pagebar" aria-label="Pages">
+      <div class="statusbar" id="statusbar"></div>
+      <div class="pages" id="pages" role="tablist" aria-label="Pages"></div>
+      <div class="pb-right" id="pbRight"></div>
+    </nav>
   </div>
 
   <div class="modal-back hidden" id="modalBack"><div class="modal" id="modal" role="dialog" aria-modal="true"></div></div>

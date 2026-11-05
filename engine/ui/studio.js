@@ -269,6 +269,9 @@ export function studio(ui) {
     const c = selectedCam();
     const page = document.querySelector('.spage[data-tab="cams"]');
     if (!c || !page) return;
+    syncCamRows(page, c);
+  }
+  function syncCamRows(page, c) {
     for (const row of page.querySelectorAll(".cam-row")) {
       const x = c.ctrls.find((y) => y.key === row.dataset.key);
       const el = row.querySelector(".cam-slider"), val = row.querySelector(".cam-val"), au = row.querySelector(".cam-auto input");
@@ -302,13 +305,137 @@ export function studio(ui) {
       toast(e && e.name === "NotAllowedError" ? "Jimmy Mixer wasn't allowed to use the camera" : "The camera didn't start (another app may have it)", true);
     }
   }
-  function previewBar() { return h("div", { class: "cam-pvbar" }, iconButton("x", "Hide preview", () => { stopPreview(); ui.rerender(); })); }
+  function previewBar() { return h("div", { class: "cam-pvbar" }, iconButton("x", "Hide preview", () => { stopPreview(); if (ui.settingsShowing("cams")) ui.rerender(); ui.changed(); })); }
   function stopPreview() {
     if (preview && preview.stream) preview.stream.getTracks().forEach((t) => t.stop());
     preview = null;
   }
 
-  return { load, setLights, setObs, setCams, lightsPage, obsPage, camPage, openLights, lightsButton, lights: () => LT, obs: () => OB, cams: () => CM };
+  // ---------------------------------------------------------------------------------------- Home, Studio page and top bar
+  const obsDo = (what, extra = {}) => jm("obs.do", { what, ...extra });
+  /** Stopping a recording or a stream asks first: one stray click shouldn't end a session. */
+  function obsToggle(what, running, label) {
+    if (!running) return obsDo(what, { mode: "on" });
+    confirmBox(`Stop ${label}?`, "", `Stop ${label}`, () => obsDo(what, { mode: "off" }));
+  }
+  const setup = (text, tab, verb) => h("div", { class: "st-setup" }, h("span", { text }), button(verb || "Set up", () => ui.openSettings(tab), { appearance: "secondary", ic: "gear" }));
+  /** Top bar: OBS's on-air state and its main buttons, while OBS control is on. */
+  function onAir() {
+    if (!OB || !OB.enabled) return null;
+    if (!OB.connected) return h("button", { class: "air-off", title: "OBS settings", onclick: () => ui.openSettings("obs") }, h("i"), `OBS: ${OB.status || "not connected"}`);
+    const rec = h("button", { class: "air rec" + (OB.recording ? " on" : "") + (OB.recPaused ? " paused" : ""), "aria-pressed": String(!!OB.recording), title: OB.recording ? "Recording. Click to stop." : "Start recording", onclick: () => obsToggle("record", OB.recording, "recording") }, h("i"), OB.recording ? (OB.recPaused ? "Paused" : "REC") : "Record");
+    const parts = [rec];
+    if (OB.recording) parts.push(iconButton(OB.recPaused ? "play" : "pause", OB.recPaused ? "Resume recording" : "Pause recording", () => obsDo("recpause")));
+    parts.push(h("button", { class: "air live" + (OB.streaming ? " on" : ""), "aria-pressed": String(!!OB.streaming), title: OB.streaming ? "Live. Click to stop streaming." : "Start streaming", onclick: () => obsToggle("stream", OB.streaming, "streaming") }, h("i"), OB.streaming ? "LIVE" : "Go live"));
+    parts.push(h("button", { class: "air cam" + (OB.vcam ? " on" : ""), "aria-pressed": String(!!OB.vcam), title: OB.vcam ? "Virtual camera is on" : "Start the virtual camera", onclick: () => obsDo("vcam") }, icon("camera"), "Virtual cam"));
+    if ((OB.scenes || []).length) parts.push(dropdown(OB.scenes.map((x) => ({ value: x, text: x })), OB.scene || "", (v) => v && obsDo("scene", { scene: v }), { label: "OBS scene", cls: "air-scene" }));
+    return h("div", { class: "air-box", role: "group", "aria-label": "OBS" }, ...parts);
+  }
+  /** OBS: scenes and the main buttons. full adds the sources in the scene and the audio inputs. */
+  function obsPanel(full) {
+    if (!OB) { load(); return h("div", { class: "st-empty", text: "Loading..." }); }
+    if (!OB.enabled) return setup("OBS control is off.", "obs");
+    if (!OB.connected) return setup(`OBS: ${OB.status || "not connected"}. Open OBS, or check the password.`, "obs", "OBS settings");
+    const scenes = h("div", { class: "st-chips", role: "group", "aria-label": "Scenes" }, ...(OB.scenes || []).map((x) => h("button", { class: "chipbtn" + (x === OB.scene ? " on" : ""), "aria-pressed": String(x === OB.scene), onclick: () => obsDo("scene", { scene: x }), text: x })));
+    const ctl = h("div", { class: "st-chips" },
+      h("button", { class: "chipbtn rec" + (OB.recording ? " on" : ""), onclick: () => obsToggle("record", OB.recording, "recording") }, h("i", { class: "rdot" }), OB.recording ? "Stop recording" : "Record"),
+      OB.recording ? h("button", { class: "chipbtn" + (OB.recPaused ? " on" : ""), onclick: () => obsDo("recpause") }, OB.recPaused ? "Resume" : "Pause") : null,
+      h("button", { class: "chipbtn live" + (OB.streaming ? " on" : ""), onclick: () => obsToggle("stream", OB.streaming, "streaming") }, OB.streaming ? "Stop stream" : "Go live"),
+      h("button", { class: "chipbtn" + (OB.vcam ? " on" : ""), onclick: () => obsDo("vcam") }, "Virtual cam"),
+      full ? h("button", { class: "chipbtn" + (OB.replay ? " on" : ""), onclick: () => obsDo("replay") }, "Replay buffer") : null,
+      full && OB.replay ? h("button", { class: "chipbtn", onclick: () => obsDo("replaysave") }, "Save replay") : null);
+    const out = [h("div", { class: "st-k", text: "Scenes" }), scenes, h("div", { class: "st-k", text: "Controls" }), ctl];
+    if (full) {
+      const items = (OB.sources || {})[OB.scene] || [];
+      out.push(h("div", { class: "st-k", text: OB.scene ? `In ${OB.scene}` : "Sources" }),
+        items.length ? h("div", { class: "st-list" }, ...items.map((it) => h("div", { class: "st-li" }, h("span", { text: it.name }),
+          h("button", { class: "chipbtn sm" + (it.enabled ? " on" : ""), "aria-pressed": String(!!it.enabled), onclick: () => obsDo("source", { scene: OB.scene, source: it.name }) }, it.enabled ? "Shown" : "Hidden")))) : h("div", { class: "st-empty", text: "No sources in this scene" }));
+      const aud = (OB.inputs || []).filter((x) => x.audio);
+      if (aud.length) out.push(h("div", { class: "st-k", text: "Audio in OBS" }), h("div", { class: "st-list" }, ...aud.map((x) => h("div", { class: "st-li" }, h("span", { text: x.name }),
+        h("button", { class: "chipbtn sm" + (x.muted ? " bad" : " on"), "aria-pressed": String(!x.muted), onclick: () => obsDo("mute", { input: x.name }) }, x.muted ? "Muted" : "On")))));
+    }
+    return h("div", { class: "st-obs" }, ...out);
+  }
+  /** Lights: every ticked light (and All lights) with on/off, brightness and warmth. Values update in place. */
+  function lightsPanel() {
+    if (!LT) { load(); return h("div", { class: "st-empty", text: "Loading..." }); }
+    const list = ticked();
+    if (!list.length) return setup(LT.enabled ? "Tick the lights to control in Settings." : "Key Light control is off.", "lights");
+    return h("div", { class: "lt-win st-lights" }, list.length > 1 ? lightRow(allLook(list), true) : null, ...list.map((l) => lightRow(l, false)));
+  }
+  function updateLights(root) {
+    const list = ticked();
+    const look = (id) => (id === "all" ? allLook(list) : list.find((l) => l.id === id));
+    for (const row of root.querySelectorAll(".lt-light")) {
+      const l = look(row.dataset.id);
+      if (!l) continue;
+      row.classList.toggle("on", !!l.power);
+      const sw = row.querySelector("fluent-switch");
+      if (sw && sw.checked !== !!l.power) sw.checked = !!l.power;
+      for (const [cls, key, unit] of [["bri", "bri", "%"], ["temp", "kelvin", "K"]]) {
+        const sl = row.querySelector(".lt-slider." + cls);
+        if (sl && !sl.dataset.drag && document.activeElement !== sl) sl.value = String(l[key]);
+        const val = sl && sl.parentNode.querySelector(".lt-val");
+        if (val) val.textContent = `${sl.dataset.drag ? sl.value : l[key]}${unit}`;
+      }
+    }
+  }
+  /** Camera: looks, positions, AI tracking. full adds the preview, a pan/tilt pad and the picture settings. */
+  function camPanel(full) {
+    if (!CM) { load(); return h("div", { class: "st-empty", text: "Loading..." }); }
+    const c = selectedCam();
+    if (!CM.enabled || !c) return setup(!CM.enabled ? "Camera control is off." : "Tick a camera to control in Settings.", "cams");
+    const pick = tickedCams().filter((x) => x.present);
+    const out = [];
+    if (pick.length > 1) out.push(dropdown(pick.map((x) => ({ value: x.id, text: x.name })), c.id, (v) => { camSel = v; ui.pref.set("camSel", v); ui.changed(); }, { label: "Camera", cls: "st-campick" }));
+    if (full) {
+      const pv = h("div", { class: "cam-pv st-pv" });
+      if (preview && preview.camId === c.id && preview.video) pv.append(preview.video, previewBar());
+      else pv.append(h("div", { class: "cam-pvoff" }, icon("camera"), button("Show preview", () => startPreview(c, pv), { ic: "eye" })));
+      const has = (k) => c.ctrls.some((x) => x.key === k);
+      const step = (key, delta) => jm("cams.step", { id: c.id, key, delta });
+      const pad = has("pan") || has("tilt") || has("zoom") ? h("div", { class: "st-pad", role: "group", "aria-label": "Pan, tilt and zoom" },
+        has("tilt") ? iconButton("up", "Tilt up", () => step("tilt", 3), { appearance: "secondary" }) : h("span"),
+        has("pan") ? iconButton("chevl", "Pan left", () => step("pan", -3), { appearance: "secondary" }) : h("span"),
+        iconButton("home", "Home: centre and zoom out", () => jm("cams.home", { id: c.id }), { appearance: "secondary" }),
+        has("pan") ? iconButton("chevr", "Pan right", () => step("pan", 3), { appearance: "secondary" }) : h("span"),
+        has("tilt") ? iconButton("down", "Tilt down", () => step("tilt", -3), { appearance: "secondary" }) : h("span"),
+        has("zoom") ? h("div", { class: "st-zoom" }, iconButton("plus", "Zoom in", () => step("zoom", 3), { appearance: "secondary" }), iconButton("x", "Zoom out", () => step("zoom", -3), { appearance: "secondary" })) : null) : null;
+      out.push(h("div", { class: "st-camtop" }, pv, pad));
+    }
+    out.push(h("div", { class: "st-k", text: "Looks" }), c.looks.length
+      ? h("div", { class: "st-chips" }, ...c.looks.map((l) => h("button", { class: "chipbtn" + (c.keep === l.id ? " keep" : ""), title: c.keep === l.id ? `${l.name}: put back whenever the camera is plugged in` : `Apply ${l.name}`, onclick: () => jm("cams.look.apply", { id: c.id, look: l.id }), text: l.name })))
+      : h("div", { class: "st-empty", text: "No looks saved yet" }));
+    out.push(h("div", { class: "st-k", text: "Positions" }), h("div", { class: "st-chips" },
+      ...c.positions.map((p) => h("button", { class: "chipbtn", title: `Go to ${p.name}`, onclick: () => jm("cams.pos.go", { id: c.id, pos: p.id }), text: p.name })),
+      h("button", { class: "chipbtn", title: "Centre and zoom out", onclick: () => jm("cams.home", { id: c.id }) }, icon("home"), "Home")));
+    const fam = obsbotFamily(c.name), ob = CM.obsbot || {};
+    if (fam && ob.enabled) {
+      const send = (what, value) => jm("cams.obsbot", { id: c.id, what, value });
+      const now = ((ob.modes || {})[c.name + "#on"]) || 0;
+      if (fam === "tiny") out.push(h("div", { class: "st-k", text: "AI tracking" }), h("div", { class: "st-chips" },
+        ...AI_MODES.map((t, i) => h("button", { class: "chipbtn sm" + (now === i ? " on" : ""), "aria-pressed": String(now === i), onclick: () => send("aimode", i), text: t }))));
+      if (fam === "meet") out.push(h("div", { class: "st-k", text: "Auto framing" }), h("div", { class: "st-chips" }, ...FRAMING.map((t, i) => h("button", { class: "chipbtn sm", onclick: () => send("framing", i), text: t }))));
+      if (full) out.push(h("div", { class: "st-chips" }, button("Sleep", () => send("sleep", 1), { ic: "moon", appearance: "subtle" }), button("Wake", () => send("sleep", 0), { ic: "sun", appearance: "subtle" })));
+    }
+    if (full) {
+      const pic = c.ctrls.filter((x) => !PTZ.includes(x.key));
+      if (pic.length) out.push(h("div", { class: "st-k", text: "Picture" }), h("div", { class: "st-pic" }, ...pic.map((x) => camRow(c, x))));
+      out.push(h("div", { class: "st-chips" }, button("More camera settings", () => ui.openSettings("cams"), { appearance: "subtle", ic: "gear" })));
+    }
+    return h("div", { class: "st-cam", "data-cam": c.id }, ...out);
+  }
+  /** Picture sliders on the Studio page follow the camera without a rebuild. */
+  function updateCams(root) { const c = selectedCam(); if (c) syncCamRows(root, c); }
+  /** What the Home and Studio pages show, minus values that update in place (so sliders keep their drag). */
+  function shape() {
+    return JSON.stringify([LT && [LT.enabled, LT.lights.map((l) => [l.id, l.name, l.ticked, l.present])],
+      OB && [OB.enabled, OB.connected, OB.status, OB.scenes, OB.scene, OB.recording, OB.recPaused, OB.streaming, OB.vcam, OB.replay, OB.sources, OB.inputs],
+      CM && [CM.enabled, camSel, CM.cams.map((x) => [x.id, x.name, x.ticked, x.present, x.keep, x.looks, x.positions, x.ctrls.map((y) => y.key)]), CM.obsbot && [CM.obsbot.enabled, CM.obsbot.modes]], !!preview]);
+  }
+
+  return { load, setLights, setObs, setCams, lightsPage, obsPage, camPage, openLights, lightsButton, lights: () => LT, obs: () => OB, cams: () => CM,
+    onAir, obsPanel, lightsPanel, updateLights, camPanel, updateCams, shape };
 }
 
 // ---------------------------------------------------------------------------------------------- preview mode

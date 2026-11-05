@@ -13,6 +13,23 @@ const F_MIN = 20, F_MAX = 20000, EQ_RANGE = 18;
  * spec: one entry of S.builtins; plugin: the slot (uid, params, ...); ui: helpers from app.js
  * Returns { el, update(plugin), meters(m) }.
  */
+/** A parameter value as text: "120 Hz", "3.0:1", "-6.0 dB". */
+export function fmtParam(p, v) {
+  if (p.choices && p.choices.length) return p.choices[Math.round(v)] || "";
+  if (/^(a|b)?pan$/.test(p.id)) return Math.abs(v) < 0.5 ? "Centre" : (v < 0 ? "L " : "R ") + Math.round(Math.abs(v));
+  if (p.id === "schpf" && v <= 20.5) return "Off";
+  if (p.unit === "Hz") return v >= 1000 ? (v / 1000).toFixed(v >= 10000 ? 1 : 2) + " kHz" : Math.round(v) + " Hz";
+  if (p.unit === "ms") return (v < 10 ? v.toFixed(1) : Math.round(v)) + " ms";
+  if (p.unit === ":1") return v.toFixed(v < 10 ? 1 : 0) + ":1";
+  if (p.unit === "%") return Math.round(v) + " %";
+  if (p.unit === "dB") return (v > 0 ? "+" : "") + v.toFixed(1) + " dB";
+  if (p.unit === "dB/s") return v.toFixed(v < 10 ? 1 : 0) + " dB/s";
+  if (p.unit === "st") return (v > 0 ? "+" : "") + Math.round(v) + " st";
+  if (p.unit === "cents") return (v > 0 ? "+" : "") + Math.round(v) + " cents";
+  if (p.step === 1) return String(Math.round(v));
+  return v.toFixed(2);
+}
+
 export function createEditor(spec, plugin, ui) {
   const { h } = ui;
   let P = { ...plugin.params };
@@ -47,21 +64,7 @@ export function createEditor(spec, plugin, ui) {
     if (p.step) v = p.min + Math.round((v - p.min) / p.step) * p.step;
     return Math.min(p.max, Math.max(p.min, v));
   };
-  function fmt(p, v) {
-    if (p.choices && p.choices.length) return p.choices[Math.round(v)] || "";
-    if (/^(a|b)?pan$/.test(p.id)) return Math.abs(v) < 0.5 ? "Centre" : (v < 0 ? "L " : "R ") + Math.round(Math.abs(v));
-    if (p.id === "schpf" && v <= 20.5) return "Off";
-    if (p.unit === "Hz") return v >= 1000 ? (v / 1000).toFixed(v >= 10000 ? 1 : 2) + " kHz" : Math.round(v) + " Hz";
-    if (p.unit === "ms") return (v < 10 ? v.toFixed(1) : Math.round(v)) + " ms";
-    if (p.unit === ":1") return v.toFixed(v < 10 ? 1 : 0) + ":1";
-    if (p.unit === "%") return Math.round(v) + " %";
-    if (p.unit === "dB") return (v > 0 ? "+" : "") + v.toFixed(1) + " dB";
-    if (p.unit === "dB/s") return v.toFixed(v < 10 ? 1 : 0) + " dB/s";
-    if (p.unit === "st") return (v > 0 ? "+" : "") + Math.round(v) + " st";
-    if (p.unit === "cents") return (v > 0 ? "+" : "") + Math.round(v) + " cents";
-    if (p.step === 1) return String(Math.round(v));
-    return v.toFixed(2);
-  }
+  const fmt = fmtParam;
   /** Knob / switch / dropdown for one parameter. `id` may be computed (e.g. the selected EQ band). */
   function control(idOrFn, label, colorFn) {
     const getId = typeof idOrFn === "function" ? idOrFn : () => idOrFn;
