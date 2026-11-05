@@ -2,12 +2,20 @@
 // Rule for this file: text from the engine (light names, OBS scene names) is only ever set with textContent.
 
 const KMIN = 2900, KMAX = 7000;
+const CAM_LABEL = { brightness: "Brightness", contrast: "Contrast", saturation: "Saturation", sharpness: "Sharpness", gamma: "Gamma", hue: "Hue",
+  whitebalance: "White balance", exposure: "Exposure", gain: "Gain", backlight: "Backlight", focus: "Focus", iris: "Iris", zoom: "Zoom", pan: "Pan", tilt: "Tilt", roll: "Roll" };
+const PTZ = ["zoom", "pan", "tilt", "roll"];
+export const camLabel = (k) => CAM_LABEL[k] || k;
 
 export function studio(ui) {
   const { h, icon, button, iconButton, dropdown, fswitch, textInput, toast, modal, closeModal, actions, call, jm, srow, sgroup, askName, confirmBox } = ui;
   let LT = null; // lights view from the engine
   let OB = null; // OBS view from the engine
   let lightsWin = null; // the quick Lights window, while open
+  let CM = null; // cameras view from the engine
+  let camSel = ui.pref.get("camSel", "");
+  let camSig = ""; // the shape of the Cameras page (what's listed), so value changes update it in place
+  let preview = null; // { video, stream, camId } while the preview is on
 
   const typing = () => { const a = document.activeElement; return !!a && !!a.closest && !!a.closest(".spage") && /INPUT|TEXTAREA|FLUENT-TEXT-INPUT/.test(a.tagName); };
   function setLights(v) {
@@ -24,9 +32,19 @@ export function studio(ui) {
     ui.changed();
   }
   async function load() {
-    const [l, o] = await Promise.all([call({ cmd: "lights.view" }), call({ cmd: "obs.view" })]);
+    const [l, o, c] = await Promise.all([call({ cmd: "lights.view" }), call({ cmd: "obs.view" }), call({ cmd: "cams.view" })]);
     if (l && l.ok) setLights(l);
     if (o && o.ok) setObs(o);
+    if (c && c.ok) setCams(c);
+  }
+  function setCams(v) {
+    if (!v || !v.cams) return;
+    CM = v;
+    if (ui.settingsShowing("cams")) {
+      if (camShape() !== camSig && !typing()) ui.rerender();
+      else updateCamPage();
+    }
+    ui.changed();
   }
   const ticked = () => (LT && LT.enabled ? LT.lights.filter((l) => l.ticked) : []);
 
@@ -152,7 +170,116 @@ export function studio(ui) {
     ];
   }
 
-  return { load, setLights, setObs, lightsPage, obsPage, openLights, lightsButton, lights: () => LT, obs: () => OB };
+  // ---------------------------------------------------------------------------------------- Settings > Cameras
+  const tickedCams = () => (CM && CM.enabled ? CM.cams.filter((c) => c.ticked) : []);
+  function selectedCam() {
+    const list = tickedCams().filter((c) => c.present);
+    return list.find((c) => c.id === camSel) || list[0] || null;
+  }
+  function camShape() {
+    if (!CM) return "";
+    const c = selectedCam();
+    return JSON.stringify([CM.enabled, CM.cams.map((x) => [x.id, x.name, x.ticked, x.present]), c && [c.id, c.keep, c.looks, c.positions, c.ctrls.map((x) => [x.key, x.min, x.max, x.canAuto])]]);
+  }
+  function camPage() {
+    if (!CM) { load(); return [sgroup("", srow("Loading...", "", null))]; }
+    camSig = camShape();
+    const rows = [srow("Control my cameras", "", fswitch(CM.enabled, (v) => jm("cams.enable", { on: v }).then(setCams), "Control my cameras"))];
+    if (!CM.enabled) return [sgroup("Cameras", ...rows)];
+    rows.push(...(CM.cams.length ? CM.cams.map((c) => srow(c.name, c.present ? "" : "not plugged in",
+      fswitch(c.ticked, (v) => jm("cams.cam", { id: c.id, on: v }).then(setCams), `Control ${c.name}`))) : [srow("No cameras found", "", null)]));
+    const out = [sgroup("Cameras", ...rows)];
+    const c = selectedCam();
+    if (!c) return out;
+    const pick = tickedCams().filter((x) => x.present);
+    const head = pick.length > 1 ? srow("Camera", "", dropdown(pick.map((x) => ({ value: x.id, text: x.name })), c.id, (v) => { camSel = v; ui.pref.set("camSel", v); ui.rerender(); }, { label: "Camera" })) : null;
+    // Preview (your camera, in this window only).
+    const pv = h("div", { class: "cam-pv" });
+    if (preview && preview.camId === c.id && preview.video) pv.append(preview.video, previewBar());
+    else pv.append(h("div", { class: "cam-pvoff" }, icon("camera"), button("Show preview", () => startPreview(c, pv), { ic: "eye" })));
+    const pic = c.ctrls.filter((x) => !PTZ.includes(x.key));
+    const ptz = c.ctrls.filter((x) => PTZ.includes(x.key));
+    const looks = c.looks.map((l) => srow(l.name, c.keep === l.id ? "Put back whenever this camera is plugged in" : "",
+      h("div", { class: "row-flex" },
+        button("Apply", () => jm("cams.look.apply", { id: c.id, look: l.id }), { appearance: "primary" }),
+        button(c.keep === l.id ? "Always used" : "Always use", () => jm("cams.keep", { id: c.id, look: c.keep === l.id ? "" : l.id }).then(() => load()), { appearance: c.keep === l.id ? "secondary" : "subtle" }),
+        iconButton("trash", "Remove look", () => jm("cams.look.remove", { id: c.id, look: l.id }).then(() => load())))));
+    const positions = c.positions.map((p) => srow(p.name, "", h("div", { class: "row-flex" },
+      button("Go", () => jm("cams.pos.go", { id: c.id, pos: p.id }), { appearance: "primary" }),
+      iconButton("trash", "Remove position", () => jm("cams.pos.remove", { id: c.id, pos: p.id }).then(() => load())))));
+    out.push(sgroup(c.name, head, h("div", { class: "cam-top" }, pv)),
+      pic.length ? sgroup("Picture", ...pic.map((x) => camRow(c, x)),
+        srow("Defaults", "", button("Reset to the camera's defaults", () => jm("cams.reset", { id: c.id }), { appearance: "subtle" }))) : null,
+      ptz.length ? sgroup("Pan, tilt and zoom", ...ptz.map((x) => camRow(c, x)), ...positions,
+        srow("Home", "", button("Home", () => jm("cams.home", { id: c.id }), { ic: "home" })),
+        nameRow("Save this position", "Position name", "Save position", (name) => jm("cams.pos.save", { id: c.id, name }))) : null,
+      sgroup("Looks", ...looks, nameRow(looks.length ? "Save another look" : "Save this look", "Look name", "Save look", (name) => jm("cams.look.save", { id: c.id, name }))));
+    return out.filter(Boolean);
+  }
+  /** A name box and a button, right in the page (a pop-up would close Settings). */
+  function nameRow(label, placeholder, verb, save) {
+    const input = textInput({ placeholder, label: placeholder, maxlength: 40, onenter: () => go() });
+    const go = async () => { const v = String(input.value || "").trim(); if (!v) return; const r = await save(v); if (r && r.ok) { input.value = ""; load(); } };
+    return srow(label, "", h("div", { class: "row-flex" }, input, button(verb, go, { ic: "plus" })), { wide: true });
+  }
+  function camRow(c, x) {
+    const el = h("input", { type: "range", min: String(x.min), max: String(x.max), step: String(x.step || 1), value: String(x.value), class: "cam-slider", "aria-label": camLabel(x.key), disabled: x.isAuto ? "" : null });
+    const val = h("span", { class: "cam-val", text: String(x.value) });
+    let t = 0;
+    const send = () => call({ cmd: "cams.set", id: c.id, key: x.key, value: Number(el.value), auto: false });
+    el.addEventListener("pointerdown", () => (el.dataset.drag = "1"));
+    el.addEventListener("pointerup", () => delete el.dataset.drag);
+    el.addEventListener("input", () => { val.textContent = el.value; clearTimeout(t); t = setTimeout(send, 40); });
+    el.addEventListener("change", () => { delete el.dataset.drag; send(); });
+    const auto = x.canAuto ? h("label", { class: "cam-auto" }, h("input", { type: "checkbox", checked: x.isAuto ? "" : null, "aria-label": `Automatic ${camLabel(x.key)}`,
+      onchange: (e) => { el.disabled = e.target.checked; call({ cmd: "cams.set", id: c.id, key: x.key, value: Number(el.value), auto: e.target.checked }); } }), "Auto") : h("span");
+    return h("div", { class: "srow cam-row", "data-key": x.key }, h("div", { class: "sname", text: camLabel(x.key) }), h("div", { class: "cam-ctl" }, el, val, auto));
+  }
+  /** Values changed (from here, a deck key or the camera): move the sliders without rebuilding the page. */
+  function updateCamPage() {
+    const c = selectedCam();
+    const page = document.querySelector('.spage[data-tab="cams"]');
+    if (!c || !page) return;
+    for (const row of page.querySelectorAll(".cam-row")) {
+      const x = c.ctrls.find((y) => y.key === row.dataset.key);
+      const el = row.querySelector(".cam-slider"), val = row.querySelector(".cam-val"), au = row.querySelector(".cam-auto input");
+      if (!x || !el) continue;
+      if (!el.dataset.drag && document.activeElement !== el) { el.value = String(x.value); val.textContent = String(x.value); }
+      el.disabled = !!x.isAuto;
+      if (au) au.checked = !!x.isAuto;
+    }
+  }
+  async function startPreview(c, box) {
+    stopPreview();
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return toast("Preview isn't available here", true);
+    try {
+      // Ask once (Windows / WebView shows its own prompt), then find this camera by name.
+      const first = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      const devs = await navigator.mediaDevices.enumerateDevices();
+      const want = c.name.toLowerCase();
+      const dev = devs.find((d) => d.kind === "videoinput" && d.label && (d.label.toLowerCase().startsWith(want) || want.startsWith(d.label.toLowerCase().replace(/\s*\([0-9a-f]{4}:[0-9a-f]{4}\)$/, ""))));
+      let stream = first;
+      if (dev && first.getVideoTracks()[0].getSettings().deviceId !== dev.deviceId) {
+        first.getTracks().forEach((t) => t.stop());
+        stream = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: dev.deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+      }
+      const video = h("video", { class: "cam-video", autoplay: "", muted: "", playsinline: "" });
+      video.srcObject = stream;
+      preview = { video, stream, camId: c.id };
+      box.replaceChildren(video, previewBar());
+      // Stop the camera as soon as the preview isn't on screen.
+      const watch = setInterval(() => { if (!video.isConnected) { clearInterval(watch); if (preview && preview.video === video) stopPreview(); } }, 1000);
+    } catch (e) {
+      toast(e && e.name === "NotAllowedError" ? "Jimmy Mixer wasn't allowed to use the camera" : "The camera didn't start (another app may have it)", true);
+    }
+  }
+  function previewBar() { return h("div", { class: "cam-pvbar" }, iconButton("x", "Hide preview", () => { stopPreview(); ui.rerender(); })); }
+  function stopPreview() {
+    if (preview && preview.stream) preview.stream.getTracks().forEach((t) => t.stop());
+    preview = null;
+  }
+
+  return { load, setLights, setObs, setCams, lightsPage, obsPage, camPage, openLights, lightsButton, lights: () => LT, obs: () => OB, cams: () => CM };
 }
 
 // ---------------------------------------------------------------------------------------------- preview mode
@@ -168,6 +295,15 @@ export function mockStudio(emit) {
       inputs: [{ name: "Mic/Aux", audio: true, muted: false }, { name: "Desktop Audio", audio: true, muted: false }, { name: "Webcam", audio: false, muted: false }],
       sources: { Game: [{ name: "Webcam", enabled: true }, { name: "Game Capture", enabled: true }], "Just Chatting": [{ name: "Webcam", enabled: true }], BRB: [] } });
   };
+  const ctl = (key, min, max, def, canAuto) => ({ key, min, max, step: 1, def, value: def, canAuto, isAuto: canAuto });
+  const cm = { enabled: false, cams: [
+    { id: "\\\\?\\usb#vid_6e30&pid_fef3#tiny2lite", name: "OBSBOT Tiny 2 Lite StreamCamera", present: true, ticked: false, keep: "", looks: [], positions: [],
+      ctrls: [ctl("brightness", 0, 100, 50, false), ctl("contrast", 0, 100, 50, false), ctl("saturation", 0, 100, 50, false), ctl("whitebalance", 2000, 10000, 5000, true),
+        ctl("exposure", -11, -2, -6, true), ctl("focus", 0, 100, 40, true), ctl("zoom", 100, 400, 100, false), ctl("pan", -129, 129, 0, false), ctl("tilt", -59, 59, 0, false)] },
+    { id: "\\\\?\\usb#vid_6e30&pid_fef8#meetflip", name: "OBSBOT Meet Flip", present: true, ticked: false, keep: "", looks: [], positions: [],
+      ctrls: [ctl("brightness", 0, 255, 128, false), ctl("zoom", 0, 100, 0, false)] }] };
+  let nid = 0;
+  const cv = () => ({ ok: true, ...JSON.parse(JSON.stringify(cm)) });
   const lv = () => ({ ok: true, ...JSON.parse(JSON.stringify(lt)) });
   const ov = () => ({ ok: true, ...JSON.parse(JSON.stringify(ob)) });
   const later = (ev, f) => setTimeout(() => emit && emit(ev, f()), 0);
@@ -189,6 +325,26 @@ export function mockStudio(emit) {
           if ("kelvin" in r) l.kelvin = Math.max(KMIN, Math.min(KMAX, r.kelvin));
         }
         later("lights.view", lv);
+        return { ok: true };
+      }
+      case "cams.view": return cv();
+      case "cams.enable": cm.enabled = !!r.on; return cv();
+      case "cams.cam": { const c = cm.cams.find((x) => x.id === r.id); if (!c) return { ok: false, error: "Unknown camera" }; if ("on" in r) c.ticked = !!r.on; return cv(); }
+      case "cams.read": return { ok: true };
+      case "cams.set": case "cams.step": case "cams.home": case "cams.reset": case "cams.look.save": case "cams.look.apply": case "cams.look.remove":
+      case "cams.keep": case "cams.pos.save": case "cams.pos.go": case "cams.pos.remove": {
+        const c = cm.cams.find((x) => x.id === r.id);
+        if (!c || !c.ticked) return { ok: false, error: "Tick this camera in Settings > Cameras first" };
+        const x = c.ctrls.find((y) => y.key === r.key);
+        if (r.cmd === "cams.set" && x) { x.value = Math.max(x.min, Math.min(x.max, r.value)); x.isAuto = !!r.auto && x.canAuto; }
+        if (r.cmd === "cams.step" && x) x.value = Math.max(x.min, Math.min(x.max, x.value + r.delta * Math.max(1, Math.round((x.max - x.min) / 50))));
+        if (r.cmd === "cams.reset") c.ctrls.forEach((y) => { y.value = y.def; y.isAuto = y.canAuto; });
+        if (r.cmd === "cams.look.save") { const id = "lk" + ++nid; c.looks.push({ id, name: r.name }); later("cams.view", cv); return { ok: true, look: id }; }
+        if (r.cmd === "cams.pos.save") { const id = "ps" + ++nid; c.positions.push({ id, name: r.name }); later("cams.view", cv); return { ok: true, pos: id }; }
+        if (r.cmd === "cams.look.remove") c.looks = c.looks.filter((l) => l.id !== r.look);
+        if (r.cmd === "cams.pos.remove") c.positions = c.positions.filter((p) => p.id !== r.pos);
+        if (r.cmd === "cams.keep") c.keep = r.look || "";
+        later("cams.view", cv);
         return { ok: true };
       }
       case "obs.view": return ov();

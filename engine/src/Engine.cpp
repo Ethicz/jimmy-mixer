@@ -78,7 +78,8 @@ const juce::StringArray kPipeAllowed{"channel.level", "channel.mute", "master.le
                                      "voicefx.set"}; // Voice FX keys: switches a voice on the voice changer only
 // What a deck key can do in the mixer (the built-in deck software): levels, mutes, presets, effects on/off, voices.
 const juce::StringArray kDeckAllowed{"channel.level", "channel.mute", "master.level", "master.mute", "chain.bypass", "preset.apply",
-                                     "monitor.switch", "voicefx.set", "lights.set", "obs.do"};
+                                     "monitor.switch", "voicefx.set", "lights.set", "obs.do",
+                                     "cams.set", "cams.step", "cams.home", "cams.look.apply", "cams.pos.go"};
 
 } // namespace
 
@@ -169,6 +170,7 @@ void Engine::start() {
     decks = std::make_unique<deck::DeckManager>(dir, std::move(dh));
     lightsMgr = std::make_unique<lights::LightManager>(dir, [this](const juce::String& ev, const juce::var& d) { if (emit) emit(ev, d); });
     obsMgr = std::make_unique<obs::ObsManager>(dir, [this](const juce::String& ev, const juce::var& d) { if (emit) emit(ev, d); });
+    camsMgr = std::make_unique<cams::CamManager>(dir, [this](const juce::String& ev, const juce::var& d) { if (emit) emit(ev, d); });
     openOutputs();
     pollSessions();
     syncAll();
@@ -185,6 +187,7 @@ void Engine::shutdown() {
     decks.reset(); // lets go of the decks (they go back to their own logo)
     lightsMgr.reset();
     obsMgr.reset();
+    camsMgr.reset();
     duoHid.reset(); // stops its reader before the queue it writes to goes away
     oscIn.reset();
     serialIn.reset();
@@ -794,6 +797,7 @@ void Engine::timerCallback() {
     if (decks) decks->tick();
     if (lightsMgr) lightsMgr->tick();
     if (obsMgr) obsMgr->tick();
+    if (camsMgr) camsMgr->tick();
     if (now - lastShareSync >= 500) { lastShareSync = now; syncShares(); }
     if (vo.cap && vo.cap->written.load(std::memory_order_acquire) >= int(vo.cap->l.size())) voiceFinishRecording();
 
@@ -1260,6 +1264,7 @@ juce::var Engine::deckState() {
     o->setProperty("mixes", mixes);
     if (lightsMgr) o->setProperty("lights", lightsMgr->state());
     if (obsMgr) o->setProperty("obs", obsMgr->state());
+    if (camsMgr) o->setProperty("cams", camsMgr->state());
     juce::Array<var> chans;
     for (auto& c : model.channels) {
         auto* co = new juce::DynamicObject();
@@ -1318,6 +1323,10 @@ juce::var Engine::command(const juce::var& r, Origin origin) {
     if (cmd.startsWith("lights.")) { // Key Lights: settings from this window only; deck keys may only change a light
         if (origin == Origin::Pipe || (origin == Origin::Deck && cmd != "lights.set")) return fail("Not allowed from outside the app: " + cmd);
         return lightsMgr ? lightsMgr->command(cmd, r) : fail("Lights aren't ready yet");
+    }
+    if (cmd.startsWith("cams.")) { // cameras: settings from this window only; deck keys get the short list above
+        if (origin == Origin::Pipe) return fail("Not allowed from outside the app: " + cmd);
+        return camsMgr ? camsMgr->command(cmd, r) : fail("Cameras aren't ready yet");
     }
     if (cmd.startsWith("obs.")) { // OBS: settings from this window only; deck keys may only run an OBS action
         if (origin == Origin::Pipe || (origin == Origin::Deck && cmd != "obs.do")) return fail("Not allowed from outside the app: " + cmd);

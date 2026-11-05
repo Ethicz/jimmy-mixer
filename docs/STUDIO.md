@@ -1,6 +1,6 @@
-# Lights and OBS
+# Lights, cameras and OBS
 
-Jimmy Mixer controls Elgato Key Lights and OBS itself. No Elgato software is needed.
+Jimmy Mixer controls Elgato Key Lights, any webcam's settings, and OBS itself. No Elgato, OBSBOT or Logitech software is needed.
 
 ## Key Lights
 
@@ -27,6 +27,31 @@ Each light serves a small control page on your home network (port 9123). Jimmy M
 - Only addresses on your home network are used (10.x, 172.16-31.x, 192.168.x, 169.254.x), even if something on the network announces another address.
 - Only the lights' own fixed control paths are used. Replies are size-limited and every request times out after 1.5 seconds.
 - Deck keys can change a light but can't change light settings. Nothing outside the app window can.
+
+## Cameras
+
+Works with any webcam: OBSBOT, Elgato Facecam, Logitech, Razer, Insta360, a laptop camera. It uses the standard USB camera settings every webcam has, through Windows itself.
+
+1. Open **Settings > Cameras**.
+2. Switch on **Control my cameras**, then tick each camera you want to control. Unticked cameras are never changed.
+3. **Show preview** to see what you're changing (Windows asks once whether Jimmy Mixer may use the camera).
+4. **Picture:** brightness, contrast, saturation, sharpness, white balance, exposure, gain, backlight and focus, each with **Auto** where the camera has it. Only the settings your camera has are shown.
+5. **Pan, tilt and zoom:** on a gimbal camera like the OBSBOT Tiny series this moves the camera itself. **Home** centres it and zooms all the way out. Name and save positions to jump back to.
+6. **Looks:** save the picture settings under a name and **Apply** them any time. **Always use** puts a look back by itself whenever the camera is plugged in or Jimmy Mixer starts, because webcams often forget their settings.
+7. **Reset to the camera's defaults** puts everything back to how the camera came, automatic wherever it can be.
+
+Deck keys can apply a look, go to a position, go home, zoom, pan, tilt, and switch autofocus or auto exposure on and off. Stream Deck + dials can turn any camera setting (zoom, pan, tilt, focus...).
+
+### Not covered
+
+Vendor extras that aren't standard camera settings: OBSBOT's AI tracking, gesture control and auto framing, Elgato Facecam's on-camera memory, Logitech RightLight. They need each maker's own protocol.
+
+### Safety
+
+- Off until you switch it on. Only ticked cameras are ever changed.
+- Only the standard camera settings are used (Windows' DirectShow camera and picture controls). Nothing is sent to a camera that it doesn't list itself, and every value is kept inside the camera's own range.
+- Settings, looks and positions change from the app window only. Deck keys can only apply what's saved, move or zoom, and switch auto modes.
+- The preview only runs while it's on screen, in this window, and stops as soon as you leave the page.
 
 ## OBS
 

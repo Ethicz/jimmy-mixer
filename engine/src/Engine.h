@@ -20,6 +20,7 @@
 #include "lights/Lights.h"
 #include "obs/Obs.h"
 #include "obs/MixShare.h"
+#include "cams/Cams.h"
 
 #include <optional>
 #include <thread>
@@ -214,6 +215,7 @@ private:
     std::unique_ptr<deck::DeckManager> decks;
     std::unique_ptr<lights::LightManager> lightsMgr; // Key Lights (off until switched on)
     std::unique_ptr<obs::ObsManager> obsMgr;         // OBS control (off until switched on; this PC only)
+    std::unique_ptr<cams::CamManager> camsMgr;       // webcam settings (off until switched on; ticked cameras only)
     // Mixes sent straight to OBS (shared memory, see obs/MixShm.h). Old ones are freed two audio blocks after
     // the audio thread was told to stop using them.
     std::array<std::unique_ptr<obs::MixShare>, MixCount> shares;

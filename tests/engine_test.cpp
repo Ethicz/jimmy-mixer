@@ -32,6 +32,7 @@ static int failures = 0;
 #include "deck_checks.h"
 #include "lights_checks.h"
 #include "obs_checks.h"
+#include "cams_checks.h"
 
 static var obj(std::initializer_list<std::pair<const char*, var>> kv) {
     auto* o = new juce::DynamicObject();
@@ -80,6 +81,7 @@ int main(int argc, char** argv) {
     deckcheck::runFeatures();
     lightcheck::run();
     obscheck::run();
+    camcheck::run();
     if (argc >= 2 && juce::String(argv[1]) == "--units") { std::printf("\n%d failure(s)\n", failures); return failures ? 1 : 0; } // quick: no engine
     dspcheck::writeReference(juce::File::getCurrentWorkingDirectory().getChildFile("eq_reference.json"));
     juce::File::getCurrentWorkingDirectory().getChildFile("builtins.json").replaceWithText(juce::JSON::toString(jm::fx::describe())); // for UI previews
@@ -172,6 +174,9 @@ int main(int argc, char** argv) {
         CHECK(!bool(cmd(obj({{"cmd", "lights.enable"}, {"on", true}}), jm::Engine::Origin::Deck)["ok"]), "deck keys can't switch on light control");
         CHECK(!bool(cmd(obj({{"cmd", "lights.set"}, {"id", "all"}, {"power", true}}), jm::Engine::Origin::Pipe)["ok"]), "the pipe can't change lights");
         CHECK(!bool(cmd(obj({{"cmd", "lights.view"}}))["enabled"]), "light control starts switched off");
+        CHECK(!bool(cmd(obj({{"cmd", "cams.enable"}, {"on", true}}), jm::Engine::Origin::Deck)["ok"]), "deck keys can't switch on camera control");
+        CHECK(!bool(cmd(obj({{"cmd", "cams.look.save"}, {"id", "x"}, {"name", "x"}}), jm::Engine::Origin::Deck)["ok"]), "deck keys can't save camera looks");
+        CHECK(!bool(cmd(obj({{"cmd", "cams.set"}, {"id", "x"}, {"key", "zoom"}, {"value", 1}}), jm::Engine::Origin::Pipe)["ok"]), "the pipe can't touch cameras");
         CHECK(!bool(cmd(obj({{"cmd", "plugin.add"}, {"channel", "mic"}, {"pluginId", "VST3-Evil-deadbeef"}}))["ok"]), "unscanned plugin refused");
 
         std::puts("mixes straight to OBS");

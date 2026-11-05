@@ -61,7 +61,10 @@ float levelOf(double db) { return float(juce::jlimit(0.0, 1.0, (db + 60.0) / 66.
 
 const juce::StringArray kKeyTypes{"mute", "vol", "setvol", "voice", "preset", "fx", "switch", "page", "folder", "back", "hotkey", "text", "open", "media", "multi",
                                   "timer", "bright", "switch2", "random", "macro", "close", "sound", "soundstop", "http", "clock", "stat", "counter",
-                                  "stopwatch", "power", "outdev", "layout", "sleep", "light", "obs"};
+                                  "stopwatch", "power", "outdev", "layout", "sleep", "light", "obs", "cam"};
+const juce::StringArray kCamDo{"look", "pos", "home", "zoomin", "zoomout", "left", "right", "up", "down", "af", "ae", "dial"};
+const juce::StringArray kCamKeys{"brightness", "contrast", "saturation", "sharpness", "gamma", "hue", "whitebalance", "exposure", "gain",
+                                 "backlight", "focus", "iris", "zoom", "pan", "tilt", "roll"};
 const juce::StringArray kObsDo{"scene", "record", "recpause", "stream", "vcam", "replay", "replaysave", "mute", "source"};
 /** A scene or source name for OBS: printable, at most 256 characters, otherwise empty. */
 String obsName(const var& v) {
@@ -472,6 +475,13 @@ var DeckManager::cleanAction(const var& a, int depth) const {
         put(o, "kstep", juce::jlimit(50, 1000, a["kstep"].isVoid() ? 200 : int(a["kstep"]))); // Kelvin per press or click
         put(o, "bri", juce::jlimit(1, 100, a["bri"].isVoid() ? 50 : int(a["bri"])));
         put(o, "kelvin", juce::jlimit(2900, 7000, a["kelvin"].isVoid() ? 4500 : int(a["kelvin"])));
+    } else if (t == "cam") { // a webcam setting, look or position (the camera manager checks it all again)
+        put(o, "id", obsName(a["id"]).substring(0, 512));
+        put(o, "do", kCamDo.contains(a["do"].toString()) ? a["do"].toString() : String("look"));
+        put(o, "look", a["look"].toString().substring(0, 40).retainCharacters("abcdefghijklmnopqrstuvwxyz0123456789"));
+        put(o, "pos", a["pos"].toString().substring(0, 40).retainCharacters("abcdefghijklmnopqrstuvwxyz0123456789"));
+        put(o, "key", kCamKeys.contains(a["key"].toString()) ? a["key"].toString() : String("zoom"));
+        put(o, "step", juce::jlimit(1, 20, a["step"].isVoid() ? 2 : int(a["step"])));
     } else if (t == "obs") { // an OBS action (OBS checks the names again when it runs)
         put(o, "do", kObsDo.contains(a["do"].toString()) ? a["do"].toString() : String("scene"));
         put(o, "scene", obsName(a["scene"]));
@@ -804,6 +814,41 @@ Look DeckManager::lookFor(const var& key, bool dial, const String& profileId, co
             l.level = d == "temp" ? float(kelvin / on - 2900) / 4100.0f : float(bri / on) / 100.0f;
         } else value = count ? "Off" : "";
         if (count && !here) l.state = Look::Dim; // the light isn't answering
+    } else if (t == "cam") {
+        var cam;
+        if (auto* cs = mixer["cams"].getArray())
+            for (auto& c : *cs)
+                if (c["id"].toString() == a["id"].toString()) cam = c;
+        const String d = a["do"].toString(), key = a["key"].toString();
+        auto nameIn = [&](const char* list, const String& id) {
+            if (auto* xs = cam[list].getArray())
+                for (auto& x : *xs)
+                    if (x["id"].toString() == id) return x["name"].toString();
+            return String();
+        };
+        icon = "camera";
+        title = cam["name"].toString().upToFirstOccurrenceOf(" (", false, false);
+        if (d == "look") title = nameIn("looks", a["look"].toString());
+        else if (d == "pos") { title = nameIn("positions", a["pos"].toString()); icon = "target"; }
+        else if (d == "home") { title = "Home"; icon = "home"; }
+        else if (d == "zoomin" || d == "zoomout") { title = d == "zoomin" ? "Zoom in" : "Zoom out"; icon = d == "zoomin" ? "plus" : "zoom"; }
+        else if (d == "left" || d == "right" || d == "up" || d == "down") { icon = d == "left" ? "chevl" : d == "right" ? "chevr" : d == "up" ? "up" : "down"; title = "Camera"; }
+        else if (d == "af" || d == "ae") {
+            const var c = cam["ctrls"][juce::Identifier(d == "af" ? "focus" : "exposure")];
+            title = d == "af" ? "Autofocus" : "Auto exposure";
+            icon = d == "af" ? "target" : "sun";
+            if (bool(c["auto"])) l.state = Look::On;
+        } else if (d == "dial") {
+            const var c = cam["ctrls"][juce::Identifier(key)];
+            title = key.substring(0, 1).toUpperCase() + key.substring(1);
+            icon = key == "zoom" ? "zoom" : key == "pan" || key == "tilt" ? "move" : "camera";
+            if (c.isObject() && int(c["max"]) > int(c["min"])) {
+                const float f = float(int(c["v"]) - int(c["min"])) / float(int(c["max"]) - int(c["min"]));
+                l.level = f;
+                value = String(juce::roundToInt(f * 100)) + "%";
+            }
+        }
+        if (cam.isVoid() || !bool(cam["present"])) l.state = Look::Dim; // not plugged in, or not ticked for control
     } else if (t == "obs") {
         const var st = mixer["obs"];
         const String d = a["do"].toString();
@@ -1345,6 +1390,43 @@ void DeckManager::runAction(const var& a, bool down, bool up, int turn, Conn* c,
         else if (d == "set") { put(r, "power", true); put(r, "bri", a["bri"]); put(r, "kelvin", a["kelvin"]); }
         else put(r, "power", "toggle");
         host.run(r);
+    } else if (t == "cam" && (down || turn)) {
+        const String d = a["do"].toString(), id = a["id"].toString();
+        const int step = int(a["step"]);
+        auto stepCmd = [&](const String& key, int delta) {
+            var r = cmd("cams.step");
+            put(r, "id", id);
+            put(r, "key", key);
+            put(r, "delta", delta);
+            host.run(r);
+        };
+        if (turn) stepCmd(d == "dial" ? a["key"].toString() : String("zoom"), turn * step);
+        else if (d == "look" || d == "pos") {
+            var r = cmd(d == "look" ? "cams.look.apply" : "cams.pos.go");
+            put(r, "id", id);
+            put(r, d.toRawUTF8(), a[d.toRawUTF8()]);
+            host.run(r);
+        } else if (d == "home") {
+            var r = cmd("cams.home");
+            put(r, "id", id);
+            host.run(r);
+        } else if (d == "zoomin" || d == "zoomout") stepCmd("zoom", d == "zoomin" ? step : -step);
+        else if (d == "left" || d == "right") stepCmd("pan", d == "right" ? step : -step);
+        else if (d == "up" || d == "down") stepCmd("tilt", d == "up" ? step : -step);
+        else if (d == "af" || d == "ae") { // flip between automatic and the current manual value
+            const String key = d == "af" ? "focus" : "exposure";
+            var c;
+            if (auto* cs = mixer["cams"].getArray())
+                for (auto& x : *cs)
+                    if (x["id"].toString() == id) c = x["ctrls"][juce::Identifier(key)];
+            if (!c.isObject()) return;
+            var r = cmd("cams.set");
+            put(r, "id", id);
+            put(r, "key", key);
+            put(r, "value", c["v"]);
+            put(r, "auto", !bool(c["auto"]));
+            host.run(r);
+        }
     } else if (t == "obs" && down) {
         var r = cmd("obs.do");
         put(r, "what", a["do"]);

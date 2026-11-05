@@ -222,7 +222,29 @@ try {
       await page.waitForTimeout(200);
       if (!(await page.locator(".ltbtn").count())) fail(where, "no Lights button in the top bar"); else pass("a Lights button sits in the top bar while lights are controlled");
 
+      // Cameras (any webcam): off until switched on, tick a camera, its settings, looks and positions.
       await page.keyboard.press("Control+Comma");
+      await page.locator(".stab", { hasText: "Cameras" }).click();
+      await page.waitForTimeout(200);
+      await page.locator(".srow", { hasText: "Control my cameras" }).locator("fluent-switch").click();
+      await page.waitForSelector(".srow:has-text('Meet Flip')");
+      await page.locator(".srow", { hasText: "Tiny 2 Lite" }).first().locator("fluent-switch").click();
+      await page.waitForSelector(".cam-row");
+      const camRows = await page.$$eval(".cam-row", (els) => els.map((e) => e.dataset.key));
+      if (!camRows.includes("focus") || !camRows.includes("pan") || camRows.includes("roll")) fail(where, `camera settings shown: ${camRows.join(",")}`); else pass("a ticked camera shows the settings it has, including pan and tilt");
+      await page.locator('.cam-row[data-key="brightness"] .cam-slider').fill("80");
+      await page.waitForTimeout(500);
+      const kept = await page.evaluate(() => ({ v: document.querySelector('.cam-row[data-key="brightness"] .cam-slider').value, same: !!document.querySelector(".cam-pv") }));
+      if (kept.v !== "80") fail(where, `brightness slider shows ${kept.v} after moving it`); else pass("moving a camera slider sticks while the page updates in place");
+      const autoFocus = await page.$eval('.cam-row[data-key="focus"] .cam-slider', (e) => e.disabled);
+      if (!autoFocus) fail(where, "focus slider isn't locked while autofocus is on"); else pass("settings on Auto are locked until Auto is switched off");
+      await page.locator('fluent-text-input[placeholder="Look name"]').click();
+      await page.keyboard.type("Desk");
+      await page.locator("fluent-button", { hasText: "Save look" }).click();
+      await page.waitForSelector(".srow:has-text('Desk') fluent-button:has-text('Apply')", { timeout: 3000 }).then(() => pass("a look can be saved and applied"), () => fail(where, "saving a look didn't list it"));
+      await fits("settings: cameras");
+      await page.screenshot({ path: path.join(shots, `${tag}-settings-cams.png`), fullPage: false });
+
       await page.locator(".stab", { hasText: "OBS" }).click();
       await page.waitForTimeout(200);
       await page.locator(".srow", { hasText: "Control OBS" }).locator("fluent-switch").click();
@@ -308,6 +330,10 @@ try {
       const obsScene = await page.$$eval(".deck-edit fluent-option", (els) => els.map((e) => e.textContent.trim()));
       if (!obsScene.includes("Just Chatting")) fail(where, "the OBS key doesn't offer OBS's scenes"); else pass("an OBS key offers the scenes from OBS");
       await fits("deck: OBS key");
+      await page.locator(".de-action fluent-button", { hasText: "Change" }).click();
+      await page.locator('.de-tile[data-action="cam"]').click();
+      const camOpts = await page.$$eval(".deck-edit fluent-option", (els) => els.map((e) => e.textContent.trim()));
+      if (!camOpts.some((t) => t.includes("Tiny 2 Lite")) || !camOpts.includes("Desk")) fail(where, `the Camera key offers: ${camOpts.slice(0, 8).join(", ")}`); else pass("a Camera key offers ticked cameras and their looks");
       await page.locator(".de-action fluent-button", { hasText: "Change" }).click();
       await page.locator('.de-tile[data-action="light"]').click();
       const lightOpts = await page.$$eval(".deck-edit fluent-option", (els) => els.map((e) => e.textContent.trim()));

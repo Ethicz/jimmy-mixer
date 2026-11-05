@@ -1,7 +1,7 @@
 # Jimmy Mixer
 
 A Wave Link style mixer for Windows that works with any audio setup, hosts VST3 effects, runs your stream decks
-itself, and controls Key Lights and OBS. No Elgato software needed.
+itself, and controls Key Lights, webcams and OBS. No Elgato, OBSBOT or Logitech software needed.
 
 - **Channels** for your mic, other inputs and apps (up to 16). Apps are captured one by one; drag them between channels.
 - **Mixes**: Me (what you hear) and Stream (what OBS, Discord or Zoom hear), plus up to three more, each with its own level and mute per channel and up to 3 output devices.
@@ -9,7 +9,7 @@ itself, and controls Key Lights and OBS. No Elgato software needed.
 - **Voice assistant**: record 30 seconds, pick a vibe, and it sets your level and builds the effects chain. Nothing leaves your PC.
 - **Presets** and **backups** of the whole setup.
 - **Decks**: Elgato Stream Decks (every USB model), Ulanzi D200 and Ajazz / Mirabox decks, run by Jimmy Mixer itself. Macros, soundboard, long press, two-state keys, 6,000+ icons, pages that follow an app, and Stream Deck profile import. See [docs/DECKS.md](docs/DECKS.md).
-- **Key Lights** and **OBS**: lights on/off, brightness and warmth; OBS scenes, recording, streaming and sources; and mixes sent straight into OBS with no virtual cable. See [docs/STUDIO.md](docs/STUDIO.md).
+- **Key Lights**, **cameras** and **OBS**: lights on/off, brightness and warmth; any webcam's picture, pan, tilt and zoom, with saved looks put back automatically when it's plugged in; OBS scenes, recording, streaming and sources; and mixes sent straight into OBS with no virtual cable. See [docs/STUDIO.md](docs/STUDIO.md).
 - **Hardware control**: RØDECaster Duo / Pro II faders and mutes, MIDI, game controllers and button boxes, OSC and serial boards. See [docs/CONTROLLERS.md](docs/CONTROLLERS.md).
 - **No driver of its own.** Apps are captured with Windows' per-app capture (Windows 10 build 20348+ / Windows 11).
 
@@ -31,7 +31,7 @@ Uninstall: `powershell -File "%LOCALAPPDATA%\Programs\JimmyMixer\Install-JimmyMi
 
 - The window's page is compiled into the .exe and served without a web server; it can't navigate anywhere else. Strict Content-Security-Policy.
 - Every outside way in gets a short, fixed list of commands. The local pipe, MIDI, OSC, serial and game controllers can change levels, mutes, presets, effects on/off, the output switch and Voice FX voices. Deck keys can also change Key Lights and run the listed OBS actions. Settings only change from the app window.
-- Off until you switch them on: deck control (only ticked decks are opened), Key Light control (only ticked lights, home network addresses only), OBS control (this PC only), OSC (this PC only unless you allow your home network) and sharing mixes with OBS (memory only your Windows account can open). Serial ports open only when picked. The RØDECaster is read, never written.
+- Off until you switch them on: deck control (only ticked decks are opened), Key Light control (only ticked lights, home network addresses only), camera control (only ticked cameras, standard settings only), OBS control (this PC only), OSC (this PC only unless you allow your home network) and sharing mixes with OBS (memory only your Windows account can open). Serial ports open only when picked. The RØDECaster is read, never written.
 - The OBS password is encrypted for your Windows account (DPAPI) and only used for OBS's challenge-response login.
 - Plugins load only from the standard VST3 folder (admin-only to write) and folders you add, and each new one is checked in a separate process first.
 - Every input from the window, the pipe, the network and the settings files is validated (names, ids, addresses, ranges, sizes).

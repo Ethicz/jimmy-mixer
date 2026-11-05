@@ -26,7 +26,7 @@ The Ulanzi D200 only accepts whole sets of pictures, so its keys update about ev
 ## What keys can do
 
 - **Mixer:** mute, volume up/down, set a volume, effects on/off, Voice FX (on/off or while held), apply a preset, headphones/speakers switch, change the Windows output device
-- **Studio:** Key Lights (on/off, brighter, dimmer, warmer, cooler, or a set look, for one light or all of them) and OBS (switch scene, record, pause, stream, virtual camera, replay buffer, save replay, mute a source, show or hide a source). Keys light up to show what OBS and the lights are doing.
+- **Studio:** cameras (apply a look, go to a position, home, zoom, pan, tilt, autofocus and auto exposure on/off; dials for any camera setting), Key Lights (on/off, brighter, dimmer, warmer, cooler, or a set look, for one light or all of them) and OBS (switch scene, record, pause, stream, virtual camera, replay buffer, save replay, mute a source, show or hide a source). Keys light up to show what OBS and the lights are doing.
 - **Sound:** play a sound on you, the stream or both (play, play/stop, while held, or loop), stop all sounds. Sounds are copied into Jimmy Mixer, so moving the original doesn't break the key.
 - **Computer:** hotkeys (tap or while held, so push-to-talk works), macros, type text, open a website, app link (`spotify:`, `ms-settings:` and other known apps), program or file, close an app, media keys, web requests (GET, POST, PUT), lock the PC or turn the screens off
 - **Show:** clock, CPU or RAM use, a counter, a stopwatch, a countdown timer

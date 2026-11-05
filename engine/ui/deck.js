@@ -2,6 +2,7 @@
 // and pick which decks Jimmy Mixer runs. The engine draws every key; this page shows those pictures.
 // Rule for this file: text from the engine is only ever set with textContent, never parsed as HTML.
 import { ICON_PATHS } from "./icons.js";
+import { camLabel } from "./studio.js";
 
 const SVGNS = "http://www.w3.org/2000/svg";
 
@@ -10,7 +11,7 @@ const ACTIONS = [
   { group: "Mixer", items: [["mute", "Mute", "muted"], ["vol", "Volume", "speaker"], ["setvol", "Set volume", "sliders"], ["fx", "Effects on/off", "fx"],
     ["voice", "Voice FX", "masks"], ["preset", "Preset", "save"], ["switch", "Headphones / speakers", "headphones"], ["outdev", "Windows output", "output"]] },
   { group: "Sound", items: [["sound", "Play sound", "music"], ["soundstop", "Stop sounds", "stop"]] },
-  { group: "Studio", items: [["light", "Light", "bulb"], ["obs", "OBS", "record"]] },
+  { group: "Studio", items: [["light", "Light", "bulb"], ["cam", "Camera", "camera"], ["obs", "OBS", "record"]] },
   { group: "Computer", items: [["hotkey", "Hotkey", "keyboard"], ["macro", "Macro", "command"], ["text", "Type text", "text"], ["open", "Open", "rocket"],
     ["close", "Close app", "x"], ["media", "Media", "playpause"], ["http", "Web request", "bolt"], ["power", "Lock / screens off", "lock"]] },
   { group: "Show", items: [["clock", "Clock", "clock"], ["stat", "CPU / RAM", "cpu"], ["counter", "Counter", "hash"], ["stopwatch", "Stopwatch", "stopwatch"], ["timer", "Timer", "hourglass"]] },
@@ -18,13 +19,15 @@ const ACTIONS = [
   { group: "More", items: [["multi", "Multi-action", "multi"], ["switch2", "Two-state", "repeat"], ["random", "Random", "sparkles"], ["bright", "Deck brightness", "sun"], ["sleep", "Deck sleep", "moon"]] },
 ];
 const ACTION = Object.fromEntries(ACTIONS.flatMap((g) => g.items.map(([id, name, ic]) => [id, { name, ic }])));
-const DIAL_TURN = ["vol", "bright", "page", "light"];
+const DIAL_TURN = ["vol", "bright", "page", "light", "cam"];
+const CAM_DO = [["look", "Apply a look"], ["pos", "Go to a position"], ["home", "Home (centre, zoom out)"], ["zoomin", "Zoom in"], ["zoomout", "Zoom out"],
+  ["left", "Pan left"], ["right", "Pan right"], ["up", "Tilt up"], ["down", "Tilt down"], ["af", "Autofocus on / off"], ["ae", "Auto exposure on / off"]];
 const LIGHT_DO = [["toggle", "Turn on / off"], ["on", "Turn on"], ["off", "Turn off"], ["up", "Brighter"], ["down", "Dimmer"], ["warmer", "Warmer"], ["cooler", "Cooler"], ["set", "Set a look"]];
 const OBS_DO = [["scene", "Switch scene"], ["record", "Record"], ["recpause", "Pause recording"], ["stream", "Stream"], ["vcam", "Virtual camera"], ["replay", "Replay buffer"],
   ["replaysave", "Save replay"], ["mute", "Mute a source"], ["source", "Show / hide a source"]];
 const OBS_ICON = { scene: "screen", record: "record", recpause: "pause", stream: "broadcast", vcam: "camera", replay: "repeat", replaysave: "save", mute: "mic", source: "eye" };
 // What can go inside a multi-action, a random key, a two-state key or a long press (matches the engine's stepOk).
-const STEP_TYPES = ["mute", "vol", "setvol", "fx", "voice", "preset", "switch", "outdev", "sound", "soundstop", "light", "obs", "hotkey", "macro", "text", "open", "close", "media", "http", "power", "bright", "sleep"];
+const STEP_TYPES = ["mute", "vol", "setvol", "fx", "voice", "preset", "switch", "outdev", "sound", "soundstop", "light", "cam", "obs", "hotkey", "macro", "text", "open", "close", "media", "http", "power", "bright", "sleep"];
 const SUB_TYPES = STEP_TYPES.concat(["multi"]);
 const MEDIA = [["playpause", "Play / pause"], ["next", "Next track"], ["previous", "Previous track"], ["stop", "Stop"], ["volup", "Volume up"], ["voldown", "Volume down"], ["mute", "Mute"]];
 const MEDIA_ICON = { playpause: "playpause", next: "skipf", previous: "skipb", stop: "stop", volup: "speaker", voldown: "vol2", mute: "muted" };
@@ -159,6 +162,11 @@ export function deckPage(ui) {
     if (a.t === "layout") title = (profiles().find((x) => x.id === a.id) || {}).name || "";
     if (a.t === "power" && a.what === "screens") ic = "moon";
     if (a.t === "light") { const l = ((ui.lights() || {}).lights || []).find((x) => x.id === a.id); title = a.id === "all" || !l ? "Lights" : l.name; }
+    if (a.t === "cam") {
+      const c = (((ui.cams() || {}).cams) || []).find((x) => x.id === a.id) || { looks: [], positions: [] };
+      title = a.do === "look" ? ((c.looks.find((l) => l.id === a.look) || {}).name || "") : a.do === "pos" ? ((c.positions.find((p) => p.id === a.pos) || {}).name || "")
+        : a.do === "dial" ? camLabel(a.key) : (CAM_DO.find(([v]) => v === a.do) || [])[1] || "";
+    }
     if (a.t === "obs") { ic = OBS_ICON[a.do] || "record"; title = a.do === "scene" ? a.scene : a.do === "mute" ? a.input : a.do === "source" ? a.source : (OBS_DO.find(([v]) => v === a.do) || [])[1] || ""; }
     if (dial && a.t === "vol") ic = ((channels().find((c) => c.id === a.ch) || {}).icon) || "speaker";
     return { title: k.title || title, ic: k.icon || ic, empty: !a.t && !k.title && !k.icon && !k.img };
@@ -510,7 +518,7 @@ export function deckPage(ui) {
       h("div", { class: "de-tiles" }, ...g.items.map(([id, label, ic]) => h("button", { class: "de-tile", "data-action": id, onclick: () => pick(id) }, icon(ic), h("span", { text: label })))))));
   }
   function actionPicker(a, types, onPick, { turn = false, none = "", label = "" } = {}) {
-    const names = { vol: "Volume", bright: "Deck brightness", page: "Scroll pages", light: "Lights" };
+    const names = { vol: "Volume", bright: "Deck brightness", page: "Scroll pages", light: "Lights", cam: "Camera" };
     const opts = (none ? [{ value: "", text: turn ? "Nothing" : none }] : []).concat(types.map((t) => ({ value: t, text: turn ? names[t] : (ACTION[t] || {}).name })));
     const wrap = h("div", { class: "de-picker" });
     wrap.append(dropdown(opts, (a && a.t) || "", (v) => onPick(v ? defaults(v) : null), { label: label || (turn ? "When turned" : "When pressed"), cls: "wide" }));
@@ -549,6 +557,10 @@ export function deckPage(ui) {
       case "counter": return { t, step: 1 };
       case "layout": return { t, id: (profiles().find((x) => x.id !== prof) || {}).id || "" };
       case "light": return { t, id: "all", do: "toggle", step: 10, kstep: 200, bri: 50, kelvin: 4500 };
+      case "cam": {
+        const c = (((ui.cams() || {}).cams) || []).find((x) => x.ticked && x.present) || { id: "", looks: [] };
+        return { t, id: c.id, do: (c.looks || []).length ? "look" : "zoomin", look: ((c.looks || [])[0] || {}).id || "", pos: "", key: "zoom", step: 2 };
+      }
       case "obs": { const o = ui.obs() || {}; return { t, do: "scene", scene: (o.scenes || [])[0] || "", input: "", source: "", mode: "toggle" }; }
       default: return { t };
     }
@@ -708,6 +720,7 @@ export function deckPage(ui) {
       case "power": out.push(row("Does", seg(a.what || "lock", [["lock", "Lock PC"], ["screens", "Screens off"]], (v) => { a.what = v; done(); }))); break;
       case "light": out.push(...lightFields(a, done, redraw, turn)); break;
       case "obs": out.push(...obsFields(a, done, redraw)); break;
+      case "cam": out.push(...camFields(a, done, redraw, turn)); break;
       case "outdev": {
         const outs = (ui.outputs ? ui.outputs() : []).map((d) => ({ value: d.id, text: d.name }));
         if (a.id && !outs.some((o) => o.value === a.id)) outs.push({ value: a.id, text: a.name || "Unplugged device" });
@@ -762,6 +775,28 @@ export function deckPage(ui) {
     if (a.do === "up" || a.do === "down") out.push(num(a, "step", { min: 1, max: 50, step: 1, label: "By", suffix: "%" }, done));
     if (a.do === "warmer" || a.do === "cooler") out.push(num(a, "kstep", { min: 50, max: 1000, step: 50, label: "By", suffix: "K" }, done));
     if (a.do === "set") out.push(num(a, "bri", { min: 1, max: 100, step: 1, label: "Brightness", suffix: "%" }, done), num(a, "kelvin", { min: 2900, max: 7000, step: 50, label: "Warmth", suffix: "K" }, done));
+    return out;
+  }
+  function camFields(a, done, redraw, turn) {
+    const cm = ui.cams();
+    const cams = ((cm && cm.cams) || []).filter((c) => c.ticked);
+    const out = [];
+    if (!cm || !cm.enabled || !cams.length) out.push(note("Switch on camera control and tick a camera in Settings > Cameras first."));
+    const opts = cams.map((c) => ({ value: c.id, text: c.name }));
+    if (a.id && !cams.some((c) => c.id === a.id)) opts.push({ value: a.id, text: "A camera that isn't set up now" });
+    out.push(row("Camera", dropdown(opts, a.id || "", (v) => { a.id = v; done(); redraw(); }, { label: "Camera", cls: "wide", placeholder: "No cameras" })));
+    const c = cams.find((x) => x.id === a.id) || { looks: [], positions: [], ctrls: [] };
+    if (turn) {
+      if (a.do !== "dial") { a.do = "dial"; done(); }
+      const keys = c.ctrls.length ? c.ctrls.map((x) => x.key) : ["zoom", "pan", "tilt", "focus", "exposure", "brightness"];
+      out.push(row("Turning", dropdown(keys.map((k) => ({ value: k, text: camLabel(k) })), a.key || "zoom", (v) => { a.key = v; done(); }, { label: "Setting", cls: "wide" })),
+        num(a, "step", { min: 1, max: 20, step: 1, label: "Per click", suffix: "x" }, done));
+      return out;
+    }
+    out.push(row("Does", dropdown(CAM_DO.map(([v, t]) => ({ value: v, text: t })), CAM_DO.some(([v]) => v === a.do) ? a.do : "look", (v) => { a.do = v; done(); redraw(); }, { label: "Does", cls: "wide" })));
+    if (a.do === "look") out.push(row("Look", dropdown(c.looks.map((l) => ({ value: l.id, text: l.name })), a.look || "", (v) => { a.look = v; done(); }, { label: "Look", cls: "wide", placeholder: "Save a look in Settings > Cameras" })));
+    if (a.do === "pos") out.push(row("Position", dropdown(c.positions.map((p) => ({ value: p.id, text: p.name })), a.pos || "", (v) => { a.pos = v; done(); }, { label: "Position", cls: "wide", placeholder: "Save a position in Settings > Cameras" })));
+    if (["zoomin", "zoomout", "left", "right", "up", "down"].includes(a.do)) out.push(num(a, "step", { min: 1, max: 20, step: 1, label: "Each press", suffix: "x" }, done));
     return out;
   }
   function obsFields(a, done, redraw) {
