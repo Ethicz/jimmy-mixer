@@ -42,9 +42,19 @@ Works with any webcam: OBSBOT, Elgato Facecam, Logitech, Razer, Insta360, a lapt
 
 Deck keys can apply a look, go to a position, go home, zoom, pan, tilt, and switch autofocus or auto exposure on and off. Stream Deck + dials can turn any camera setting (zoom, pan, tilt, focus...).
 
-### Not covered
+### OBSBOT extras (AI tracking, auto framing, sleep)
 
-Vendor extras that aren't standard camera settings: OBSBOT's AI tracking, gesture control and auto framing, Elgato Facecam's on-camera memory, Logitech RightLight. They need each maker's own protocol.
+These aren't standard camera settings, so they go through OBSBOT Center's own remote control. OBSBOT Center has to be open; everything above works without it.
+
+1. In OBSBOT Center: open its settings, find **OSC**, switch it on, and leave the port at 16284.
+2. In Jimmy Mixer: **Settings > Cameras**, pick your OBSBOT camera, and switch on **Use OBSBOT Center** (in **OBSBOT extras**). Status says **Connected**.
+3. **Tiny series:** AI tracking mode (no tracking, tracking, upper body, close-up, headless, lower body, desk, whiteboard) and tracking style (headroom, standard, motion). **Meet series:** auto framing (off, just me, group). **Both:** sleep and wake.
+
+Deck keys can switch tracking on and off (it comes back in the last mode you picked), pick a mode or style, set auto framing, or put the camera to sleep.
+
+With two OBSBOT cameras, Jimmy Mixer picks the right one in OBSBOT Center (by name) before each command.
+
+Not covered: gesture control, Elgato Facecam's on-camera memory, Logitech RightLight. They need each maker's own protocol.
 
 ### Safety
 
@@ -52,6 +62,7 @@ Vendor extras that aren't standard camera settings: OBSBOT's AI tracking, gestur
 - Only the standard camera settings are used (Windows' DirectShow camera and picture controls). Nothing is sent to a camera that it doesn't list itself, and every value is kept inside the camera's own range.
 - Settings, looks and positions change from the app window only. Deck keys can only apply what's saved, move or zoom, and switch auto modes.
 - The preview only runs while it's on screen, in this window, and stops as soon as you leave the page.
+- OBSBOT extras are off until you switch them on, only ever talk to OBSBOT Center on this PC (127.0.0.1), only send the fixed commands listed above, and only accept replies from this PC.
 
 ## OBS
 
@@ -81,5 +92,6 @@ Add one source per mix you want. Each is its own track in OBS, so you can record
 
 ## Where the details came from
 
+- OBSBOT extras: OBSBOT Center's OSC commands as used by the community libraries ObsbotSharp (MIT) and the OBSBOT Streamer.bot extension. No code was copied.
 - Key Light control: the lights' local HTTP interface as documented by community projects (the Dart `elgato_keylight_api` package, `pcgeek86/elgato` PowerShell module). No code was copied.
 - OBS: the obs-websocket 5 protocol (built into OBS) and RFC 6455 (WebSocket). The OBS source uses OBS's public plugin API.

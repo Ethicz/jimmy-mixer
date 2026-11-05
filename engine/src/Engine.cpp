@@ -79,7 +79,7 @@ const juce::StringArray kPipeAllowed{"channel.level", "channel.mute", "master.le
 // What a deck key can do in the mixer (the built-in deck software): levels, mutes, presets, effects on/off, voices.
 const juce::StringArray kDeckAllowed{"channel.level", "channel.mute", "master.level", "master.mute", "chain.bypass", "preset.apply",
                                      "monitor.switch", "voicefx.set", "lights.set", "obs.do",
-                                     "cams.set", "cams.step", "cams.home", "cams.look.apply", "cams.pos.go"};
+                                     "cams.set", "cams.step", "cams.home", "cams.look.apply", "cams.pos.go", "cams.obsbot"};
 
 } // namespace
 

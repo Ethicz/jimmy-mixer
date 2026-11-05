@@ -6,6 +6,11 @@ const CAM_LABEL = { brightness: "Brightness", contrast: "Contrast", saturation: 
   whitebalance: "White balance", exposure: "Exposure", gain: "Gain", backlight: "Backlight", focus: "Focus", iris: "Iris", zoom: "Zoom", pan: "Pan", tilt: "Tilt", roll: "Roll" };
 const PTZ = ["zoom", "pan", "tilt", "roll"];
 export const camLabel = (k) => CAM_LABEL[k] || k;
+/** OBSBOT extras (through OBSBOT Center): which series a camera is, by name. */
+export const obsbotFamily = (name) => { const n = String(name || "").toLowerCase(); return !n.includes("obsbot") ? "" : n.includes("tiny") ? "tiny" : n.includes("meet") ? "meet" : ""; };
+export const AI_MODES = ["No tracking", "Tracking", "Upper body", "Close-up", "Headless", "Lower body", "Desk", "Whiteboard"];
+export const TRACK_STYLES = ["Headroom", "Standard", "Motion"];
+export const FRAMING = ["Off", "Just me", "Group"];
 
 export function studio(ui) {
   const { h, icon, button, iconButton, dropdown, fswitch, textInput, toast, modal, closeModal, actions, call, jm, srow, sgroup, askName, confirmBox } = ui;
@@ -179,7 +184,9 @@ export function studio(ui) {
   function camShape() {
     if (!CM) return "";
     const c = selectedCam();
-    return JSON.stringify([CM.enabled, CM.cams.map((x) => [x.id, x.name, x.ticked, x.present]), c && [c.id, c.keep, c.looks, c.positions, c.ctrls.map((x) => [x.key, x.min, x.max, x.canAuto])]]);
+    const ob = CM.obsbot || {};
+    return JSON.stringify([CM.enabled, CM.cams.map((x) => [x.id, x.name, x.ticked, x.present]), c && [c.id, c.keep, c.looks, c.positions, c.ctrls.map((x) => [x.key, x.min, x.max, x.canAuto])],
+      [ob.enabled, ob.connected, ob.status, ob.sleeping, ob.modes]]);
   }
   function camPage() {
     if (!CM) { load(); return [sgroup("", srow("Loading...", "", null))]; }
@@ -213,8 +220,30 @@ export function studio(ui) {
       ptz.length ? sgroup("Pan, tilt and zoom", ...ptz.map((x) => camRow(c, x)), ...positions,
         srow("Home", "", button("Home", () => jm("cams.home", { id: c.id }), { ic: "home" })),
         nameRow("Save this position", "Position name", "Save position", (name) => jm("cams.pos.save", { id: c.id, name }))) : null,
-      sgroup("Looks", ...looks, nameRow(looks.length ? "Save another look" : "Save this look", "Look name", "Save look", (name) => jm("cams.look.save", { id: c.id, name }))));
+      sgroup("Looks", ...looks, nameRow(looks.length ? "Save another look" : "Save this look", "Look name", "Save look", (name) => jm("cams.look.save", { id: c.id, name }))),
+      obsbotGroup(c));
     return out.filter(Boolean);
+  }
+  /** OBSBOT extras: AI tracking (Tiny), auto framing (Meet), sleep. Only through OBSBOT Center, so it has to be open. */
+  function obsbotGroup(c) {
+    const fam = obsbotFamily(c.name);
+    if (!fam) return null;
+    const ob = CM.obsbot || {};
+    const send = (what, value) => jm("cams.obsbot", { id: c.id, what, value });
+    const rows = [srow("Use OBSBOT Center", "For AI tracking and other OBSBOT extras. OBSBOT Center has to be open, with OSC switched on in its settings.",
+      fswitch(!!ob.enabled, (v) => jm("cams.obsbot.settings", { enabled: v }).then(() => load()), "Use OBSBOT Center"))];
+    if (ob.enabled) {
+      const port = h("input", { type: "number", class: "s-num", min: "1024", max: "65535", value: String(ob.port || 16284), "aria-label": "OBSBOT Center port" });
+      rows.push(srow("Status", "", h("span", { class: "obs-status" + (ob.connected ? " ok" : ""), text: ob.status || "" })),
+        srow("Port", "", h("div", { class: "row-flex" }, port, button("Save", () => jm("cams.obsbot.settings", { port: Number(port.value) }).then(() => load())))));
+      const now = ((ob.modes || {})[c.name + "#on"]) || 0;
+      if (fam === "tiny")
+        rows.push(srow("AI tracking", "", dropdown(AI_MODES.map((t, i) => ({ value: String(i), text: t })), String(now), (v) => send("aimode", Number(v)), { label: "AI tracking" })),
+          srow("Tracking style", "", dropdown(TRACK_STYLES.map((t, i) => ({ value: String(i), text: t })), "1", (v) => send("style", Number(v)), { label: "Tracking style" })));
+      if (fam === "meet") rows.push(srow("Auto framing", "", dropdown(FRAMING.map((t, i) => ({ value: String(i), text: t })), "0", (v) => send("framing", Number(v)), { label: "Auto framing" })));
+      rows.push(srow("Sleep", "", h("div", { class: "row-flex" }, button("Sleep", () => send("sleep", 1), { ic: "moon" }), button("Wake", () => send("sleep", 0), { ic: "sun" }))));
+    }
+    return sgroup("OBSBOT extras", ...rows);
   }
   /** A name box and a button, right in the page (a pop-up would close Settings). */
   function nameRow(label, placeholder, verb, save) {
@@ -303,7 +332,8 @@ export function mockStudio(emit) {
     { id: "\\\\?\\usb#vid_6e30&pid_fef8#meetflip", name: "OBSBOT Meet Flip", present: true, ticked: false, keep: "", looks: [], positions: [],
       ctrls: [ctl("brightness", 0, 255, 128, false), ctl("zoom", 0, 100, 0, false)] }] };
   let nid = 0;
-  const cv = () => ({ ok: true, ...JSON.parse(JSON.stringify(cm)) });
+  const obb = { enabled: false, port: 16284, connected: false, status: "Off", sleeping: false, slots: ["", "", "", ""], modes: {} };
+  const cv = () => ({ ok: true, ...JSON.parse(JSON.stringify(cm)), obsbot: JSON.parse(JSON.stringify(obb)) });
   const lv = () => ({ ok: true, ...JSON.parse(JSON.stringify(lt)) });
   const ov = () => ({ ok: true, ...JSON.parse(JSON.stringify(ob)) });
   const later = (ev, f) => setTimeout(() => emit && emit(ev, f()), 0);
@@ -331,6 +361,19 @@ export function mockStudio(emit) {
       case "cams.enable": cm.enabled = !!r.on; return cv();
       case "cams.cam": { const c = cm.cams.find((x) => x.id === r.id); if (!c) return { ok: false, error: "Unknown camera" }; if ("on" in r) c.ticked = !!r.on; return cv(); }
       case "cams.read": return { ok: true };
+      case "cams.obsbot.settings":
+        if ("enabled" in r) Object.assign(obb, { enabled: !!r.enabled, connected: !!r.enabled, status: r.enabled ? "Connected to OBSBOT Center" : "Off", slots: ["OBSBOT Tiny 2 Lite", "OBSBOT Meet Flip", "", ""] });
+        if ("port" in r) obb.port = r.port;
+        later("cams.view", cv);
+        return { ok: true, ...JSON.parse(JSON.stringify(obb)) };
+      case "cams.obsbot": {
+        const c = cm.cams.find((x) => x.id === r.id);
+        if (!obb.enabled) return { ok: false, error: "OBSBOT extras are off" };
+        if (r.what === "aimode") obb.modes[c.name + "#on"] = r.value;
+        if (r.what === "sleep") obb.sleeping = r.value === 1;
+        later("cams.view", cv);
+        return { ok: true };
+      }
       case "cams.set": case "cams.step": case "cams.home": case "cams.reset": case "cams.look.save": case "cams.look.apply": case "cams.look.remove":
       case "cams.keep": case "cams.pos.save": case "cams.pos.go": case "cams.pos.remove": {
         const c = cm.cams.find((x) => x.id === r.id);

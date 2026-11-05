@@ -178,6 +178,7 @@ std::unique_ptr<Backend> makeSystemBackend() { return std::make_unique<NoCams>()
 // ---------------------------------------------------------------------------------------------- manager
 CamManager::CamManager(const juce::File& d, std::function<void(const String&, const var&)> e, std::unique_ptr<Backend> b, bool startWorker)
     : dir(d), emit(std::move(e)), backend(b ? std::move(b) : makeSystemBackend()) {
+    obsbot = std::make_unique<ObsbotLink>(dir, [this] { viewDirty = true; }, startWorker);
     load();
     if (startWorker)
         th = std::thread([this] {
@@ -188,6 +189,7 @@ CamManager::CamManager(const juce::File& d, std::function<void(const String&, co
 }
 
 CamManager::~CamManager() {
+    obsbot.reset();
     {
         std::lock_guard<std::mutex> l(m);
         quit = true;
@@ -327,6 +329,7 @@ var CamManager::viewLocked() const {
         a.add(v);
     }
     put(o, "cams", a);
+    if (obsbot) put(o, "obsbot", obsbot->view());
     return o;
 }
 
@@ -360,6 +363,12 @@ var CamManager::state() const {
                 for (auto& p : c.positions) { var po = obj(); put(po, "id", p.id); put(po, "name", p.name); ps.add(po); }
                 put(v, "looks", ls);
                 put(v, "positions", ps);
+                if (obsbot && ObsbotLink::family(c.name).isNotEmpty()) { // what OBSBOT Center was last told (for key lights)
+                    const var ob = obsbot->view();
+                    put(v, "obsbot", ObsbotLink::family(c.name));
+                    put(v, "tracking", int(ob["modes"][juce::Identifier(c.name + "#on")]));
+                    put(v, "sleeping", bool(ob["sleeping"]));
+                }
                 a.add(v);
             }
     return a;
@@ -385,6 +394,12 @@ var CamManager::command(const String& cmd, const var& r) {
         cv.notify_all();
     };
     if (cmd == "cams.view") return viewLocked();
+    if (cmd == "cams.obsbot.settings") { // window only (the engine keeps it off the deck list)
+        lk.unlock();
+        const var res = obsbot->settings(r);
+        viewDirty = true;
+        return res;
+    }
     if (cmd == "cams.enable") {
         enabled = bool(r["on"]);
         listWanted = true;
@@ -420,6 +435,11 @@ var CamManager::command(const String& cmd, const var& r) {
             if (y.key == key) { y.value = v; y.isAuto = a; }
         changed(false);
         return okv();
+    }
+    if (cmd == "cams.obsbot") { // OBSBOT extras: AI tracking, tracking style, auto framing, sleep / wake
+        const String name = c->name;
+        lk.unlock();
+        return obsbot->run(name, r["what"].toString(), r["value"].isVoid() ? -1 : int(r["value"]));
     }
     if (cmd == "cams.home") {
         for (auto& key : {"pan", "tilt", "roll", "zoom"})

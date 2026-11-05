@@ -62,6 +62,88 @@ inline var jo(std::initializer_list<std::pair<const char*, var>> kv) {
     return var(o);
 }
 
+/** A stand-in for OBSBOT Center's OSC server: answers GetDeviceInfo, writes down everything else. */
+struct FakeCenter {
+    juce::DatagramSocket sock{false};
+    int port = 0;
+    std::atomic<bool> quit{false};
+    std::mutex m;
+    juce::StringArray got;
+    int sel = 0;
+    std::thread th;
+    FakeCenter() {
+        for (int p = 46284; p < 46384 && !port; ++p)
+            if (sock.bindToPort(p, "127.0.0.1")) port = p;
+        th = std::thread([this] {
+            while (!quit) {
+                if (sock.waitUntilReady(true, 50) != 1) continue;
+                char buf[2048];
+                String from;
+                int fromPort = 0;
+                const int n = sock.read(buf, sizeof(buf), false, from, fromPort);
+                String addr;
+                std::vector<oscmsg::Arg> args;
+                if (n <= 0 || !oscmsg::decode(buf, size_t(n), addr, args)) continue;
+                if (addr == "/OBSBOT/WebCam/General/GetDeviceInfo") {
+                    const auto reply = oscmsg::encode("/OBSBOT/WebCam/General/DeviceInfo",
+                                                      {1, String("OBSBOT Tiny 2 Lite"), 1, String("OBSBOT Meet Flip"), 0, String(), 0, String(), sel, 1});
+                    sock.write(from, fromPort, reply.getData(), int(reply.getSize()));
+                    continue;
+                }
+                std::lock_guard<std::mutex> l(m);
+                if (addr.endsWith("SelectDevice") && !args.empty() && std::holds_alternative<int>(args[0])) sel = std::get<int>(args[0]);
+                got.add(addr + " " + String(args.empty() || !std::holds_alternative<int>(args[0]) ? -99 : std::get<int>(args[0])));
+            }
+        });
+    }
+    ~FakeCenter() { quit = true; if (th.joinable()) th.join(); }
+    juce::StringArray seen() { std::lock_guard<std::mutex> l(m); return got; }
+};
+
+inline void runObsbot() {
+    std::printf("\n== OBSBOT extras (through OBSBOT Center)\n");
+    {
+        const auto pkt = oscmsg::encode("/a/b", {7, String("hi"), -1});
+        String addr;
+        std::vector<oscmsg::Arg> args;
+        CHECK(oscmsg::decode(pkt.getData(), pkt.getSize(), addr, args) && addr == "/a/b" && args.size() == 3 && std::get<int>(args[0]) == 7
+                  && std::get<String>(args[1]) == "hi" && std::get<int>(args[2]) == -1,
+              "OSC messages read back");
+        CHECK(pkt.getSize() % 4 == 0, "...padded to 4 bytes");
+        const char junk[] = "/x\0\0,iii\0\0\0\0\0";
+        CHECK(!oscmsg::decode(junk, sizeof(junk) - 1, addr, args), "a message cut short is refused");
+    }
+    CHECK(ObsbotLink::family("OBSBOT Tiny 2 Lite StreamCamera") == "tiny" && ObsbotLink::family("OBSBOT Meet Flip") == "meet" && ObsbotLink::family("Logitech C920").isEmpty(),
+          "OBSBOT cameras are told apart by name");
+    const juce::File tmp = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("jm-obsbot-test");
+    tmp.deleteRecursively();
+    FakeCenter center;
+    CHECK(center.port > 0, "pretend OBSBOT Center is listening");
+    ObsbotLink link(tmp, nullptr);
+    CHECK(!bool(link.run("OBSBOT Tiny 2 Lite StreamCamera", "track", -1)["ok"]), "OBSBOT extras start switched off");
+    link.settings(jo({{"enabled", true}, {"port", center.port}}));
+    CHECK(link.waitConnected(3000) && link.view()["slots"][1] == "OBSBOT Meet Flip", "switching on finds OBSBOT Center and its cameras");
+    CHECK(!bool(link.run("OBSBOT Tiny 2 Lite StreamCamera", "framing", 1)["ok"]) && !bool(link.run("OBSBOT Meet Flip", "track", 1)["ok"]),
+          "each camera only gets the extras its series has");
+    CHECK(!bool(link.run("OBSBOT Tiny 2 Lite StreamCamera", "aimode", 12)["ok"]) && !bool(link.run("Logitech C920", "sleep", 1)["ok"]), "out-of-range values and other cameras are refused");
+    link.run("OBSBOT Tiny 2 Lite StreamCamera", "track", -1);
+    link.run("OBSBOT Tiny 2 Lite StreamCamera", "aimode", 3);
+    link.run("OBSBOT Tiny 2 Lite StreamCamera", "track", -1);
+    link.run("OBSBOT Tiny 2 Lite StreamCamera", "track", -1);
+    link.run("OBSBOT Meet Flip", "framing", 2);
+    link.run("OBSBOT Meet Flip", "sleep", 1);
+    juce::StringArray seen;
+    for (int i = 0; i < 100 && (seen = center.seen()).size() < 7; ++i) juce::Thread::sleep(50);
+    CHECK(seen.size() >= 7 && seen[0] == "/OBSBOT/WebCam/Tiny/SetAiMode 1", "a tracking key switches tracking on");
+    CHECK(seen.size() >= 7 && seen[1] == "/OBSBOT/WebCam/Tiny/SetAiMode 3" && seen[2] == "/OBSBOT/WebCam/Tiny/SetAiMode 0" && seen[3] == "/OBSBOT/WebCam/Tiny/SetAiMode 3",
+          "...off again, and back on in the last mode picked");
+    CHECK(seen.size() >= 7 && seen[4] == "/OBSBOT/WebCam/General/SelectDevice 1" && seen[5] == "/OBSBOT/WebCam/Meet/SetAutoFraming 2",
+          "the Meet Flip is picked in OBSBOT Center before its auto framing is set");
+    CHECK(seen.size() >= 7 && seen[6] == "/OBSBOT/WebCam/General/WakeSleep 0", "sleep sends the camera to sleep");
+    link.settings(jo({{"enabled", false}}));
+    tmp.deleteRecursively();
+}
+
 inline void run() {
     std::printf("\n== Cameras\n");
     const juce::File tmp = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("jm-cams-test");

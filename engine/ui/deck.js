@@ -2,7 +2,7 @@
 // and pick which decks Jimmy Mixer runs. The engine draws every key; this page shows those pictures.
 // Rule for this file: text from the engine is only ever set with textContent, never parsed as HTML.
 import { ICON_PATHS } from "./icons.js";
-import { camLabel } from "./studio.js";
+import { camLabel, obsbotFamily, AI_MODES, TRACK_STYLES, FRAMING } from "./studio.js";
 
 const SVGNS = "http://www.w3.org/2000/svg";
 
@@ -793,7 +793,17 @@ export function deckPage(ui) {
         num(a, "step", { min: 1, max: 20, step: 1, label: "Per click", suffix: "x" }, done));
       return out;
     }
-    out.push(row("Does", dropdown(CAM_DO.map(([v, t]) => ({ value: v, text: t })), CAM_DO.some(([v]) => v === a.do) ? a.do : "look", (v) => { a.do = v; done(); redraw(); }, { label: "Does", cls: "wide" })));
+    // OBSBOT extras (through OBSBOT Center) for OBSBOT cameras.
+    const fam = obsbotFamily(c.name);
+    const extra = fam === "tiny" ? [["track", "AI tracking on / off"], ["aimode", "AI tracking mode"], ["style", "Tracking style"], ["sleep", "Sleep / wake"]]
+      : fam === "meet" ? [["framing", "Auto framing"], ["sleep", "Sleep / wake"]] : [];
+    const all = CAM_DO.concat(extra);
+    out.push(row("Does", dropdown(all.map(([v, t]) => ({ value: v, text: t })), all.some(([v]) => v === a.do) ? a.do : "look", (v) => { a.do = v; if (v === "aimode" && !(a.value > 0)) a.value = 1; if ((v === "style" || v === "framing") && a.value < 0) a.value = 1; done(); redraw(); }, { label: "Does", cls: "wide" })));
+    if (extra.some(([v]) => v === a.do) && !((ui.cams() || {}).obsbot || {}).enabled) out.push(note("Switch on Use OBSBOT Center in Settings > Cameras for this."));
+    const pickVal = (label, names) => row(label, dropdown(names.map((t, i) => ({ value: String(i), text: t })), String(Math.max(0, a.value)), (v) => { a.value = Number(v); done(); }, { label, cls: "wide" }));
+    if (a.do === "aimode") out.push(pickVal("Mode", AI_MODES));
+    if (a.do === "style") out.push(pickVal("Style", TRACK_STYLES));
+    if (a.do === "framing") out.push(pickVal("Framing", FRAMING));
     if (a.do === "look") out.push(row("Look", dropdown(c.looks.map((l) => ({ value: l.id, text: l.name })), a.look || "", (v) => { a.look = v; done(); }, { label: "Look", cls: "wide", placeholder: "Save a look in Settings > Cameras" })));
     if (a.do === "pos") out.push(row("Position", dropdown(c.positions.map((p) => ({ value: p.id, text: p.name })), a.pos || "", (v) => { a.pos = v; done(); }, { label: "Position", cls: "wide", placeholder: "Save a position in Settings > Cameras" })));
     if (["zoomin", "zoomout", "left", "right", "up", "down"].includes(a.do)) out.push(num(a, "step", { min: 1, max: 20, step: 1, label: "Each press", suffix: "x" }, done));

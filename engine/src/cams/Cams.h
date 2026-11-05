@@ -15,6 +15,8 @@
 #include <mutex>
 #include <thread>
 
+#include "Obsbot.h"
+
 namespace jm::cams {
 
 struct CamInfo {
@@ -88,7 +90,12 @@ private:
     juce::int64 lastList = 0;
     int idCounter = 0;
     std::atomic<bool> viewDirty{false};
+    std::unique_ptr<ObsbotLink> obsbot; // OBSBOT extras through OBSBOT Center (off until switched on)
     std::thread th;
+
+public:
+    /** Tests: OBSBOT Center's port etc. */
+    ObsbotLink& obsbotLink() { return *obsbot; }
 };
 
 } // namespace jm::cams

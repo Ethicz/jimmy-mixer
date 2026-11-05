@@ -82,6 +82,7 @@ int main(int argc, char** argv) {
     lightcheck::run();
     obscheck::run();
     camcheck::run();
+    camcheck::runObsbot();
     if (argc >= 2 && juce::String(argv[1]) == "--units") { std::printf("\n%d failure(s)\n", failures); return failures ? 1 : 0; } // quick: no engine
     dspcheck::writeReference(juce::File::getCurrentWorkingDirectory().getChildFile("eq_reference.json"));
     juce::File::getCurrentWorkingDirectory().getChildFile("builtins.json").replaceWithText(juce::JSON::toString(jm::fx::describe())); // for UI previews

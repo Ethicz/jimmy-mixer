@@ -242,6 +242,8 @@ try {
       await page.keyboard.type("Desk");
       await page.locator("fluent-button", { hasText: "Save look" }).click();
       await page.waitForSelector(".srow:has-text('Desk') fluent-button:has-text('Apply')", { timeout: 3000 }).then(() => pass("a look can be saved and applied"), () => fail(where, "saving a look didn't list it"));
+      await page.locator(".srow", { hasText: "Use OBSBOT Center" }).locator("fluent-switch").click();
+      await page.waitForSelector(".srow:has-text('AI tracking')", { timeout: 3000 }).then(() => pass("an OBSBOT camera gets AI tracking through OBSBOT Center"), () => fail(where, "no AI tracking row for the OBSBOT camera"));
       await fits("settings: cameras");
       await page.screenshot({ path: path.join(shots, `${tag}-settings-cams.png`), fullPage: false });
 
@@ -333,6 +335,7 @@ try {
       await page.locator(".de-action fluent-button", { hasText: "Change" }).click();
       await page.locator('.de-tile[data-action="cam"]').click();
       const camOpts = await page.$$eval(".deck-edit fluent-option", (els) => els.map((e) => e.textContent.trim()));
+      if (!camOpts.includes("AI tracking on / off")) fail(where, "the Camera key has no OBSBOT tracking option"); else pass("an OBSBOT camera's key can switch AI tracking");
       if (!camOpts.some((t) => t.includes("Tiny 2 Lite")) || !camOpts.includes("Desk")) fail(where, `the Camera key offers: ${camOpts.slice(0, 8).join(", ")}`); else pass("a Camera key offers ticked cameras and their looks");
       await page.locator(".de-action fluent-button", { hasText: "Change" }).click();
       await page.locator('.de-tile[data-action="light"]').click();

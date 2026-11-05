@@ -62,7 +62,8 @@ float levelOf(double db) { return float(juce::jlimit(0.0, 1.0, (db + 60.0) / 66.
 const juce::StringArray kKeyTypes{"mute", "vol", "setvol", "voice", "preset", "fx", "switch", "page", "folder", "back", "hotkey", "text", "open", "media", "multi",
                                   "timer", "bright", "switch2", "random", "macro", "close", "sound", "soundstop", "http", "clock", "stat", "counter",
                                   "stopwatch", "power", "outdev", "layout", "sleep", "light", "obs", "cam"};
-const juce::StringArray kCamDo{"look", "pos", "home", "zoomin", "zoomout", "left", "right", "up", "down", "af", "ae", "dial"};
+const juce::StringArray kCamDo{"look", "pos", "home", "zoomin", "zoomout", "left", "right", "up", "down", "af", "ae", "dial",
+                               "track", "aimode", "style", "framing", "sleep"}; // the last five: OBSBOT extras through OBSBOT Center
 const juce::StringArray kCamKeys{"brightness", "contrast", "saturation", "sharpness", "gamma", "hue", "whitebalance", "exposure", "gain",
                                  "backlight", "focus", "iris", "zoom", "pan", "tilt", "roll"};
 const juce::StringArray kObsDo{"scene", "record", "recpause", "stream", "vcam", "replay", "replaysave", "mute", "source"};
@@ -482,6 +483,7 @@ var DeckManager::cleanAction(const var& a, int depth) const {
         put(o, "pos", a["pos"].toString().substring(0, 40).retainCharacters("abcdefghijklmnopqrstuvwxyz0123456789"));
         put(o, "key", kCamKeys.contains(a["key"].toString()) ? a["key"].toString() : String("zoom"));
         put(o, "step", juce::jlimit(1, 20, a["step"].isVoid() ? 2 : int(a["step"])));
+        put(o, "value", juce::jlimit(-1, 7, a["value"].isVoid() ? -1 : int(a["value"])));
     } else if (t == "obs") { // an OBS action (OBS checks the names again when it runs)
         put(o, "do", kObsDo.contains(a["do"].toString()) ? a["do"].toString() : String("scene"));
         put(o, "scene", obsName(a["scene"]));
@@ -847,6 +849,25 @@ Look DeckManager::lookFor(const var& key, bool dial, const String& profileId, co
                 l.level = f;
                 value = String(juce::roundToInt(f * 100)) + "%";
             }
+        }
+        else if (d == "track" || d == "aimode") {
+            static const char* modes[] = {"No tracking", "Tracking", "Upper body", "Close-up", "Headless", "Lower body", "Desk", "Whiteboard"};
+            const int v = int(a["value"]);
+            title = d == "track" ? String("Tracking") : String(modes[juce::jlimit(0, 7, v)]);
+            icon = "target";
+            if (d == "track" ? int(cam["tracking"]) > 0 : (v > 0 && int(cam["tracking"]) == v)) l.state = Look::On;
+        } else if (d == "style") {
+            static const char* styles[] = {"Headroom", "Standard", "Motion"};
+            title = styles[juce::jlimit(0, 2, int(a["value"]))];
+            icon = "target";
+        } else if (d == "framing") {
+            static const char* fr[] = {"Framing off", "Framing: me", "Framing: group"};
+            title = fr[juce::jlimit(0, 2, int(a["value"]))];
+            icon = "screen";
+        } else if (d == "sleep") {
+            title = bool(cam["sleeping"]) ? "Asleep" : "Sleep";
+            icon = "moon";
+            if (bool(cam["sleeping"])) l.state = Look::On;
         }
         if (cam.isVoid() || !bool(cam["present"])) l.state = Look::Dim; // not plugged in, or not ticked for control
     } else if (t == "obs") {
@@ -1413,7 +1434,13 @@ void DeckManager::runAction(const var& a, bool down, bool up, int turn, Conn* c,
         } else if (d == "zoomin" || d == "zoomout") stepCmd("zoom", d == "zoomin" ? step : -step);
         else if (d == "left" || d == "right") stepCmd("pan", d == "right" ? step : -step);
         else if (d == "up" || d == "down") stepCmd("tilt", d == "up" ? step : -step);
-        else if (d == "af" || d == "ae") { // flip between automatic and the current manual value
+        else if (d == "track" || d == "aimode" || d == "style" || d == "framing" || d == "sleep") {
+            var r = cmd("cams.obsbot");
+            put(r, "id", id);
+            put(r, "what", d);
+            put(r, "value", d == "track" || d == "sleep" ? -1 : int(a["value"])); // keys for tracking and sleep toggle
+            host.run(r);
+        } else if (d == "af" || d == "ae") { // flip between automatic and the current manual value
             const String key = d == "af" ? "focus" : "exposure";
             var c;
             if (auto* cs = mixer["cams"].getArray())

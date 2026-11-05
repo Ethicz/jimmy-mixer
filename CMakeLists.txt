@@ -98,7 +98,7 @@ set_target_properties(JimmyMixer PROPERTIES OUTPUT_NAME JimmyMixer)
 
 # Stream controllers (Stream Deck, Ulanzi, Ajazz/Mirabox): own protocol code, used by the app and the tests.
 set(JM_DECK_SOURCES engine/src/deck/DeckProtocol.cpp engine/src/deck/DeckRender.cpp engine/src/deck/Deck.cpp engine/src/deck/DeckMacro.cpp engine/src/deck/DeckImport.cpp
-  engine/src/win/Hid.cpp engine/src/win/SysInput.cpp engine/src/lights/Lights.cpp engine/src/obs/Obs.cpp engine/src/obs/MixShare.cpp engine/src/cams/Cams.cpp)
+  engine/src/win/Hid.cpp engine/src/win/SysInput.cpp engine/src/lights/Lights.cpp engine/src/obs/Obs.cpp engine/src/obs/MixShare.cpp engine/src/cams/Cams.cpp engine/src/cams/Obsbot.cpp)
 
 target_sources(JimmyMixer PRIVATE
   engine/src/Main.cpp
