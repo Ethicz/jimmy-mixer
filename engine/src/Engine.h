@@ -221,6 +221,7 @@ private:
         juce::Array<juce::var> events;        // newest first, at most 50
         int total = 0;
         uint32_t quietUntil = 0;              // ignore effects-host warm-up after the chain changes
+        uint32_t switchedUntil = 0;           // ignore the gap a device switch makes on purpose
     } health;
     void dropout(const juce::String& kind, const juce::String& text);
     juce::String voiceOf(const ChannelModel& c) const; // the active Voice FX voice id ("off" when none)

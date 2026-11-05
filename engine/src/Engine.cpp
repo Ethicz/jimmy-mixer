@@ -493,6 +493,7 @@ void Engine::startNullClock() {
 }
 
 void Engine::openOutputs() {
+    health.switchedUntil = nowMs() + 2000; // the gap while devices reopen isn't a dropout
     closeOutputs();
     static const uint32_t bufMs[] = {10, 20, 40};
     const uint32_t ms = bufMs[juce::jlimit(0, 2, model.latency)];
@@ -620,16 +621,17 @@ void Engine::checkDropouts() {
         return cur >= last ? cur - last : cur;
     };
     std::map<const void*, uint32_t> live; // drop entries for objects that are gone
+    const bool switching = now < health.switchedUntil; // you just switched devices: that gap is expected
     if (monitorOut) {
         const uint32_t d = delta(monitorOut.get(), monitorOut->underruns());
         live[monitorOut.get()] = 0;
-        if (d) dropout("output", "Your headphones (Me) ran dry " + times(d) + ". The slowest mixer block took " + String(worst, 1) + " ms (it has 5 ms).");
+        if (d && !switching) dropout("output", "Your headphones (Me) ran dry " + times(d) + ". The slowest mixer block took " + String(worst, 1) + " ms (it has 5 ms).");
     }
     for (auto& o : outs)
         if (o.tap && o.stream) {
             const uint32_t d = delta(o.tap, o.tap->reader.underruns());
             live[o.tap] = 0;
-            if (d) {
+            if (d && !switching) {
                 const String name = o.mix >= 0 && o.mix < model.mixCount && model.mixes[o.mix].name.isNotEmpty() ? model.mixes[o.mix].name : String("A mix's");
                 dropout("output", "The " + name + " output ran dry " + times(d) + ".");
             }
@@ -647,7 +649,7 @@ void Engine::checkDropouts() {
             const uint32_t d = delta(e.src.get(), e.src->reader.underruns());
             live[e.src.get()] = 0;
             const ChannelModel* c = model.find(e.channel);
-            if (d && c) dropout("input", c->name + "'s input ran dry " + times(d) + ". The device sent its audio late.");
+            if (d && c && !switching) dropout("input", c->name + "'s input ran dry " + times(d) + ". The device sent its audio late.");
         }
     for (auto it = health.seen.begin(); it != health.seen.end();)
         it = live.count(it->first) ? std::next(it) : health.seen.erase(it);
