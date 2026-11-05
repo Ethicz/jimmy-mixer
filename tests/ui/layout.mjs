@@ -248,6 +248,15 @@ try {
       if (d200.keys !== 14 || d200.ratio < 1.8) fail(where, `D200: ${d200.keys} keys, wide key ${d200.ratio.toFixed(2)}x`); else pass("Ulanzi D200 shows 14 keys with one double-width");
       await fits("deck: Ulanzi D200");
       await page.screenshot({ path: path.join(shots, `${tag}-deck-d200.png`) });
+      // Deck updates keep coming while deck control is on; they must not pull you back to the Deck page.
+      await page.locator("#navMixer").click();
+      await page.waitForTimeout(4500);
+      const stayed = await page.evaluate(() => !!document.querySelector(".mstrip") && !document.querySelector(".deck-face"));
+      if (!stayed) fail(where, "the Deck page takes over the Mixer page"); else pass("the Mixer page stays put while deck updates arrive");
+      await page.locator("#navDeck").click();
+      await page.waitForSelector(".deck-face");
+      await page.locator("#navMixer").click();
+      await page.waitForSelector(".mstrip");
     }
 
     if (errors.length) fail(tag, `script errors: ${[...new Set(errors)].slice(0, 3).join(" | ")}`); else pass("no script errors");

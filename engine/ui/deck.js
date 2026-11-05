@@ -62,7 +62,7 @@ export function deckPage(ui) {
     const p = profile();
     if (p && p.id !== prof) { prof = p.id; pref.set("deckProfile", prof); }
     if (p && !p.pages.some((x) => x.id === pageId)) { pageId = p.pages[0].id; trail = []; }
-    if (box && box.isConnected) draw();
+    if (box && box.isConnected && ui.active()) draw(); // only while the Deck page is the one on screen
   }
   async function load() { const r = await call({ cmd: "deck.view" }); if (r && r.ok) setView(r); }
   function watch() {
@@ -547,12 +547,12 @@ export function deckPage(ui) {
     modal(h("h2", { text: "Icon" }), grid);
   }
 
-  return { render, setView, onKeys, onPicked, refresh: () => { if (box && box.isConnected && D) draw(); } };
+  return { render, setView, onKeys, onPicked, refresh: () => { if (box && box.isConnected && D && ui.active()) draw(); } };
 }
 
 // ---------------------------------------------------------------------------------------------- preview mode
 /** A stand-in for the engine's deck commands so the page works in a plain browser (layout tests, design). */
-export function mockDeck(run, getState) {
+export function mockDeck(run, getState, emit) {
   const MODELS = [
     ["mk2", "Stream Deck MK.2", 5, 3, 0, 0, false, -1, 1], ["xl", "Stream Deck XL", 8, 4, 0, 0, false, -1, 1], ["plus", "Stream Deck +", 4, 2, 0, 4, true, -1, 1],
     ["plusxl", "Stream Deck + XL", 9, 4, 0, 6, true, -1, 1], ["mini", "Stream Deck Mini", 3, 2, 0, 0, false, -1, 1], ["neo", "Stream Deck Neo", 4, 2, 2, 0, false, -1, 1],
@@ -585,6 +585,8 @@ export function mockDeck(run, getState) {
     return p;
   };
   if (/[?&]deck\b/.test(location.search)) { addProfile("plus"); addProfile("mk2"); }
+  // Like the engine: while deck control is on, the deck list is sent again after every scan.
+  setInterval(() => { if (cfg.enabled && emit) emit("deck.view", view()); }, 2000);
   return function call(r) {
     const p = prof(r.profile);
     const pg = p && p.pages.find((x) => x.id === r.page);

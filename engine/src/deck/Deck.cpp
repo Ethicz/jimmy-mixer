@@ -456,7 +456,7 @@ void DeckManager::applyScan(const std::vector<Found>& found) {
                 && std::none_of(conns.begin(), conns.end(), [&](auto& c) { return c->f.key == f.key; }))
                 connect(f);
     if (changedCfg) save();
-    if (host.emit) host.emit("deck.view", view());
+    emitView();
 }
 
 int DeckManager::brightnessOf(const String& key) { return juce::jlimit(0, 100, int(devices()[juce::Identifier(key)]["brightness"])); }
@@ -797,7 +797,7 @@ void DeckManager::tick() {
                 scanFresh = false;
                 if (elgatoRunning != scanElgato) {
                     elgatoRunning = scanElgato;
-                    if (host.emit) host.emit("deck.view", view());
+                    emitView();
                 }
             }
         }
@@ -1006,6 +1006,16 @@ void DeckManager::handle(Conn* c, const String& profileId, String& pageId, std::
 }
 
 // ---------------------------------------------------------------------------------------------- UI
+/** Tells the Deck page about changes, but only when something it shows actually changed (scans run every 2 s). */
+void DeckManager::emitView() {
+    if (!host.emit) return;
+    const var v = view();
+    const String json = juce::JSON::toString(v, true);
+    if (json == lastView) return;
+    lastView = json;
+    host.emit("deck.view", v);
+}
+
 var DeckManager::view() {
     var v = obj();
     put(v, "enabled", bool(cfg["enabled"]));
@@ -1068,7 +1078,7 @@ var DeckManager::command(const String& cmd, const var& r) {
             for (auto& c : conns) refresh(*c, false);
             refreshWatch(false);
         }
-        if (host.emit) host.emit("deck.view", view());
+        emitView();
     };
 
     if (cmd == "deck.view") return okv(view());
@@ -1078,7 +1088,7 @@ var DeckManager::command(const String& cmd, const var& r) {
         save();
         if (!bool(r["on"]))
             while (!conns.empty()) disconnect(conns.back()->f.key, true);
-        if (host.emit) host.emit("deck.view", view());
+        emitView();
         return okv();
     }
     if (cmd == "deck.device") {

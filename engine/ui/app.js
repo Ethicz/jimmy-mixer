@@ -442,7 +442,7 @@ let deckUiObj = null;
 function deckUi() {
   if (!deckUiObj) deckUiObj = deckPage({ h, icon, button, iconButton, dropdown, fswitch, textInput, toast, menu, modal, closeModal, actions, call, jm, pref, askName, confirmBox,
     channels: () => (S ? S.model.channels : []), mixes: () => (S ? mixList() : []), presets: () => (S ? S.presets : []),
-    voices: () => VOICE_IDS.map((id, i) => ({ id, name: voiceNames()[i] || id })) });
+    voices: () => VOICE_IDS.map((id, i) => ({ id, name: voiceNames()[i] || id })), active: () => page === "deck" });
   return deckUiObj;
 }
 let deckSig = "";
@@ -2395,7 +2395,7 @@ const mock = (() => {
     if (everyFx) mic.plugins = list.map((b, i) => ({ uid: "fx-all" + i, pluginId: b.id, name: b.name, bypass: false, builtin: true, params: preset(b.id, "") }));
     emit("state", st);
   }).catch(() => {});
-  const deckCall = mockDeck((r) => mock.call(r), () => st);
+  const deckCall = mockDeck((r) => mock.call(r), () => st, (e, d) => emit(e, d));
   return {
     on(e, f) { (listeners[e] = listeners[e] || []).push(f); if (e === "state") setTimeout(() => f(st), 0); },
     // ---- voice assistant (preview only): a pretend recording and a canned result. ?voicefast runs it 10x.

@@ -120,6 +120,8 @@ private:
     std::map<juce::String, juce::int64> identifyUntil;
     std::map<juce::String, std::pair<uint64_t, juce::int64>> ulanziSent; // last D200 bundle (picture hash, when)
     std::set<juce::String> openFailed;
+    juce::String lastView;
+    void emitView();
 
     // the page the Deck page shows (its key pictures stream to the UI)
     juce::String watchProfile, watchPage;
