@@ -1,6 +1,6 @@
 # Built-in effects
 
-31 effects ship with Jimmy Mixer: the core six (Noise removal, EQ, Gate, De-esser, Compressor, Limiter) described first, and the 25-effect vocal library after them. They run inside the per-channel effects sandbox like any VST3 plugin, so they can sit anywhere in a chain. Their editors open inline in the effects panel.
+32 effects ship with Jimmy Mixer: the core six (Noise removal, EQ, Gate, De-esser, Compressor, Limiter) described first, then the 25-effect vocal library, then the Voice FX voice changer. They run inside the per-channel effects sandbox like any VST3 plugin, so they can sit anywhere in a chain. Their editors open inline in the effects panel.
 
 Every design below comes from a published reference. Automated tests (`tests/dsp_checks.h`, `tests/eq_curve_test.mjs`) check the real audio against that reference on every build.
 
@@ -88,6 +88,18 @@ Every design below comes from a published reference. Automated tests (`tests/dsp
 | Utility | Gain, pan, width, mono, swap, polarity | +6 dB doubles the level; full left silences the right |
 
 CPU, measured on 10 s of audio in an optimized build: the heaviest is Pitch correction at about 3 % of one core, then Multiband (1.6 %) and Vocoder (1.1 %). Everything else is under 1 %.
+
+## Voice FX (voice changer)
+
+One effect that holds 21 voices, so switching voices is a setting change rather than a chain rebuild. It sits at the end of a mic's chain (added the first time you pick a voice) and leaves your other effects alone. Pick voices from the Voice FX button at the top of the mixer, or put them on Stream Deck keys (Voice FX action: tap to toggle, or on while held).
+
+| | |
+|---|---|
+| Voices | Robot, Chipmunk, Helium, Deep voice, Monster, Demon, Alien, Dalek, Telephone, AM radio, Walkie-talkie, Megaphone, Cave, Cathedral, Echo, Underwater, Drunk, Stadium announcer, Hard auto-tune, Robot choir, Ghost |
+| Design | Each voice is a tuned combination of the library's effects (pitch shifter, pitch correction, vocoder, ring mod, saturation, lo-fi, EQ, vibrato, chorus, flanger, delay, reverb). Everything is set up when the effect loads; nothing is created while audio runs |
+| Switching | The voice fades to your normal voice over 20 ms, the old voice's echoes and tails are cleared, the new one is set up and fades in over 20 ms. Off passes your voice through untouched |
+| On air | While a voice is on, the mic strip shows a badge and the Voice FX button glows with the voice's name, so you don't forget it's on |
+| Tested | Off is bit-transparent; every voice stays finite, comes out within -15 to +8 dB of your voice and is silent when you are (apart from the radio voices' hiss); Chipmunk lands 7 semitones up; switching mid-word never steps more than a smooth waveform would. Through the engine: a Stream Deck key switches voices, the first voice adds one voice changer and later ones don't add more, pressing the lit key goes back to your voice |
 
 ## Presets
 

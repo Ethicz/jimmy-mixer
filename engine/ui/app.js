@@ -114,6 +114,22 @@ function mixList() {
 }
 /** A channel's level in a mix. */
 const lv = (c, id) => (id === "monitor" ? c.monitor : id === "stream" ? c.stream : (c.levels && c.levels[id]) || { db: 0, mute: true });
+// ---- Voice FX: ids and icons in the engine's order (engine/src/fx/Vocal.cpp voices()); names come from the effect's spec
+const VOICE_IDS = ["off", "robot", "chipmunk", "helium", "deep", "monster", "demon", "alien", "dalek", "telephone", "radio", "walkie", "megaphone", "cave", "cathedral", "echo", "underwater", "drunk", "stadium", "autotune", "choir", "ghost"];
+const VOICE_ICONS = ["mic", "robot", "kid", "balloon", "deep", "skull", "flame", "alien", "ufo", "phone", "radio", "antenna", "megaphone", "mountain", "church", "repeat", "ripple", "bottle", "stadium", "music", "choir", "ghost"];
+function voiceNames() {
+  const spec = (S.builtins || []).find((b) => b.id === "builtin:voicefx");
+  const p = spec && spec.params.find((x) => x.id === "voice");
+  return p ? p.choices : VOICE_IDS;
+}
+/** The active voice on a channel (index into VOICE_IDS), 0 when off. */
+function voiceOn(c) {
+  const p = c && c.plugins.find((x) => x.pluginId === "builtin:voicefx" && !x.bypass);
+  return p && p.params ? Math.round(p.params.voice || 0) : 0;
+}
+const voiceChannels = () => S.model.channels.filter((c) => c.kind === "input");
+let voiceChannel = pref.get("voiceChannel", "");
+function voiceTarget() { const list = voiceChannels(); return list.find((c) => c.id === voiceChannel) || list[0] || null; }
 /** A mix's master level. */
 const masterLv = (id) => (id === "monitor" ? S.model.monitor : id === "stream" ? S.model.stream : ((S.model.mixes || []).find((m) => m.id === id) || {}).level || { db: 0, mute: false });
 
@@ -422,7 +438,8 @@ let topSig = "";
 function renderTop() {
   const active = S.presets.find((p) => p.id === S.model.activePreset);
   const playing = S.apps.length;
-  const sig = JSON.stringify([S.presets, S.model.activePreset, S.presetModified, page, view, panel, playing]);
+  const vt = voiceTarget(), vOn = voiceOn(vt);
+  const sig = JSON.stringify([S.presets, S.model.activePreset, S.presetModified, page, view, panel, playing, vOn, (S.builtins || []).length]);
   if (sig === topSig) return;
   topSig = sig;
   const opts = [{ value: "", text: S.presets.length ? "None" : "No presets" }, ...S.presets.map((p) => ({ value: p.id, text: p.name }))];
@@ -443,7 +460,11 @@ function renderTop() {
     const tabs = h("fluent-tablist", { size: "small", activeid: view === "rows" ? "tabRows" : "tabMixer", "aria-label": "Layout" },
       h("fluent-tab", { id: "tabMixer" }, "Mixer"), h("fluent-tab", { id: "tabRows" }, "Compact"));
     tabs.addEventListener("change", () => { const v = tabs.activeid === "tabRows" ? "rows" : "mixer"; if (v !== view) setView(v); });
-    right.push(appsBtn, h("fluent-divider", { orientation: "vertical", class: "vdiv" }), tabs);
+    const voiceOpen = panel && panel.kind === "voice";
+    const voiceBtn = h("fluent-toggle-button", { appearance: "subtle", size: "small", class: "voicebtn" + (vOn ? " live" : ""), pressed: voiceOpen ? "" : null,
+      title: vOn ? `Voice FX: ${voiceNames()[vOn]} is on${vt ? " (" + vt.name + ")" : ""}` : "Voice FX: fun voices you can switch instantly", onclick: () => togglePanel({ kind: "voice" }) },
+      icon(vOn ? VOICE_ICONS[vOn] || "masks" : "masks", "start"), vOn ? voiceNames()[vOn] : "Voice FX");
+    right.push(voiceBtn, appsBtn, h("fluent-divider", { orientation: "vertical", class: "vdiv" }), tabs);
   }
   $("topRight").replaceChildren(...right);
 }
@@ -516,7 +537,7 @@ const appCount = (c) => (c.kind === "apps" || c.kind === "system" ? S.apps.filte
 function mixerSignature() {
   const m = S.model;
   return JSON.stringify([page, view, panel, [...links], m.monitorDevice, m.streamDevice, m.monitorAlt, (m.mixes || []).map((x) => [x.id, x.name, x.icon, x.outputs]), S.status.outputs, S.status.monitorDevice, S.status.monitor, S.status.stream,
-    m.channels.map((c) => [c.id, c.name, c.kind, c.color, c.icon, c.device, c.status, c.plugins.map((p) => [p.uid, p.bypass, !!p.error]), !!c.fxCrashed, appCount(c), channelSub(c)]), iconsVersion,
+    m.channels.map((c) => [c.id, c.name, c.kind, c.color, c.icon, c.device, c.status, c.plugins.map((p) => [p.uid, p.bypass, !!p.error]), !!c.fxCrashed, appCount(c), channelSub(c), voiceOn(c)]), iconsVersion,
     S.devices.render.map((d) => d.id + d.name)]);
 }
 function renderMixer() {
@@ -682,7 +703,9 @@ function mixerView() {
           hasApps
             ? h("button", { class: "mapps", "aria-haspopup": "dialog", "aria-expanded": String(!!(appsPop && appsPop.id === c.id)), title: playing.length ? `Playing: ${playing.map((a) => a.name).join(", ")}\nClick for all apps on ${c.name}` : `Apps on ${c.name}`, "aria-label": `Show the apps in ${c.name}`, onclick: (e) => openAppsPop(e, c) },
                 ...playing.slice(0, 3).map((a) => appIcon(a.exe)), h("span", { text: sub || "No apps" }), icon("chev"))
-            : h("small", { class: c.status !== "ok" && (c.kind === "input" || c.kind === "loopback") ? "bad" : "", text: sub, title: c.status !== "ok" ? c.status : deviceName(c.kind === "input" ? "capture" : "render", c.device) || "" }))),
+            : voiceOn(c)
+              ? h("button", { class: "vbadge", title: `Voice FX: ${voiceNames()[voiceOn(c)]} is on. Click to change or turn it off.`, onclick: () => { voiceChannel = c.id; togglePanel({ kind: "voice" }, true); } }, icon(VOICE_ICONS[voiceOn(c)] || "masks"), h("span", { text: voiceNames()[voiceOn(c)] }))
+              : h("small", { class: c.status !== "ok" && (c.kind === "input" || c.kind === "loopback") ? "bad" : "", text: sub, title: c.status !== "ok" ? c.status : deviceName(c.kind === "input" ? "capture" : "render", c.device) || "" }))),
       h("button", { class: "mall" + (allMuted ? " on" : ""), "data-muteall": c.id, title: allMuted ? `Unmute ${c.name} everywhere` : `Mute ${c.name} everywhere`, "aria-label": `Mute ${c.name} everywhere`, "aria-pressed": String(allMuted),
         onclick: () => jm("channel.mute", { id: c.id, mix: "all", mute: !mxs.every((mx) => lv(S.model.channels.find((x) => x.id === c.id) || c, mx.id).mute) }) }, icon(allMuted ? "muted" : "speaker")));
     const linked = links.has(c.id);
@@ -982,7 +1005,7 @@ function renderPanel() {
   const box = $("inspector");
   if (!panel || page !== "mixer") { box.classList.add("hidden"); box.classList.remove("wide"); panelSig = ""; watchFx(""); return; }
   box.classList.remove("hidden");
-  if (panel.kind === "apps") renderAppsPanel(box); else if (panel.kind === "channel") renderChannelPanel(box); else renderFxPanel(box);
+  if (panel.kind === "apps") renderAppsPanel(box); else if (panel.kind === "voice") renderVoicePanel(box); else if (panel.kind === "channel") renderChannelPanel(box); else renderFxPanel(box);
   const ch = panel.kind === "fx" ? S.model.channels.find((x) => x.id === panel.id) : null;
   box.classList.toggle("wide", !!(ch && fxOpen && ch.plugins.some((p) => p.uid === fxOpen && p.builtin)));
   watchFx(ch ? ch.id : "");
@@ -993,6 +1016,41 @@ function keepFocus(box, fn) {
   const key = a && a.getAttribute && box.contains(a) ? a.getAttribute("data-k") : null;
   fn();
   if (key) { const n = box.querySelector(`[data-k="${key}"]`); if (n) n.focus(); }
+}
+
+// ---- Voice FX ----------------------------------------------------------------------------------
+function renderVoicePanel(box) {
+  const c = voiceTarget();
+  const names = voiceNames();
+  const on = voiceOn(c);
+  const hear = c ? !lv(c, "monitor").mute : false;
+  const sig = JSON.stringify(["voice", c && c.id, on, hear, names, voiceChannels().map((x) => [x.id, x.name])]);
+  if (sig === panelSig) return;
+  panelSig = sig;
+  const head = h("div", { class: "ph" }, icon("masks"), h("span", { class: "t", text: "Voice FX" }), h("span", { class: "grow" }), iconButton("x", "Close", closePanel));
+  const body = h("div", { class: "pbody vfx" });
+  if (!c) {
+    body.append(h("div", { class: "pempty", text: "Add a mic channel to use Voice FX." }));
+    return keepFocus(box, () => box.replaceChildren(head, body));
+  }
+  const pick = (id) => jm("voicefx.set", { channel: c.id, voice: id, toggle: true });
+  const chans = voiceChannels();
+  body.append(h("div", { class: "vfxtop" },
+    chans.length > 1 ? dropdown(chans.map((x) => ({ value: x.id, text: x.name })), c.id, (v) => { voiceChannel = v; pref.set("voiceChannel", v); panelSig = ""; renderPanel(); topSig = ""; renderTop(); }, { label: "Mic", cls: "vfxch" }) : h("span", { class: "vfxmic" }, icon(c.icon), c.name),
+    h("span", { class: "grow" }),
+    h("span", { class: "vfxhear" }, fswitch(hear, (v) => jm("channel.mute", { id: c.id, mix: "monitor", mute: !v }), "Hear myself"), h("span", { text: "Hear myself" }))));
+  body.append(h("div", { class: "vfxnow" + (on ? " live" : "") }, h("i", { class: "vdot" }),
+    on ? h("span", {}, "On air: ", h("b", { text: names[on] })) : h("span", { text: "Your normal voice" }),
+    h("span", { class: "grow" }), on ? button("Turn off", () => jm("voicefx.set", { channel: c.id, voice: "off" }), { appearance: "secondary", ic: "x" }) : null));
+  const grid = h("div", { class: "vfxgrid", role: "group", "aria-label": "Voices" });
+  VOICE_IDS.forEach((id, i) => {
+    if (i === 0) return;
+    grid.append(h("button", { class: "vfxtile" + (on === i ? " on" : ""), "aria-pressed": String(on === i), "data-voice": id, title: on === i ? `${names[i]} is on. Click to go back to your voice.` : `Switch to ${names[i]}`, onclick: () => pick(id) },
+      h("span", { class: "vfxic" }, icon(VOICE_ICONS[i] || "masks")), h("span", { class: "vfxname", text: names[i] || id })));
+  });
+  body.append(grid,
+    h("p", { class: "fxhint", text: "Click a voice to switch instantly; click it again for your normal voice. The voice changer sits at the end of " + c.name + "'s effects, so your other effects stay as they are. Put voices on Stream Deck keys with the Voice FX action." }));
+  keepFocus(box, () => box.replaceChildren(head, body));
 }
 
 // ---- apps ------------------------------------------------------------------------------------
@@ -1035,7 +1093,7 @@ const CAT_RULES = [
   ["Dynamics", /dynamic|compress|limit|expand|clip|level/i],
   ["Reverb and delay", /reverb|delay|echo|room/i],
   ["Modulation", /modulation|chorus|flang|phas|trem|vibrato|ring/i],
-  ["Pitch and voice", /pitch|harmon|vocoder|tune/i],
+  ["Pitch and voice", /pitch|harmon|vocoder|tune|voice changer/i],
   ["Distortion and lo-fi", /distortion|saturat|exciter|lo-?fi|crush/i],
   ["Space and tools", /spatial|width|widen|doubl|utility|tools/i],
 ];
@@ -2385,6 +2443,17 @@ const mock = (() => {
         case "setup.done": model.setupDone = true; break;
         case "cable.install": st.cableBusy = true; emit("state", st); setTimeout(() => { st.cableBusy = false; cap.push(cableDevs[0]); ren.push(cableDevs[1]); emit("cable", { result: "installed", detail: "" }); emit("state", st); }, 1500); return { ok: true };
         case "chain.reload": { const c = model.channels.find((x) => x.id === r.channel); c.plugins.forEach((p) => { if (p.uid === c.fxCulprit) { p.bypass = true; p.error = "Switched off after it crashed. Turn it on to try it again."; } else delete p.error; }); delete c.fxCrashed; delete c.fxCulprit; break; }
+        case "voicefx.set": {
+          const c = st.model.channels.find((x) => x.id === r.channel) || st.model.channels.find((x) => x.kind === "input");
+          let i = Math.max(0, VOICE_IDS.indexOf(r.voice));
+          let p = c.plugins.find((x) => x.pluginId === "builtin:voicefx");
+          const cur = p ? Math.round(p.params.voice || 0) : 0;
+          if (r.toggle && cur === i) i = 0;
+          if (!p && i) { p = { uid: "fx-voice", pluginId: "builtin:voicefx", name: "Voice changer", bypass: false, builtin: true, params: { voice: 0, mix: 100, output: 0 } }; c.plugins.push(p); }
+          if (p) p.params = { ...p.params, voice: i };
+          emit("state", st);
+          return { ok: true, voice: VOICE_IDS[i] };
+        }
         case "health.clear": st.health = { dropouts: 0, events: [] }; emit("state", st); return { ok: true };
         case "voice.record": case "voice.stop": case "voice.status": case "voice.analyze": case "voice.result":
         case "voice.play": case "voice.apply": case "voice.undo": case "voice.discard": return mockVoice(r);

@@ -18,6 +18,10 @@ const ICONS = {
   wave: "wave-sine", guitar: "guitar-pick", piano: "piano", bell: "bell", sparkles: "sparkles", ear: "ear",
   // voice assistant
   play: "player-play", stop: "player-stop", record: "player-record", wand: "wand",
+  // Voice FX
+  masks: "masks-theater", robot: "robot", kid: "mood-kid", balloon: "balloon", deep: "arrow-big-down-lines", skull: "skull", flame: "flame",
+  alien: "alien", ufo: "ufo", phone: "phone", antenna: "antenna", megaphone: "speakerphone", mountain: "mountain", church: "building-church",
+  repeat: "repeat", ripple: "ripple", bottle: "bottle", stadium: "building-stadium", choir: "users-group", ghost: "ghost-2",
 };
 
 const out = {};

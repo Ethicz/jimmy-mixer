@@ -453,6 +453,7 @@ struct SaturationParams { double driveDb = 6; int type = 0; double toneHz = 2000
 class Saturation {
 public:
     void prepare(double sampleRate) { fs = sampleRate; for (int c = 0; c < 2; ++c) { t[c] = {}; s[c] = {}; dcb[c].reset(); tone[c].reset(); } update(); }
+    void clear() { for (int c = 0; c < 2; ++c) { t[c].x1 = p.type == 1 ? 0.25 : 0.0; s[c] = {}; dcb[c].reset(); tone[c].reset(); } }
     void set(const SaturationParams& np) {
         if (np.type != p.type) for (auto& a : t) a.x1 = np.type == 1 ? 0.25 : 0.0; // where silence puts the curve
         p = np;
@@ -498,6 +499,7 @@ class LoFi {
 public:
     void prepare(double sampleRate) { fs = sampleRate; for (auto& a : st) for (auto& s : a) s.reset(); hold[0] = hold[1] = 0; acc = 1; rng = 22222; update(); }
     void set(const LoFiParams& np) { p = np; update(); }
+    void clear() { for (auto& a : st) for (auto& s : a) s.reset(); hold[0] = hold[1] = 0; acc = 1; }
     void process(float* L, float* R, int n) {
         float* io[2] = {L, R};
         const double levels = std::pow(2.0, std::clamp(p.bits, 1.0, 16.0) - 1);
@@ -548,6 +550,7 @@ class Chorus {
 public:
     void prepare(double sampleRate) { fs = sampleRate; for (auto& d : dl) d.prepare(int(0.06 * fs)); lfo = {}; fb[0] = fb[1] = 0; lfo.setRate(p.rateHz, fs); }
     void set(const ChorusParams& np) { p = np; lfo.setRate(p.rateHz, fs); }
+    void clear() { for (auto& d : dl) d.clear(); fb[0] = fb[1] = 0; }
     void process(float* L, float* R, int n) {
         float* io[2] = {L, R};
         for (int i = 0; i < n; ++i) {
@@ -576,6 +579,7 @@ class Flanger {
 public:
     void prepare(double sampleRate) { fs = sampleRate; for (auto& d : dl) d.prepare(int(0.03 * fs)); lfo = {}; fb[0] = fb[1] = 0; lfo.setRate(p.rateHz, fs); }
     void set(const FlangerParams& np) { p = np; lfo.setRate(p.rateHz, fs); }
+    void clear() { for (auto& d : dl) d.clear(); fb[0] = fb[1] = 0; }
     void process(float* L, float* R, int n) {
         float* io[2] = {L, R};
         for (int i = 0; i < n; ++i) {
@@ -612,6 +616,7 @@ public:
         amp = std::min((std::pow(2.0, p.depthCents / 1200.0) - 1) / w, kMaxMs * 0.001); // seconds
     }
     double latency() const { return (amp + 0.001) * fs; }
+    void clear() { for (auto& d : dl) d.clear(); }
     void process(float* L, float* R, int n) {
         float* io[2] = {L, R};
         for (int i = 0; i < n; ++i) {
@@ -791,6 +796,7 @@ public:
         update();
     }
     void set(const DelayParams& np) { p = np; update(); }
+    void clear() { for (auto& d : dl) d.clear(); for (auto& a : st) for (auto& s : a) s.reset(); env.env = 0; fresh = true; }
     void process(float* L, float* R, int n) {
         const double target = std::clamp(p.timeMs, 1.0, 2000.0) * 0.001 * fs;
         if (fresh) { smoothT = target; fresh = false; } // glide only on later changes
@@ -854,6 +860,14 @@ public:
         update();
     }
     void set(const ReverbParams& np) { p = np; update(); }
+    void clear() {
+        for (int c = 0; c < 2; ++c) {
+            for (auto& cb : comb[c]) { std::fill(cb.buf.begin(), cb.buf.end(), 0.0f); cb.store = 0; }
+            for (auto& a : ap[c]) std::fill(a.buf.begin(), a.buf.end(), 0.0f);
+            for (auto& s : st[c]) s.reset();
+        }
+        pre.clear();
+    }
     void process(float* L, float* R, int n) {
         const int pd = std::max(0, int(p.preDelayMs * 0.001 * fs));
         for (int i = 0; i < n; ++i) {
@@ -997,6 +1011,7 @@ class PitchCorrect {
 public:
     void prepare(double sampleRate) { fs = sampleRate; tr.prepare(fs); for (auto& s : sh) { s.prepare(fs, 60); s.setGrainMs(30); s.setRatio(1); } ratio = 1; target = 1; }
     void set(const PitchCorrectParams& np) { p = np; }
+    void clear() { tr.prepare(fs); for (auto& s : sh) s.reset(); ratio = target = 1; }
     double latency() const { return sh[0].latency(); }
     double detectedHz() const { return tr.pitch(); }
     void process(float* L, float* R, int n) {
@@ -1049,6 +1064,7 @@ public:
         update();
     }
     void set(const VocoderParams& np) { p = np; update(); }
+    void clear() { for (int b = 0; b < kBands; ++b) { mod[b].reset(); car[b].reset(); env[b] = 0; } hs.reset(); inMs = outMs = 1e-6; }
     void process(float* L, float* R, int n) {
         const double msC = coefTau(300, fs);
         for (int i = 0; i < n; ++i) {
@@ -1165,6 +1181,158 @@ public:
 private:
     UtilityParams p;
     double g = 1, pl = 1, pr = 1;
+};
+
+// =============================================================================================
+// Voice changer (Voice FX): one effect holding every voice, so switching is a setting change, not a
+// chain rebuild. Each voice is a tuned combination of the effects above. Switching fades the voice
+// out to your normal voice over 20 ms, clears the old voice's echoes, sets up the new one and fades
+// it in, so there's never a click or a gap. Off passes your voice through untouched.
+// =============================================================================================
+class VoiceChanger {
+public:
+    static constexpr int kVoices = 22; // including Off (0)
+    void prepare(double sampleRate) {
+        fs = sampleRate;
+        sh.prepare(fs, 110);
+        pc.prepare(fs);
+        voc.prepare(fs);
+        ring.prepare(fs);
+        sat.prepare(fs);
+        lofi.prepare(fs);
+        for (auto& b : tone) b.prepare(fs);
+        vib.prepare(fs);
+        ch.prepare(fs);
+        fl.prepare(fs);
+        dl.prepare(fs);
+        rv.prepare(fs);
+        step = 1.0 / (0.02 * fs);
+        cur = 0;
+        g = 0;
+        configure(0);
+    }
+    void set(int voice, double mixAmount, double outDb) {
+        target = std::clamp(voice, 0, kVoices - 1);
+        mix = std::clamp(mixAmount, 0.0, 1.0);
+        out = dbToLin(outDb);
+    }
+    int voice() const { return cur; }
+    /** Hiss is part of these voices (radio, walkie-talkie), so they aren't silent on silence. */
+    static bool hisses(int v) { return v == 10 || v == 11; }
+    void process(float* L, float* R, int n) {
+        for (int start = 0; start < n; start += kChunk) {
+            const int len = std::min(kChunk, n - start);
+            float* l = L + start;
+            float* r = R + start;
+            // Switch only at a chunk boundary once the old voice has faded out completely.
+            if (cur != target && g <= 0) { cur = target; configure(cur); }
+            if (cur == 0 && g <= 0) continue; // Off: untouched
+            std::copy_n(l, len, wl);
+            std::copy_n(r, len, wr);
+            if (cur != 0) chain(len);
+            for (int i = 0; i < len; ++i) {
+                g = (cur != target || cur == 0) ? std::max(0.0, g - step) : std::min(1.0, g + step);
+                const double k = g * mix;
+                l[i] = float(l[i] + (wl[i] * out - l[i]) * k);
+                r[i] = float(r[i] + (wr[i] * out - r[i]) * k);
+            }
+        }
+    }
+
+private:
+    static constexpr int kChunk = 64;
+    struct On { bool pitch = false, tune = false, voc = false, ring = false, sat = false, lofi = false, tone = false, vib = false, ch = false, fl = false, dl = false, rv = false; };
+    void chain(int n) {
+        if (on.pitch)
+            for (int i = 0; i < n; ++i) wl[i] = wr[i] = sh.tick(0.5f * (wl[i] + wr[i]));
+        if (on.tune) pc.process(wl, wr, n);
+        if (on.voc) voc.process(wl, wr, n);
+        if (on.ring) ring.process(wl, wr, n);
+        if (on.sat) sat.process(wl, wr, n);
+        if (on.lofi) lofi.process(wl, wr, n);
+        if (on.tone)
+            for (auto& b : tone) { b.smooth(n); b.process(wl, wr, n); }
+        if (on.vib) vib.process(wl, wr, n);
+        if (on.ch) ch.process(wl, wr, n);
+        if (on.fl) fl.process(wl, wr, n);
+        if (on.dl) dl.process(wl, wr, n);
+        if (on.rv) rv.process(wl, wr, n);
+        if (gain != 1.0)
+            for (int i = 0; i < n; ++i) { wl[i] = float(wl[i] * gain); wr[i] = float(wr[i] * gain); }
+    }
+    void eq(int i, FilterType t, double f, double gainDb, double q = 0.707) {
+        EqBandParams p;
+        p.on = true;
+        p.type = t;
+        p.freq = f;
+        p.gain = gainDb;
+        p.q = q;
+        p.slope = 1;
+        tone[size_t(i)].setTarget(p);
+    }
+    /** Audio thread, while the voice is faded out: set up voice `v` and clear every leftover tail. */
+    void configure(int v) {
+        on = {};
+        gain = 1;
+        for (auto& b : tone) { b.setTarget({}); b.reset(); }
+        sh.reset();
+        pc.clear();
+        voc.clear();
+        sat.clear();
+        lofi.clear();
+        vib.clear();
+        ch.clear();
+        fl.clear();
+        dl.clear();
+        rv.clear();
+        auto pitch = [&](double semis, double grainMs = 40) { on.pitch = true; sh.setRatio(std::pow(2.0, semis / 12)); sh.setGrainMs(grainMs); };
+        auto lo = [&](double lc, double hc, double drive, double bits = 16, double rate = 48000, double noise = -90) { on.lofi = true; lofi.set({lc, hc, drive, bits, rate, noise, 1}); };
+        auto verb = [&](double size, double damp, double pre, double m, double lc = 150, double hc = 8000) { on.rv = true; rv.set({size, damp, pre, lc, hc, 1, m}); };
+        auto echo = [&](double ms, double fb, double m, bool pp = false, double hc = 6000) { on.dl = true; dl.set({ms, fb, m, 200, hc, 0, pp}); };
+        switch (v) {
+            case 1: // Robot: low ring mod and a short metallic comb
+                on.ring = true; ring.set({55, 1, 0});
+                on.fl = true; fl.set({0.01, 0, 6, 0.75, 0.6});
+                break;
+            case 2: pitch(7); on.tone = true; eq(0, FilterType::Bell, 3500, 2, 0.8); break;                        // Chipmunk
+            case 3: pitch(12, 25); break;                                                                       // Helium
+            case 4: pitch(-5, 50); on.tone = true; eq(0, FilterType::LowShelf, 120, 3); break;                  // Deep voice
+            case 5: pitch(-12, 60); on.sat = true; sat.set({12, 1, 12000, 1, -6}); on.tone = true; eq(0, FilterType::LowShelf, 150, 4); verb(0.35, 0.6, 5, 0.15); break; // Monster
+            case 6: pitch(-7, 50); on.ring = true; ring.set({30, 0.3, 0}); on.sat = true; sat.set({18, 2, 9000, 0.6, -6}); verb(0.85, 0.4, 20, 0.25); break; // Demon
+            case 7: pitch(3); on.ring = true; ring.set({440, 0.7, 0}); on.ch = true; ch.set({2, 6, 12, 0.5, 1, 0}); break; // Alien
+            case 8: on.ring = true; ring.set({30, 1, 0}); on.sat = true; sat.set({6, 0, 20000, 1, 0}); break;   // Dalek
+            case 9: lo(300, 3400, 6); break;                                                                   // Telephone
+            case 10: lo(200, 4500, 4, 16, 48000, -52); break;                                                  // AM radio
+            case 11: lo(500, 2800, 16, 16, 11025, -45); break;                                                 // Walkie-talkie
+            case 12: lo(600, 4000, 20); gain = 0.8; break;                                                     // Megaphone
+            case 13: echo(180, 0.45, 0.3, false, 3000); verb(0.9, 0.5, 30, 0.35); break;                       // Cave
+            case 14: verb(0.97, 0.3, 60, 0.4); break;                                                          // Cathedral
+            case 15: echo(320, 0.5, 0.35, true); break;                                                        // Echo
+            case 16: lo(20, 700, 0); on.vib = true; vib.set({1.2, 40}); on.ch = true; ch.set({0.3, 5, 15, 0.5, 1, 0}); gain = 1.4; break; // Underwater
+            case 17: on.vib = true; vib.set({0.7, 60}); on.ch = true; ch.set({0.4, 6, 14, 0.4, 1, 0}); break;  // Drunk
+            case 18: pitch(-2, 50); on.sat = true; sat.set({4, 0, 20000, 1, 0}); on.tone = true; eq(0, FilterType::Bell, 3000, 3, 0.8); echo(120, 0.2, 0.25); verb(0.85, 0.45, 35, 0.25); break; // Stadium announcer
+            case 19: on.tune = true; pc.set({0, 0, 0, 1, 1}); break;                                           // Hard auto-tune
+            case 20: on.voc = true; voc.set({48, 1, 50, 0.3, 1}); break;                                       // Robot choir (C3 major)
+            case 21: pitch(5); on.fl = true; fl.set({0.1, 3, 2, 0.5, 0.5}); on.tone = true; eq(0, FilterType::LowShelf, 200, -6); verb(0.95, 0.3, 40, 0.45); break; // Ghost
+            default: break;                                                                                    // Off
+        }
+    }
+    double fs = 48000, step = 0.001, g = 0, mix = 1, out = 1, gain = 1;
+    int cur = 0, target = 0;
+    On on;
+    float wl[kChunk] = {}, wr[kChunk] = {};
+    PitchShifter sh;
+    PitchCorrect pc;
+    Vocoder voc;
+    RingMod ring;
+    Saturation sat;
+    LoFi lofi;
+    std::array<EqBand, 2> tone;
+    Vibrato vib;
+    Chorus ch;
+    Flanger fl;
+    Delay dl;
+    Reverb rv;
 };
 
 } // namespace jm::dsp

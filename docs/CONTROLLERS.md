@@ -47,6 +47,6 @@ in Hardware controls. Only senders on this PC, or on your home network if you al
 
 ## Safety
 
-- Nothing on the network can do more than the Stream Deck can: levels, mutes, presets, effects on or off, the output switch.
+- Nothing on the network can do more than the Stream Deck can: levels, mutes, presets, effects on or off, the output switch, and Voice FX voices (it can switch a voice on the voice changer, nothing else about effects).
 - OSC never accepts senders from outside your home network, even if a router forwards the port.
 - Serial ports are only opened when you tick them, so printers and other serial devices are left alone.

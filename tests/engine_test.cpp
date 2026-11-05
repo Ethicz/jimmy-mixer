@@ -137,6 +137,23 @@ int main(int argc, char** argv) {
         CHECK(!bool(cmd(obj({{"cmd", "channel.remove"}, {"id", "music"}}), jm::Engine::Origin::Pipe)["ok"]), "pipe can't remove channels");
         CHECK(!bool(cmd(obj({{"cmd", "plugin.add"}, {"channel", "mic"}, {"pluginId", "VST3-Evil-deadbeef"}}))["ok"]), "unscanned plugin refused");
 
+        std::puts("voice FX");
+        {
+            auto micFx = [&] { const var v = e.view(); for (auto& c : *v["model"]["channels"].getArray()) if (c["id"] == "mic") return c["plugins"]; return var(); }; // keep the view alive while looping
+            const int before = micFx().size();
+            const var r = cmd(obj({{"cmd", "voicefx.set"}, {"channel", "mic"}, {"voice", "robot"}}), jm::Engine::Origin::Pipe);
+            CHECK(bool(r["ok"]) && r["voice"] == "robot", "a Stream Deck key can switch on a voice");
+            CHECK(micFx().size() == before + 1, "the first voice adds the voice changer to the end of the mic's chain");
+            const var ds = cmd(obj({{"cmd", "deck.state"}}), jm::Engine::Origin::Pipe);
+            bool lit = false;
+            for (auto& c : *ds["channels"].getArray()) if (c["id"] == "mic") lit = c["voice"] == "robot";
+            CHECK(lit && ds["voices"].size() >= 20, "Stream Deck sees the active voice and the voice list");
+            CHECK(cmd(obj({{"cmd", "voicefx.set"}, {"channel", "mic"}, {"voice", "chipmunk"}}))["voice"] == "chipmunk" && micFx().size() == before + 1, "switching voices doesn't add another effect");
+            CHECK(cmd(obj({{"cmd", "voicefx.set"}, {"channel", "mic"}, {"voice", "chipmunk"}, {"toggle", true}}), jm::Engine::Origin::Pipe)["voice"] == "off", "pressing the lit voice again goes back to your voice");
+            CHECK(!bool(cmd(obj({{"cmd", "voicefx.set"}, {"voice", "nope"}}))["ok"]), "an unknown voice is refused");
+            CHECK(!bool(cmd(obj({{"cmd", "plugin.add"}, {"channel", "mic"}, {"pluginId", "builtin:eq"}}), jm::Engine::Origin::Pipe)["ok"]), "outside tools still can't add other effects");
+        }
+
         std::puts("dropout monitor");
         {
             const var hv = e.view()["health"];

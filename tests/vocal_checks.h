@@ -290,6 +290,61 @@ inline void runAll(int& failures) {
         const auto [l, r] = runStereo(u, x, x);
         CHECK(maxErr(l, [&] { auto y = x; for (auto& v : y) v *= 2; return y; }()) < 1e-5 && *std::max_element(r.begin(), r.end()) < 1e-6f, "utility: +6 dB doubles the level; full left silences the right");
     }
+
+    std::puts("voice FX (voice changer)");
+    {
+        // a voice-like test signal: a 150 Hz buzz with harmonics, in syllables
+        std::vector<float> talk(static_cast<size_t>(fs * 2));
+        for (size_t i = 0; i < talk.size(); ++i) {
+            double s = 0;
+            for (int k = 1; k * 150 < 5000; ++k) s += std::sin(2 * kPi * 150 * k * double(i) / fs) / k;
+            const double env = 0.5 - 0.5 * std::cos(2 * kPi * 3.0 * double(i) / fs);
+            talk[i] = float(0.12 * s * env);
+        }
+        const double inRms = rmsDb(talk, 0, talk.size());
+        auto runVoice = [&](int v, const std::vector<float>& x) { VoiceChanger vc; vc.prepare(fs); vc.set(v, 1, 0); return runMono(vc, x); };
+        CHECK(maxErr(runVoice(0, talk), talk) == 0.0, "Off passes your voice through untouched");
+        int sound = 0, silent = 0, finite = 0;
+        std::string odd;
+        const int n = VoiceChanger::kVoices;
+        for (int v = 1; v < n; ++v) {
+            const auto y = runVoice(v, talk);
+            const double outRms = rmsDb(y, static_cast<size_t>(fs * 0.5), y.size());
+            if (std::all_of(y.begin(), y.end(), [](float s) { return std::isfinite(s) && std::abs(s) < 4; })) ++finite;
+            if (outRms > inRms - 15 && outRms < inRms + 8) ++sound;
+            else odd += jm::fx::voices()[size_t(v)].second + " (" + std::to_string(int(outRms - inRms)) + " dB) ";
+            const auto q = runVoice(v, std::vector<float>(static_cast<size_t>(fs), 0.0f));
+            if (VoiceChanger::hisses(v) || std::all_of(q.begin(), q.end(), [](float s) { return std::abs(s) < 1e-5f; })) ++silent;
+            else odd += "(" + jm::fx::voices()[size_t(v)].second + " not silent) ";
+        }
+        std::printf("       %d voices %s\n", n - 1, odd.c_str());
+        CHECK(int(jm::fx::voices().size()) == n, "every voice has a name");
+        CHECK(finite == n - 1, "every voice stays finite and in range");
+        CHECK(sound == n - 1, "every voice comes out at a sensible level (within -15 to +8 dB of your voice)");
+        CHECK(silent == n - 1, "every voice is silent when you are (except the radio voices' hiss)");
+        const auto chip = runVoice(2, tone(220, -12, 1.5));
+        std::printf("       chipmunk: 220 Hz in -> 329.6 Hz at %.0f dB\n", ampAt(chip, 329.63, 48000));
+        CHECK(ampAt(chip, 329.63, 48000) > ampAt(chip, 220, 48000) + 12, "chipmunk is 7 semitones up");
+        // switch voices mid-word: no clicks (the sample-to-sample step never jumps)
+        VoiceChanger vc;
+        vc.prepare(fs);
+        vc.set(2, 1, 0);
+        auto x = tone(220, -12, 2.0);
+        double worst = 0;
+        float prev = 0;
+        for (size_t i = 0; i < x.size(); i += 240) {
+            if (i == static_cast<size_t>(fs * 0.7)) vc.set(5, 1, 0); // chipmunk -> monster
+            if (i == static_cast<size_t>(fs * 1.4)) vc.set(0, 1, 0); // -> off
+            std::vector<float> r(240);
+            vc.process(x.data() + i, r.data(), int(std::min<size_t>(240, x.size() - i)));
+            for (size_t j = i; j < i + 240 && j < x.size(); ++j) {
+                if (j > static_cast<size_t>(fs * 0.1)) worst = std::max(worst, double(std::abs(x[j] - prev)));
+                prev = x[j];
+            }
+        }
+        std::printf("       biggest sample step while switching: %.4f (a 220 Hz tone's own step is 0.0072)\n", worst);
+        CHECK(worst < 0.03, "switching voices mid-word is click-free");
+    }
 }
 
 } // namespace vocalcheck

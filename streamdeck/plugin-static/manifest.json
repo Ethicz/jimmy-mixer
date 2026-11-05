@@ -58,6 +58,15 @@
       "Controllers": ["Keypad"],
       "States": [{ "Image": "imgs/effects-key", "ShowTitle": false }],
       "PropertyInspectorPath": "ui/pi.html"
+    },
+    {
+      "Name": "Voice FX",
+      "UUID": "com.pixelslasher.jimmymixer.voicefx",
+      "Icon": "imgs/voicefx",
+      "Tooltip": "Switch your mic to a fun voice (robot, chipmunk, monster...). Tap to toggle, or hold to talk.",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "imgs/voicefx-key", "ShowTitle": false }],
+      "PropertyInspectorPath": "ui/pi.html"
     }
   ]
 }

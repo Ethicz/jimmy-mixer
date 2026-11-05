@@ -145,6 +145,23 @@ try {
       if (after !== g.items) fail(where, `applied ${after} effects, expected ${g.items}`); else pass(`voice assistant applied ${after} effects`);
     }
 
+    // ---- Voice FX: panel fits, a voice lights its tile, the button and the mic strip's badge
+    {
+      const where = `${tag} voice FX`;
+      await page.locator(".voicebtn").click();
+      await page.waitForSelector(".vfxtile");
+      await fits("voice FX panel");
+      const tiles = await page.$$eval(".vfxtile", (els) => els.map((e) => { const b = e.getBoundingClientRect(); const p = e.closest("#inspector").getBoundingClientRect(); return b.right <= p.right + 1 && b.width >= 80; }));
+      if (tiles.length < 20 || tiles.some((ok) => !ok)) fail(where, "voice tiles are missing or squeezed"); else pass(`voice FX shows ${tiles.length} voices`);
+      await page.locator('.vfxtile[data-voice="robot"]').click();
+      await page.waitForTimeout(400);
+      const live = await page.evaluate(() => ({ tile: !!document.querySelector('.vfxtile.on[data-voice="robot"]'), btn: !!document.querySelector(".voicebtn.live"), badge: !!document.querySelector(".mstrip .vbadge") }));
+      if (!live.tile || !live.btn || !live.badge) fail(where, `a voice doesn't show as on everywhere (${JSON.stringify(live)})`); else pass("voice FX: tile, top button and strip badge all show the live voice");
+      await page.screenshot({ path: path.join(shots, `${tag}-voicefx.png`) });
+      await page.locator('.vfxtile[data-voice="robot"]').click(); // back to normal
+      await page.waitForTimeout(300);
+    }
+
     await page.keyboard.press("Escape");
     await page.locator("#inspector [aria-label='Close'], #inspector fluent-button[title='Close']").first().click().catch(() => {});
     await page.waitForTimeout(200);

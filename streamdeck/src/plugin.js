@@ -44,6 +44,8 @@ function lists() {
     channels: (state ? state.channels : []).map((c) => ({ value: c.id, label: c.name })),
     mixes: (state ? state.mixes : [{ id: "monitor", name: "Me" }, { id: "stream", name: "Stream" }]).map((m) => ({ value: m.id, label: m.name })),
     presets: (state ? state.presets : []).map((p) => ({ value: p.id, label: p.name })),
+    voices: (state && state.voices ? state.voices : []).filter((v) => v.id !== "off").map((v) => ({ value: v.id, label: v.name })),
+    mics: (state ? state.channels.filter((c) => c.voice !== undefined) : []).map((c) => ({ value: c.id, label: c.name })),
   };
 }
 
@@ -143,7 +145,33 @@ class Effects extends Base {
   }
 }
 
-const actions = [new Volume(), new Mute(), new Switch(), new Preset(), new Effects()];
+/** Voice FX: one voice per key. Tap toggles it; "While held" is push-to-talk style (on while pressed). */
+const VOICE_ICONS = { robot: "robot", chipmunk: "kid", helium: "balloon", deep: "deep", monster: "skull", demon: "flame", alien: "alien", dalek: "ufo", telephone: "phone",
+  radio: "radio", walkie: "antenna", megaphone: "megaphone", cave: "mountain", cathedral: "church", echo: "repeat", underwater: "ripple", drunk: "bottle", stadium: "stadium",
+  autotune: "music", choir: "choir", ghost: "ghost" };
+class VoiceFx extends Base {
+  manifestId = UUID + ".voicefx";
+  target(s) { return s.channel || ((state && state.channels.find((c) => c.voice !== undefined)) || {}).id || defaultChannel(); }
+  onKeyDown(ev) {
+    const s = this.s(ev.action);
+    if (!s.voice) return ev.action.showAlert();
+    return run({ cmd: "voicefx.set", channel: this.target(s), voice: s.voice, toggle: s.mode !== "hold" }, ev);
+  }
+  onKeyUp(ev) {
+    const s = this.s(ev.action);
+    if (s.mode === "hold" && s.voice) return run({ cmd: "voicefx.set", channel: this.target(s), voice: "off" }, ev);
+  }
+  draw(a) {
+    if (!connected || !state) return offline(a);
+    const s = this.s(a), c = chan(this.target(s));
+    const v = state.voices ? state.voices.find((x) => x.id === s.voice) : null;
+    if (!v) return a.setImage(keyImage({ icon: "masks", name: "Voice FX", line: "pick a voice" }));
+    const on = c && c.voice === v.id;
+    return a.setImage(keyImage({ icon: VOICE_ICONS[v.id] || "masks", color: "#c4b5fd", name: v.name, line: on ? "ON AIR" : s.mode === "hold" ? "hold to talk" : "tap", state: on ? "voice" : "" }));
+  }
+}
+
+const actions = [new Volume(), new Mute(), new Switch(), new Preset(), new Effects(), new VoiceFx()];
 for (const a of actions) streamDeck.actions.registerAction(a);
 
 // ---- keep keys and dials in step with the mixer ------------------------------------------------

@@ -216,6 +216,7 @@ private:
         uint32_t quietUntil = 0;              // ignore effects-host warm-up after the chain changes
     } health;
     void dropout(const juce::String& kind, const juce::String& text);
+    juce::String voiceOf(const ChannelModel& c) const; // the active Voice FX voice id ("off" when none)
     void voiceFinishRecording();
     void voiceStartAnalysis();
     void voiceStopWorker();

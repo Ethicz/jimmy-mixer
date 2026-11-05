@@ -36,6 +36,9 @@ struct EffectSpec {
     int index(const std::string& paramId) const;
 };
 
+/** Voice FX voices: {id, name}; index = the voice changer's "voice" setting (0 = off). */
+const std::vector<std::pair<std::string, std::string>>& voices();
+
 /** The vocal effects library (Vocal.cpp). */
 const std::vector<EffectSpec>& vocalEffects();
 class BuiltinProcessor;

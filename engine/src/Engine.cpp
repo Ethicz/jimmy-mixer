@@ -73,7 +73,8 @@ bool flag(const var& r, const char* k, bool& out) {
 }
 
 const juce::StringArray kPipeAllowed{"channel.level", "channel.mute", "master.level", "master.mute", "app.assign", "app.cycle",
-                                     "plugin.bypass", "chain.bypass", "plugin.editor", "preset.apply", "window.show", "status", "monitor.switch", "deck.state"};
+                                     "plugin.bypass", "chain.bypass", "plugin.editor", "preset.apply", "window.show", "status", "monitor.switch", "deck.state",
+                                     "voicefx.set"}; // Voice FX keys: switches a voice on the voice changer only
 
 } // namespace
 
@@ -540,6 +541,16 @@ void Engine::pollSessions() {
             ++iconsVersion;
             stateQueued = true;
         }
+}
+
+juce::String Engine::voiceOf(const ChannelModel& c) const {
+    for (auto& p : c.plugins)
+        if (p.pluginId == "builtin:voicefx" && !p.bypass) {
+            const var st = juce::JSON::parse(p.state);
+            const int i = st.isObject() ? int(double(st["voice"])) : 0;
+            if (i > 0 && i < int(fx::voices().size())) return juce::String(fx::voices()[size_t(i)].first);
+        }
+    return "off";
 }
 
 void Engine::dropout(const juce::String& kind, const juce::String& text) {
@@ -1184,9 +1195,18 @@ juce::var Engine::command(const juce::var& r, Origin origin) {
             for (auto& p : c.plugins) on += p.bypass ? 0 : 1;
             co->setProperty("fx", int(c.plugins.size()));
             co->setProperty("fxOn", on);
+            if (c.kind == Kind::Input) co->setProperty("voice", voiceOf(c)); // mics only: Voice FX keys list these
             chans.add(var(co));
         }
         o->setProperty("channels", chans);
+        juce::Array<var> vs;
+        for (auto& [id, name] : fx::voices()) {
+            auto* vo = new juce::DynamicObject();
+            vo->setProperty("id", juce::String(id));
+            vo->setProperty("name", juce::String(name));
+            vs.add(var(vo));
+        }
+        o->setProperty("voices", vs);
         juce::Array<var> ps;
         for (auto& p : presets) {
             auto* po = new juce::DynamicObject();
@@ -1253,6 +1273,61 @@ juce::var Engine::command(const juce::var& r, Origin origin) {
             }
         });
         return ok();
+    }
+    if (cmd == "voicefx.set") { // Voice FX: pick a voice on a mic (adds the voice changer at the end of its chain the first time)
+        ChannelModel* c = r.hasProperty("channel") ? model.find(r["channel"].toString()) : nullptr;
+        if (!c)
+            for (auto& ch : model.channels)
+                if (ch.kind == Kind::Input) { c = &ch; break; }
+        if (!c) return fail("Add a mic channel first.");
+        const auto& vs = fx::voices();
+        int idx = -1;
+        for (size_t i = 0; i < vs.size(); ++i)
+            if (r["voice"].toString() == juce::String(vs[i].first)) idx = int(i);
+        if (idx < 0) return fail("Unknown voice");
+        PluginModel* p = nullptr;
+        for (auto& pm : c->plugins)
+            if (pm.pluginId == "builtin:voicefx") p = &pm;
+        bool toggle = false;
+        flag(r, "toggle", toggle);
+        const String now = voiceOf(*c);
+        if (toggle && now == juce::String(vs[size_t(idx)].first)) idx = 0; // pressing the lit key again: back to your voice
+        auto reply = [&](const String& v) {
+            auto* o = new juce::DynamicObject();
+            o->setProperty("voice", v);
+            o->setProperty("channel", c->id);
+            return ok(var(o));
+        };
+        const fx::EffectSpec* spec = fx::find("builtin:voicefx");
+        auto* params = new juce::DynamicObject();
+        params->setProperty("voice", idx);
+        if (!p) {
+            if (idx == 0) return reply("off");
+            if (int(c->plugins.size()) >= limits::maxPlugins) return fail(c->name + " already has " + String(limits::maxPlugins) + " effects. Remove one to use Voice FX.");
+            PluginModel pm;
+            pm.uid = newId("fx");
+            pm.pluginId = "builtin:voicefx";
+            pm.name = "Voice changer";
+            pm.state = juce::JSON::toString(fx::sanitize(*spec, var(params)), true);
+            const String chId = c->id;
+            c->plugins.push_back(std::move(pm));
+            changed(true); // the first time only: later switches are a setting change
+            c = model.find(chId);
+            return reply(juce::String(vs[size_t(idx)].first));
+        }
+        const String uid = p->uid;
+        if (p->bypass) {
+            auto* b = new juce::DynamicObject();
+            b->setProperty("uid", uid);
+            b->setProperty("bypass", false);
+            cmdPlugin("plugin.bypass", var(b));
+        }
+        auto* q = new juce::DynamicObject();
+        q->setProperty("uid", uid);
+        q->setProperty("params", var(params));
+        const var res = cmdPlugin("fx.set", var(q));
+        if (!bool(res["ok"])) return res;
+        return reply(juce::String(vs[size_t(idx)].first));
     }
     if (cmd == "health.clear") { // the dropout monitor's "Clear" button
         health.events.clear();

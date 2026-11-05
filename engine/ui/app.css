@@ -1557,3 +1557,32 @@ table tbody tr:hover { background: rgba(255, 255, 255, .03); }
 /* ---- Build 48: vocal effects library ------------------------------------------------------------- */
 .fxed.gen .kslots .fxc.fdd, .fxed.gen .kslots .fxc.fsw { margin-right: 14px; }
 .fxed.gen .kslots .fxc.fdd .k, .fxed.gen .kslots .fxc.fsw .k { margin-right: 8px; }
+
+/* ---- Build 49: Voice FX ---------------------------------------------------------------------------- */
+.voicebtn.live { color: #fff; background: linear-gradient(90deg, rgba(139, 92, 246, .35), rgba(244, 63, 110, .3)); box-shadow: 0 0 0 1px rgba(196, 140, 255, .45), 0 0 14px rgba(139, 92, 246, .45); border-radius: var(--r); }
+.voicebtn.live svg { color: #f0abfc; }
+.pbody.vfx { display: flex; flex-direction: column; gap: 12px; }
+.vfxtop { display: flex; align-items: center; gap: 10px; }
+.vfxmic { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+.vfxch { min-width: 160px; }
+.vfxhear { display: inline-flex; align-items: center; gap: 8px; color: var(--text-2); font-size: 12px; }
+.vfxnow { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 6px 12px; border-radius: var(--r); background: var(--s1); border: 1px solid var(--line); color: var(--text-2); font-size: 12.5px; }
+.vfxnow .vdot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); }
+.vfxnow.live { color: var(--text); border-color: rgba(196, 140, 255, .5); background: linear-gradient(90deg, rgba(139, 92, 246, .18), rgba(244, 63, 110, .12)); }
+.vfxnow.live .vdot { background: var(--rose); box-shadow: 0 0 8px rgba(244, 63, 110, .9); animation: jm-pulse 1.2s ease-in-out infinite; }
+.vfxgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; }
+.vfxtile { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; min-height: 76px; padding: 10px 6px; border-radius: var(--r); border: 1px solid var(--line-2);
+  background: var(--s1); color: var(--text-2); cursor: pointer; transition: border-color .12s, background .12s, box-shadow .12s, transform .08s; }
+.vfxtile:hover { border-color: rgba(139, 92, 246, .55); color: var(--text); }
+.vfxtile:active { transform: translateY(1px); }
+.vfxic { width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center; background: rgba(255, 255, 255, .05); color: #c4b5fd; }
+.vfxname { font-size: 11.5px; font-weight: 600; text-align: center; line-height: 1.25; }
+.vfxtile.on { color: #fff; border-color: transparent; background: linear-gradient(var(--s1), var(--s1)) padding-box, linear-gradient(135deg, var(--violet), var(--rose)) border-box; border: 1px solid transparent;
+  box-shadow: 0 0 0 1px rgba(196, 140, 255, .2), 0 6px 22px rgba(139, 92, 246, .35); }
+.vfxtile.on .vfxic { background: linear-gradient(135deg, var(--violet-d), var(--rose)); color: #fff; }
+.vbadge { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; height: 18px; padding: 0 7px; border: 0; border-radius: 9px; font-size: 11px; font-weight: 600; color: #fff;
+  background: linear-gradient(90deg, var(--violet-d), var(--rose)); box-shadow: 0 0 10px rgba(139, 92, 246, .6); cursor: pointer; white-space: nowrap; overflow: hidden; }
+.vbadge svg { width: 12px; height: 12px; flex: none; }
+.vbadge span { overflow: hidden; text-overflow: ellipsis; }
+@media (prefers-reduced-motion: reduce) { .vfxnow.live .vdot { animation: none; } }
+.pbody.vfx { padding: 12px 14px 16px; overflow-y: auto; }

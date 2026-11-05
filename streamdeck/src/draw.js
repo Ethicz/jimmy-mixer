@@ -18,17 +18,20 @@ export function dbToPos(db) {
 }
 export const fmtDb = (db) => (db <= -60 ? "-inf" : (db > 0 ? "+" : "") + db.toFixed(1)) + " dB";
 
-/** A 144 x 144 key: icon, name, and a status line. state: "on" (accent), "off" (red), or "" (neutral). */
+// Icons are Tabler outlines on a 24-unit grid: drawn as strokes, not fills.
+const strokeAttrs = (c) => `fill="none" stroke="${c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"`;
+
+/** A 144 x 144 key: icon, name, and a status line. state: "on" (accent), "voice" (Voice FX live), "off" (red), or "" (neutral). */
 export function keyImage({ icon = "app", color, name = "", line = "", state = "", level = null }) {
   const c = safeColor(color);
-  const bg = state === "off" ? ["#c8454a", "#8f2a2e"] : state === "on" ? ["#2f5f93", "#22466e"] : ["#2d2e33", "#1e1f22"];
+  const bg = state === "off" ? ["#c8454a", "#8f2a2e"] : state === "on" ? ["#2f5f93", "#22466e"] : state === "voice" ? ["#7c3aed", "#be185d"] : ["#2d2e33", "#1e1f22"];
   const ink = state ? "#ffffff" : c;
   const bar = level === null ? "" :
     `<rect x="20" y="124" width="104" height="6" rx="1" fill="#000" opacity=".45"/><rect x="20" y="124" width="${(104 * Math.max(0, Math.min(1, level))).toFixed(1)}" height="6" rx="1" fill="${state === "off" ? "#ffffff" : c}"/>`;
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144">
 <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${bg[0]}"/><stop offset="1" stop-color="${bg[1]}"/></linearGradient></defs>
 <rect width="144" height="144" fill="url(#g)"/>
-<g transform="translate(50 16) scale(2.2)" fill="${ink}">${iconPaths(icon)}</g>
+<g transform="translate(48 14) scale(2)" ${strokeAttrs(ink)}>${iconPaths(icon)}</g>
 <text x="72" y="88" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="20" font-weight="600" fill="#ffffff">${esc(name.slice(0, 12))}</text>
 <text x="72" y="112" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="17" fill="${state ? "#ffffff" : "#aeb2ba"}">${esc(line.slice(0, 14))}</text>
 ${bar}</svg>`;
@@ -38,5 +41,5 @@ ${bar}</svg>`;
 /** A small icon for the touch strip layout. */
 export function dialIcon(icon, color, muted) {
   const c = muted ? "#e5484d" : safeColor(color);
-  return svgUri(`<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 20 20"><g fill="${c}">${iconPaths(muted ? "muted" : icon)}</g></svg>`);
+  return svgUri(`<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24"><g ${strokeAttrs(c)}>${iconPaths(muted ? "muted" : icon)}</g></svg>`);
 }

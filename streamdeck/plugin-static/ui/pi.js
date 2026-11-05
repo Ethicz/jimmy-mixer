@@ -2,10 +2,12 @@
 // Uses the Stream Deck property inspector protocol directly (no external libraries).
 let ws = null, uuid = "", action = "", settings = {};
 const $ = (id) => document.getElementById(id);
-const kind = () => action.split(".").pop(); // volume | mute | preset | effects
+const kind = () => action.split(".").pop(); // volume | mute | preset | effects | voicefx
 function show() {
   const k = kind();
-  $("rowChannel").classList.toggle("hidden", !["volume", "mute", "effects"].includes(k));
+  $("rowChannel").classList.toggle("hidden", !["volume", "mute", "effects", "voicefx"].includes(k));
+  $("rowVoice").classList.toggle("hidden", k !== "voicefx");
+  $("rowMode").classList.toggle("hidden", k !== "voicefx");
   $("rowMix").classList.toggle("hidden", !["volume", "mute"].includes(k));
   $("rowStep").classList.toggle("hidden", k !== "volume");
   $("rowPreset").classList.toggle("hidden", k !== "preset");
@@ -21,10 +23,10 @@ function fill(sel, items, value, extra) {
   if (value && [...sel.options].some((o) => o.value === value)) sel.value = value;
 }
 function save() {
-  settings = { ...settings, channel: $("channel").value, mix: $("mix").value, step: $("step").value, preset: $("preset").value };
+  settings = { ...settings, channel: $("channel").value, mix: $("mix").value, step: $("step").value, preset: $("preset").value, voice: $("voice").value, mode: $("mode").value };
   ws && ws.send(JSON.stringify({ event: "setSettings", context: uuid, payload: settings }));
 }
-for (const id of ["channel", "mix", "step", "preset"]) $(id).addEventListener("change", save);
+for (const id of ["channel", "mix", "step", "preset", "voice", "mode"]) $(id).addEventListener("change", save);
 // Called by Stream Deck when the inspector opens.
 window.connectElgatoStreamDeckSocket = (port, piUuid, registerEvent, info, actionInfo) => {
   uuid = piUuid;
@@ -43,11 +45,13 @@ window.connectElgatoStreamDeckSocket = (port, piUuid, registerEvent, info, actio
     if (msg.event !== "sendToPropertyInspector" || !msg.payload || msg.payload.event !== "lists") return;
     const p = msg.payload;
     const k = kind();
-    fill($("channel"), p.channels || [], settings.channel, k === "volume" ? [{ value: "__master", label: "Mix output (master)" }] : []);
+    fill($("channel"), k === "voicefx" ? p.mics || p.channels || [] : p.channels || [], settings.channel, k === "volume" ? [{ value: "__master", label: "Mix output (master)" }] : []);
+    fill($("voice"), p.voices || [], settings.voice);
+    if (settings.mode) $("mode").value = settings.mode;
     fill($("mix"), p.mixes || [], settings.mix || (k === "mute" ? "all" : "monitor"), k === "mute" ? [{ value: "all", label: "Everywhere" }] : []);
     fill($("preset"), p.presets || [], settings.preset);
     if (settings.step) $("step").value = settings.step;
     $("hint").textContent = (p.channels || []).length ? "" : "Start Jimmy Mixer to see your channels.";
-    if (!settings.channel || !settings.mix || (k === "preset" && !settings.preset)) save(); // store the defaults shown
+    if (!settings.channel || !settings.mix || (k === "preset" && !settings.preset) || (k === "voicefx" && !settings.voice)) save(); // store the defaults shown
   };
 };

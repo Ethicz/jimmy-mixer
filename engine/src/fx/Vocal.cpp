@@ -45,6 +45,12 @@ const std::vector<std::string> kKeys{"C", "C#", "D", "D#", "E", "F", "F#", "G", 
 const std::vector<std::string> kIntervals{"Off", "Octave down", "Fifth down", "Fourth down", "Third down", "Minor third up", "Third up", "Fourth up", "Fifth up", "Octave up"};
 const int kIntervalSemis[] = {0, -12, -7, -5, -4, 3, 4, 5, 7, 12};
 
+std::vector<std::string> voiceNames() {
+    std::vector<std::string> v;
+    for (auto& [id, name] : voices()) v.push_back(name);
+    return v;
+}
+
 std::vector<EffectSpec> build() {
     std::vector<EffectSpec> v;
     // ---- dynamics ------------------------------------------------------------------------------
@@ -192,6 +198,11 @@ std::vector<EffectSpec> build() {
                   {P("key", "Key", "", 0, 11, 0, 1, false, "Scale", kKeys), P("scale", "Scale", "", 0, 3, 0, 1, false, "Scale", {"Chromatic", "Major", "Minor", "Pentatonic"}),
                    P("speed", "Speed", "ms", 0, 500, 40, 1, false, "Correction"), P("amount", "Amount", "%", 0, 100, 100, 1, false, "Correction"), Mix(100)},
                   {{"Natural", {{"speed", 80}}}, {"Hard tune (robotic)", {{"speed", 0}}}, {"Gentle", {{"speed", 150}, {"amount", 70}}}}));
+    // ---- voice changer --------------------------------------------------------------------------
+    v.push_back(E("builtin:voicefx", "Voice changer", "Fx|Voice changer", "Robot, chipmunk, monster, radio and more, switched instantly (Voice FX)",
+                  "Pick voices from the Voice FX button at the top, or put them on Stream Deck keys. Off passes your voice through untouched.", false,
+                  {P("voice", "Voice", "", 0, float(voices().size() - 1), 0, 1, false, "Voice", voiceNames()), Mix(100), P("output", "Output", "dB", -12, 12, 0, 0.1f, false, "Output")},
+                  {{"Off", {}}, {"Robot", {{"voice", 1}}}, {"Chipmunk", {{"voice", 2}}}, {"Monster", {{"voice", 5}}}, {"Telephone", {{"voice", 9}}}, {"Cathedral", {{"voice", 14}}}}));
     // ---- utility -------------------------------------------------------------------------------
     v.push_back(E("builtin:hum", "Hum remover", "Fx|Restoration", "Removes mains hum and its buzz (50 or 60 Hz and harmonics)",
                   "The US and Canada use 60 Hz; most of the world uses 50 Hz. Add harmonics until the buzz is gone.", false,
@@ -299,6 +310,16 @@ const EffectSpec& S(const char* id) { return *find(id); }
 
 } // namespace
 
+const std::vector<std::pair<std::string, std::string>>& voices() {
+    static const std::vector<std::pair<std::string, std::string>> v{
+        {"off", "Off"}, {"robot", "Robot"}, {"chipmunk", "Chipmunk"}, {"helium", "Helium"}, {"deep", "Deep voice"}, {"monster", "Monster"},
+        {"demon", "Demon"}, {"alien", "Alien"}, {"dalek", "Dalek"}, {"telephone", "Telephone"}, {"radio", "AM radio"}, {"walkie", "Walkie-talkie"},
+        {"megaphone", "Megaphone"}, {"cave", "Cave"}, {"cathedral", "Cathedral"}, {"echo", "Echo"}, {"underwater", "Underwater"}, {"drunk", "Drunk"},
+        {"stadium", "Stadium announcer"}, {"autotune", "Hard auto-tune"}, {"choir", "Robot choir"}, {"ghost", "Ghost"}};
+    static_assert(dsp::VoiceChanger::kVoices == 22, "voice list and VoiceChanger must match");
+    return v;
+}
+
 const std::vector<EffectSpec>& vocalEffects() {
     static const std::vector<EffectSpec> all = build();
     return all;
@@ -395,6 +416,8 @@ std::unique_ptr<BuiltinProcessor> createVocal(const juce::String& id) {
         return std::make_unique<Proc<PitchCorrect>>(S("builtin:pitchcorrect"), [](PitchCorrect& d, const Vals& v) {
             d.set({v.choice("key"), v.choice("scale"), v("speed"), v("amount") / 100.0, v("mix") / 100.0});
         }, nullptr, 720);
+    if (id == "builtin:voicefx")
+        return std::make_unique<Proc<VoiceChanger>>(S("builtin:voicefx"), [](VoiceChanger& d, const Vals& v) { d.set(v.choice("voice"), v("mix") / 100.0, v("output")); });
     if (id == "builtin:hum")
         return std::make_unique<Proc<HumRemover>>(S("builtin:hum"), [](HumRemover& d, const Vals& v) { d.set({v.choice("base"), v.choice("harmonics"), v("q")}); });
     if (id == "builtin:utility")
