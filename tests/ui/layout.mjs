@@ -7,6 +7,7 @@
 //   * no script errors while loading or clicking around
 //   * every built-in effect editor fills its row, stays inside it, and its graph has real size
 //   * the mixes drawer, Compact view and every Settings page fit the window
+//   * the Deck page: picking a deck, editing keys and dials, the decks dialog
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
@@ -188,6 +189,65 @@ try {
       await page.waitForTimeout(200);
       const t = (await page.locator(".stab").nth(i).innerText()).trim();
       await fits(`settings ${t}`);
+    }
+
+    // ---- Deck page: pick a deck, edit keys, the decks dialog, a Ulanzi D200 (one wide key)
+    {
+      const where = `${tag} deck`;
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(200);
+      await page.locator("#navDeck").click();
+      await page.waitForSelector(".deck-empty .deck-model");
+      await fits("deck: which deck");
+      await page.screenshot({ path: path.join(shots, `${tag}-deck-pick.png`) });
+      await page.locator(".deck-model", { hasText: "Stream Deck +" }).first().click();
+      await page.waitForSelector(".deck-face");
+      const plus = await page.evaluate(() => ({ keys: document.querySelectorAll(".dk-grid .dk").length, dials: document.querySelectorAll(".dial").length }));
+      if (plus.keys !== 8 || plus.dials !== 4) fail(where, `Stream Deck + shows ${plus.keys} keys and ${plus.dials} dials`); else pass("Stream Deck + shows 8 keys and 4 dials");
+      await fits("deck: Stream Deck +");
+      const inside = await page.evaluate(() => { const f = document.querySelector(".deck-face").getBoundingClientRect(), s = document.querySelector(".deck-stage").getBoundingClientRect(); return f.width > 200 && f.left >= s.left - 1; });
+      if (!inside) fail(where, "the deck face is squashed or off the page"); else pass("the deck face has room");
+      await page.locator(".dk.empty").first().click();
+      await page.waitForSelector(".de-tile");
+      await page.locator('.de-tile[data-action="hotkey"]').click();
+      await page.waitForSelector(".de-rec");
+      await fits("deck: hotkey editor");
+      await page.screenshot({ path: path.join(shots, `${tag}-deck-edit.png`) });
+      await page.locator(".dk-grid .dk").first().click();
+      await page.waitForSelector(".de-action");
+      await page.locator(".dial").first().click();
+      await page.waitForSelector(".de-picker");
+      await fits("deck: dial editor");
+      await page.locator(".deck-seg button", { hasText: "Use" }).click();
+      await page.waitForSelector(".deck-stage.use");
+      await page.locator(".dk-grid .dk").first().dispatchEvent("pointerdown");
+      await page.locator(".dk-grid .dk").first().dispatchEvent("pointerup");
+      await page.screenshot({ path: path.join(shots, `${tag}-deck-use.png`) });
+      await page.locator(".deck-seg button", { hasText: "Edit" }).click();
+      // Decks dialog: off until switched on, then each deck is ticked separately.
+      await page.locator(".deck-devbtn").click();
+      await page.waitForSelector(".ddmaster");
+      const before = await page.$$eval(".ddev", (els) => els.length);
+      await page.locator(".ddmaster fluent-switch").click();
+      await page.waitForSelector(".ddev");
+      const rows = await page.$$eval(".ddev", (els) => els.length);
+      if (before !== 0 || rows !== 2) fail(where, `decks list: ${before} before switching on, ${rows} after`); else pass("decks stay hidden until deck control is on, then each is listed");
+      await page.locator(".ddev fluent-checkbox").first().click();
+      await page.waitForTimeout(300);
+      const conn = await page.$$eval(".ddn small.ok", (els) => els.length);
+      if (conn !== 1) fail(where, "ticking a deck doesn't connect it"); else pass("ticking a deck connects just that one");
+      await fits("deck: decks dialog");
+      await page.screenshot({ path: path.join(shots, `${tag}-deck-devices.png`) });
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(200);
+      await page.locator('fluent-button[title="Layout options"]').click();
+      await page.getByRole("menuitem", { name: "New layout" }).click();
+      await page.locator(".modal .deck-model", { hasText: "Ulanzi D200" }).click();
+      await page.waitForSelector(".dk.wide");
+      const d200 = await page.evaluate(() => { const w = document.querySelector(".dk.wide").getBoundingClientRect(), k = document.querySelector(".dk:not(.wide)").getBoundingClientRect(); return { keys: document.querySelectorAll(".dk-grid .dk").length, ratio: w.width / k.width }; });
+      if (d200.keys !== 14 || d200.ratio < 1.8) fail(where, `D200: ${d200.keys} keys, wide key ${d200.ratio.toFixed(2)}x`); else pass("Ulanzi D200 shows 14 keys with one double-width");
+      await fits("deck: Ulanzi D200");
+      await page.screenshot({ path: path.join(shots, `${tag}-deck-d200.png`) });
     }
 
     if (errors.length) fail(tag, `script errors: ${[...new Set(errors)].slice(0, 3).join(" | ")}`); else pass("no script errors");

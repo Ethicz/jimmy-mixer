@@ -82,7 +82,7 @@ endif()
 juce_add_binary_data(JimmyMixerUi
   HEADER_NAME BinaryData.h
   NAMESPACE BinaryData
-  SOURCES engine/ui/index.html engine/ui/app.js engine/ui/app.css engine/ui/fluent.js engine/ui/icons.js engine/ui/dsp.js engine/ui/fxui.js engine/ui/controls.js engine/ui/voice.js)
+  SOURCES engine/ui/index.html engine/ui/app.js engine/ui/app.css engine/ui/fluent.js engine/ui/icons.js engine/ui/dsp.js engine/ui/fxui.js engine/ui/controls.js engine/ui/voice.js engine/ui/deck.js)
 
 # ---- the app --------------------------------------------------------------------------------
 juce_add_gui_app(JimmyMixer
@@ -95,6 +95,10 @@ juce_add_gui_app(JimmyMixer
   NEEDS_WEB_BROWSER TRUE)
 juce_generate_juce_header(JimmyMixer)
 set_target_properties(JimmyMixer PROPERTIES OUTPUT_NAME JimmyMixer)
+
+# Stream controllers (Stream Deck, Ulanzi, Ajazz/Mirabox): own protocol code, used by the app and the tests.
+set(JM_DECK_SOURCES engine/src/deck/DeckProtocol.cpp engine/src/deck/DeckRender.cpp engine/src/deck/Deck.cpp
+  engine/src/win/Hid.cpp engine/src/win/SysInput.cpp)
 
 target_sources(JimmyMixer PRIVATE
   engine/src/Main.cpp
@@ -112,7 +116,8 @@ target_sources(JimmyMixer PRIVATE
   engine/src/win/DuoHid.cpp
   engine/src/ControlInputs.cpp
   engine/src/win/Serial.cpp
-  engine/src/win/PipeServer.cpp)
+  engine/src/win/PipeServer.cpp
+  ${JM_DECK_SOURCES})
 if(WIN32)
   target_sources(JimmyMixer PRIVATE engine/src/win/WinAudio.cpp)
 else()
@@ -169,7 +174,7 @@ if(NOT WIN32 AND JM_TESTS)
   juce_generate_juce_header(EngineTest)
   target_sources(EngineTest PRIVATE tests/engine_test.cpp engine/src/Model.cpp engine/src/AudioCore.cpp
     engine/src/PluginHost.cpp engine/src/Sandbox.cpp engine/src/fx/Builtins.cpp engine/src/fx/Voice.cpp engine/src/fx/Vocal.cpp engine/src/ipc/Shm.cpp engine/src/Engine.cpp
-    engine/src/win/WinAudioStub.cpp engine/src/win/PipeServer.cpp engine/src/win/Cable.cpp engine/src/win/DuoHid.cpp engine/src/ControlInputs.cpp)
+    engine/src/win/WinAudioStub.cpp engine/src/win/PipeServer.cpp engine/src/win/Cable.cpp engine/src/win/DuoHid.cpp engine/src/ControlInputs.cpp ${JM_DECK_SOURCES})
   target_include_directories(EngineTest PRIVATE engine/src)
   if(JM_WITH_RNNOISE)
     target_link_libraries(EngineTest PRIVATE jm_rnnoise)

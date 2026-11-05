@@ -62,7 +62,6 @@ Write-Host "  ==============================================" -ForegroundColor M
 Step 1 'Checking the files are exactly what the build produced'
 $files = @('JimmyMixer.exe')
 if (Test-Path $buildFile) { $files += 'BUILD.txt' }
-if (Test-Path (Join-Path $here 'JimmyMixer.streamDeckPlugin')) { $files += 'JimmyMixer.streamDeckPlugin' }
 $expected = @{}
 foreach ($line in Get-Content $sums) { if ($line -match '^([0-9A-Fa-f]{64})\s+(\S+)$') { $expected[$Matches[2]] = $Matches[1].ToUpper() } }
 foreach ($f in $files) {
@@ -136,4 +135,4 @@ Write-Host "    The mixer window's title bar says: Jimmy Mixer  -  $label" -Fore
 Write-Host "  ==============================================" -ForegroundColor Green
 Write-Host ''
 Write-Host 'The setup guide opens in the mixer window (Settings > Run setup again any time).'
-Write-Host "Stream Deck plugin: Settings in the mixer > Stream Deck > Add to Stream Deck (or double-click $(Join-Path $dest 'JimmyMixer.streamDeckPlugin'))"
+Write-Host 'Decks: open the Deck page in the mixer (the grid button on the left).'

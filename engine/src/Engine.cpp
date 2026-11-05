@@ -75,6 +75,9 @@ bool flag(const var& r, const char* k, bool& out) {
 const juce::StringArray kPipeAllowed{"channel.level", "channel.mute", "master.level", "master.mute", "app.assign", "app.cycle",
                                      "plugin.bypass", "chain.bypass", "plugin.editor", "preset.apply", "window.show", "status", "monitor.switch", "deck.state",
                                      "voicefx.set"}; // Voice FX keys: switches a voice on the voice changer only
+// What a deck key can do in the mixer (the built-in deck software): levels, mutes, presets, effects on/off, voices.
+const juce::StringArray kDeckAllowed{"channel.level", "channel.mute", "master.level", "master.mute", "chain.bypass", "preset.apply",
+                                     "monitor.switch", "voicefx.set"};
 
 } // namespace
 
@@ -111,6 +114,21 @@ void Engine::start() {
     serialIn = std::make_unique<SerialIn>(controlSink);
     pads = std::make_unique<Gamepads>(controlSink);
     applyControlSettings();
+    deck::Host dh;
+    dh.run = [this](const juce::var& r) { return command(r, Origin::Deck); };
+    dh.state = [this] { return deckState(); };
+    dh.emit = [this](const juce::String& ev, const juce::var& d) { if (emit) emit(ev, d); };
+    dh.pickFile = [this](std::function<void(juce::String)> done) {
+        if (chooser) return;
+        chooser = std::make_unique<juce::FileChooser>("Pick what this key opens",
+                                                      juce::File::getSpecialLocation(juce::File::globalApplicationsDirectory), "*");
+        chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this, done](const juce::FileChooser& fc) {
+            const juce::File f = fc.getResult();
+            juce::MessageManager::callAsync([this] { chooser.reset(); });
+            if (f != juce::File()) done(f.getFullPathName());
+        });
+    };
+    decks = std::make_unique<deck::DeckManager>(dir, std::move(dh));
     openOutputs();
     pollSessions();
     syncAll();
@@ -124,6 +142,7 @@ void Engine::shutdown() {
     if (!started) return;
     started = false;
     stopTimer();
+    decks.reset(); // lets go of the decks (they go back to their own logo)
     duoHid.reset(); // stops its reader before the queue it writes to goes away
     oscIn.reset();
     serialIn.reset();
@@ -657,6 +676,7 @@ void Engine::checkStreams() {
 void Engine::timerCallback() {
     const uint32_t now = nowMs();
     core.collectGarbage();
+    if (decks) decks->tick();
     if (vo.cap && vo.cap->written.load(std::memory_order_acquire) >= int(vo.cap->l.size())) voiceFinishRecording();
 
     if (metersWanted && emit) {
@@ -1055,7 +1075,6 @@ juce::var Engine::view() {
         for (auto& n : midiBusy) mb.add(n);
         o->setProperty("midiBusy", mb);
     }
-    o->setProperty("deckPlugin", juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile("JimmyMixer.streamDeckPlugin").existsAsFile());
     return var(o);
 }
 
@@ -1074,11 +1093,74 @@ String Engine::labelMute(const ChannelModel& c, int mix) const {
     return c.mix[mix].mute ? "MUTED" : "LIVE";
 }
 
+/** What deck keys show: names and levels only, no device ids or paths. */
+juce::var Engine::deckState() {
+    auto* o = new juce::DynamicObject();
+    juce::Array<var> mixes;
+    for (int m = 0; m < model.mixCount; ++m) {
+        auto* mo = new juce::DynamicObject();
+        mo->setProperty("id", model.mixes[m].id);
+        mo->setProperty("name", model.mixes[m].name);
+        mo->setProperty("db", model.master[m].db);
+        mo->setProperty("mute", model.master[m].mute);
+        mixes.add(var(mo));
+    }
+    o->setProperty("mixes", mixes);
+    juce::Array<var> chans;
+    for (auto& c : model.channels) {
+        auto* co = new juce::DynamicObject();
+        co->setProperty("id", c.id);
+        co->setProperty("name", c.name);
+        co->setProperty("color", c.color);
+        co->setProperty("icon", c.icon);
+        auto* lv = new juce::DynamicObject();
+        for (int m = 0; m < model.mixCount; ++m) {
+            auto* l = new juce::DynamicObject();
+            l->setProperty("db", c.mix[m].db);
+            l->setProperty("mute", c.mix[m].mute);
+            lv->setProperty(juce::Identifier(model.mixes[m].id), var(l));
+        }
+        co->setProperty("levels", var(lv));
+        int on = 0;
+        for (auto& p : c.plugins) on += p.bypass ? 0 : 1;
+        co->setProperty("fx", int(c.plugins.size()));
+        co->setProperty("fxOn", on);
+        if (c.kind == Kind::Input) co->setProperty("voice", voiceOf(c)); // mics only: Voice FX keys list these
+        chans.add(var(co));
+    }
+    o->setProperty("channels", chans);
+    juce::Array<var> vs;
+    for (auto& [id, name] : fx::voices()) {
+        auto* vo = new juce::DynamicObject();
+        vo->setProperty("id", juce::String(id));
+        vo->setProperty("name", juce::String(name));
+        vs.add(var(vo));
+    }
+    o->setProperty("voices", vs);
+    juce::Array<var> ps;
+    for (auto& p : presets) {
+        auto* po = new juce::DynamicObject();
+        po->setProperty("id", p.id);
+        po->setProperty("name", p.name);
+        ps.add(var(po));
+    }
+    o->setProperty("presets", ps);
+    o->setProperty("activePreset", model.activePreset);
+    o->setProperty("me", s(win::deviceName(w(monitorDevUsed))));
+    o->setProperty("meAlt", model.monitorAlt.isNotEmpty() ? s(win::deviceName(w(model.monitorAlt))) : String());
+    return var(o);
+}
+
 // ---- commands --------------------------------------------------------------------------------
 juce::var Engine::command(const juce::var& r, Origin origin) {
     if (!r.isObject()) return fail("Bad request");
     const String cmd = r["cmd"].toString();
     if (origin == Origin::Pipe && !kPipeAllowed.contains(cmd)) return fail("Not allowed from outside the app: " + cmd);
+    if (origin == Origin::Deck && !kDeckAllowed.contains(cmd)) return fail("Not a deck action: " + cmd);
+    if (cmd.startsWith("deck.") && cmd != "deck.state") { // the Deck page (this window only)
+        if (origin != Origin::Ui) return fail("Not allowed from outside the app: " + cmd);
+        return decks ? decks->command(cmd, r) : fail("Decks aren't ready yet");
+    }
 
     if (cmd == "state") return ok(view());
     if (cmd == "window.show") {
@@ -1164,62 +1246,7 @@ juce::var Engine::command(const juce::var& r, Origin origin) {
         changed(false);
         return ok();
     }
-    if (cmd == "deck.state") { // what Stream Deck keys and dials show (names and levels only, no device ids or paths)
-        auto* o = new juce::DynamicObject();
-        juce::Array<var> mixes;
-        for (int m = 0; m < model.mixCount; ++m) {
-            auto* mo = new juce::DynamicObject();
-            mo->setProperty("id", model.mixes[m].id);
-            mo->setProperty("name", model.mixes[m].name);
-            mo->setProperty("db", model.master[m].db);
-            mo->setProperty("mute", model.master[m].mute);
-            mixes.add(var(mo));
-        }
-        o->setProperty("mixes", mixes);
-        juce::Array<var> chans;
-        for (auto& c : model.channels) {
-            auto* co = new juce::DynamicObject();
-            co->setProperty("id", c.id);
-            co->setProperty("name", c.name);
-            co->setProperty("color", c.color);
-            co->setProperty("icon", c.icon);
-            auto* lv = new juce::DynamicObject();
-            for (int m = 0; m < model.mixCount; ++m) {
-                auto* l = new juce::DynamicObject();
-                l->setProperty("db", c.mix[m].db);
-                l->setProperty("mute", c.mix[m].mute);
-                lv->setProperty(juce::Identifier(model.mixes[m].id), var(l));
-            }
-            co->setProperty("levels", var(lv));
-            int on = 0;
-            for (auto& p : c.plugins) on += p.bypass ? 0 : 1;
-            co->setProperty("fx", int(c.plugins.size()));
-            co->setProperty("fxOn", on);
-            if (c.kind == Kind::Input) co->setProperty("voice", voiceOf(c)); // mics only: Voice FX keys list these
-            chans.add(var(co));
-        }
-        o->setProperty("channels", chans);
-        juce::Array<var> vs;
-        for (auto& [id, name] : fx::voices()) {
-            auto* vo = new juce::DynamicObject();
-            vo->setProperty("id", juce::String(id));
-            vo->setProperty("name", juce::String(name));
-            vs.add(var(vo));
-        }
-        o->setProperty("voices", vs);
-        juce::Array<var> ps;
-        for (auto& p : presets) {
-            auto* po = new juce::DynamicObject();
-            po->setProperty("id", p.id);
-            po->setProperty("name", p.name);
-            ps.add(var(po));
-        }
-        o->setProperty("presets", ps);
-        o->setProperty("activePreset", model.activePreset);
-        o->setProperty("me", s(win::deviceName(w(monitorDevUsed))));
-        o->setProperty("meAlt", model.monitorAlt.isNotEmpty() ? s(win::deviceName(w(model.monitorAlt))) : String());
-        return ok(var(o));
-    }
+    if (cmd == "deck.state") return ok(deckState());
     if (cmd == "icons") { // app icons as PNG data URIs, by exe (the view carries iconsVersion)
         auto* o = new juce::DynamicObject();
         for (auto& [exe, uri] : appIcons)
@@ -1231,12 +1258,6 @@ juce::var Engine::command(const juce::var& r, Origin origin) {
         if (model.sink.isEmpty()) return fail("Pick the device apps play into first.");
         if (!win::setDefaultDevice(w(model.sink))) return fail("Windows refused to change the default device.");
         stateQueued = true;
-        return ok();
-    }
-    if (cmd == "open.streamdeck") { // the bundled plugin, at a fixed path next to the app; Stream Deck asks before installing
-        const juce::File f = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile("JimmyMixer.streamDeckPlugin");
-        if (!f.existsAsFile()) return fail("The Stream Deck plugin isn't included with this copy.");
-        if (!f.startAsProcess()) return fail("Windows couldn't open it. Is the Stream Deck app installed?");
         return ok();
     }
     if (cmd == "open.vbaudio") { // fixed address only: never opens a URL that came from the UI

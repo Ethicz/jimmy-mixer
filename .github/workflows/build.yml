@@ -89,14 +89,6 @@ jobs:
           $setup = Get-ChildItem vbcable -Recurse -Filter VBCABLE_Setup_x64.exe | Select-Object -First 1
           $sig = Get-AuthenticodeSignature $setup.FullName
           if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Burel|VB-Audio') { throw "VB-CABLE setup isn't validly signed by VB-Audio." }
-      - name: Build the Stream Deck plugin
-        shell: pwsh
-        working-directory: streamdeck
-        run: |
-          npm ci --ignore-scripts --no-audit --no-fund
-          node build.mjs
-          Compress-Archive -Path dist\com.pixelslasher.jimmymixer.sdPlugin -DestinationPath dist\JimmyMixer.zip -Force
-          Move-Item dist\JimmyMixer.zip dist\JimmyMixer.streamDeckPlugin -Force
       - name: Package
         shell: pwsh
         env:
@@ -105,7 +97,6 @@ jobs:
           New-Item -ItemType Directory dist | Out-Null
           Copy-Item build\JimmyMixer_artefacts\Release\JimmyMixer.exe dist\
           Copy-Item installer\Install-JimmyMixer.ps1, installer\INSTALL.bat, engine\ui\THIRD-PARTY-NOTICES.txt dist\
-          Copy-Item streamdeck\dist\JimmyMixer.streamDeckPlugin dist\
           New-Item -ItemType Directory dist\VB-CABLE | Out-Null
           Copy-Item vbcable\* dist\VB-CABLE\ -Recurse
           Copy-Item installer\VB-CABLE-README.txt dist\VB-CABLE\

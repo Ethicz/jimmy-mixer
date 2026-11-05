@@ -16,6 +16,7 @@
 #include "win/DuoHid.h"
 #include "ControlInputs.h"
 #include "fx/Voice.h"
+#include "deck/Deck.h"
 
 #include <optional>
 #include <thread>
@@ -24,7 +25,7 @@ namespace jm {
 
 class Engine : private juce::Timer {
 public:
-    enum class Origin { Ui, Pipe };
+    enum class Origin { Ui, Pipe, Deck };
 
     Engine();
     ~Engine() override;
@@ -201,6 +202,8 @@ private:
     int iconsVersion = 0;
     static juce::String iconDataUri(const juce::String& exePath);
     std::unique_ptr<juce::FileChooser> chooser;
+    std::unique_ptr<deck::DeckManager> decks;
+    juce::var deckState();
     juce::String fxWatch; // channel whose built-in effects' meters the panel is showing
 
     // ---- voice assistant (recordings live in memory only and are never saved) ----

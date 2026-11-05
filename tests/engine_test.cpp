@@ -27,6 +27,7 @@ static int failures = 0;
 #include "dsp_checks.h"
 #include "voice_checks.h"
 #include "vocal_checks.h"
+#include "deck_checks.h"
 
 static var obj(std::initializer_list<std::pair<const char*, var>> kv) {
     auto* o = new juce::DynamicObject();
@@ -70,6 +71,9 @@ int main(int argc, char** argv) {
     dspcheck::runAll(failures);
     voicecheck::runAll(failures);
     vocalcheck::runAll(failures);
+    deckcheck::run();
+    deckcheck::runManager();
+    if (argc >= 2 && juce::String(argv[1]) == "--units") { std::printf("\n%d failure(s)\n", failures); return failures ? 1 : 0; } // quick: no engine
     dspcheck::writeReference(juce::File::getCurrentWorkingDirectory().getChildFile("eq_reference.json"));
     juce::File::getCurrentWorkingDirectory().getChildFile("builtins.json").replaceWithText(juce::JSON::toString(jm::fx::describe())); // for UI previews
 
@@ -135,6 +139,10 @@ int main(int argc, char** argv) {
         std::puts("security");
         CHECK(!bool(cmd(obj({{"cmd", "plugin.folders"}, {"folders", juce::Array<var>{"/tmp"}}}), jm::Engine::Origin::Pipe)["ok"]), "pipe can't add plugin folders");
         CHECK(!bool(cmd(obj({{"cmd", "channel.remove"}, {"id", "music"}}), jm::Engine::Origin::Pipe)["ok"]), "pipe can't remove channels");
+        CHECK(!bool(cmd(obj({{"cmd", "deck.enable"}, {"on", true}}), jm::Engine::Origin::Pipe)["ok"]), "pipe can't switch on deck control");
+        CHECK(!bool(cmd(obj({{"cmd", "channel.remove"}, {"id", "music"}}), jm::Engine::Origin::Deck)["ok"]), "deck keys can't remove channels");
+        CHECK(bool(cmd(obj({{"cmd", "channel.level"}, {"id", "music"}, {"mix", "monitor"}, {"delta", 0.0}}), jm::Engine::Origin::Deck)["ok"]), "deck keys can change levels");
+        CHECK(!bool(cmd(obj({{"cmd", "deck.view"}}))["enabled"]), "deck control starts switched off");
         CHECK(!bool(cmd(obj({{"cmd", "plugin.add"}, {"channel", "mic"}, {"pluginId", "VST3-Evil-deadbeef"}}))["ok"]), "unscanned plugin refused");
 
         std::puts("voice FX");

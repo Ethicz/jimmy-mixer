@@ -6,6 +6,7 @@ import { ICON_PATHS } from "./icons.js";
 import { createEditor } from "./fxui.js";
 import { knob } from "./controls.js";
 import { voiceAssistant } from "./voice.js";
+import { deckPage, mockDeck } from "./deck.js";
 
 // ============================================================================ bridge
 const backend = window.__JUCE__ && window.__JUCE__.backend;
@@ -176,7 +177,7 @@ const peakToPos = (pk) => (pk <= 0.000001 ? 0 : Math.min(1, Math.max(0, (20 * Ma
 
 // ============================================================================ state
 let S = null;                        // latest view from the engine
-let page = "mixer";                  // mixer | effects
+let page = "mixer";                  // mixer | deck | effects
 let view = pref.get("view2", "mixer"); // mixer (channel strips) | rows (compact list)
 let panel = null;                    // { kind: "fx", id } | { kind: "apps" } | null
 let insertAt = null, picking = false;
@@ -377,7 +378,7 @@ function render() {
   renderTop();
   renderBanner();
   renderStatus();
-  if (page === "mixer") renderMixer(); else renderEffectsPage();
+  if (page === "mixer") renderMixer(); else if (page === "deck") renderDeckPage(); else renderEffectsPage();
   renderPanel();
   renderDiscover();
   drawAppsPop();
@@ -388,7 +389,7 @@ function render() {
   if (!S.model.setupDone && !setupShown) { setupShown = true; openWizard(pref.get("wizStep", "welcome")); }
   wizOnState();
   if (settingsOpen && settingsTab !== "controls") { // keep the open settings page in step (devices plugged in, defaults changed)
-    const sig = JSON.stringify([settingsTab, S.devices, S.model.sink, S.model.monitorDevice, S.model.streamDevice, S.model.latency, S.model.clipGuard, S.model.askNewApps, S.model.pluginFolders, S.status.autostart, S.status.sink, S.deckPlugin, S.version]);
+    const sig = JSON.stringify([settingsTab, S.devices, S.model.sink, S.model.monitorDevice, S.model.streamDevice, S.model.latency, S.model.clipGuard, S.model.askNewApps, S.model.pluginFolders, S.status.autostart, S.status.sink, S.version]);
     if (sig !== settingsSig) { settingsSig = sig; renderSettings(); }
   }
   if (ctl && !ctl.learn) { const sig = JSON.stringify([S.model.midiMaps, S.midiDevices, S.midiBusy, S.controls, S.model.oscPort, S.model.oscLan, S.model.serialPorts, S.model.serialBaud]); if (sig !== ctl.sig) { ctl.sig = sig; drawControllers(); } }
@@ -422,14 +423,34 @@ function renderNav() {
     $("mark").append(icon("bars"));
     $("navMixer").append(icon("sliders"));
     $("navEffects").append(icon("fxwave"));
+    $("navDeck").append(icon("deck"));
     $("navSettings").append(icon("gear"));
     $("navMixer").onclick = () => go("mixer");
+    $("navDeck").onclick = () => go("deck");
     $("navEffects").onclick = () => go("effects");
     $("navSettings").onclick = () => openSettings();
     $("navSettings").title = "Settings (Ctrl+,)";
   }
   $("navMixer").classList.toggle("on", page === "mixer");
   $("navEffects").classList.toggle("on", page === "effects");
+  $("navDeck").classList.toggle("on", page === "deck");
+}
+
+// ---- deck (deck.js) --------------------------------------------------------------------------
+let deckUiObj = null;
+/** Made on first use: it takes helpers defined further down this file. */
+function deckUi() {
+  if (!deckUiObj) deckUiObj = deckPage({ h, icon, button, iconButton, dropdown, fswitch, textInput, toast, menu, modal, closeModal, actions, call, jm, pref, askName, confirmBox,
+    channels: () => (S ? S.model.channels : []), mixes: () => (S ? mixList() : []), presets: () => (S ? S.presets : []),
+    voices: () => VOICE_IDS.map((id, i) => ({ id, name: voiceNames()[i] || id })) });
+  return deckUiObj;
+}
+let deckSig = "";
+function renderDeckPage() {
+  // Names and colours the deck page shows come from the mixer; redraw it when they change.
+  const sig = JSON.stringify([S.model.channels.map((c) => [c.id, c.name, c.icon, c.kind]), S.presets.map((p) => [p.id, p.name]), mixList().map((m) => [m.id, m.name])]);
+  if (boardSig !== "deck") { boardSig = "deck"; deckSig = sig; deckUi().render($("page")); }
+  else if (sig !== deckSig) { deckSig = sig; deckUi().refresh(); }
 }
 function go(p) { page = p; if (p !== "mixer") panel = null; boardSig = ""; panelSig = ""; topSig = ""; render(); }
 function deviceName(list, id) { const d = (S.devices[list] || []).find((x) => x.id === id); return d ? d.name : ""; }
@@ -448,7 +469,7 @@ function renderTop() {
     dropdown(opts, S.model.activePreset || "", (v) => v && jm("preset.apply", { id: v }), { label: "Preset", cls: "preset-dd" }),
     S.presetModified && active ? h("span", { class: "edited", title: `Changed since ${active.name} was saved` }, h("i"), "Unsaved changes") : null,
     active ? button("Save", savePreset, { disabled: !S.presetModified, appearance: S.presetModified ? "primary" : "secondary", title: "Save (Ctrl+S)" }) : null,
-    button("Save as...", () => askName("Save as new preset", "Saves levels, mutes, effects with their settings, and app routing. Applying a preset never changes your mic mute.", "", (name) => jm("preset.save", { name }).then((r) => r.ok && toast(`Saved ${name}`)))),
+    button("Save as...", () => askName("Save as new preset", "", "", (name) => jm("preset.save", { name }).then((r) => r.ok && toast(`Saved ${name}`)))),
     active ? iconButton("dots", "Rename or delete preset", (e) => presetMenu(e, active)) : null,
   ].filter(Boolean));
 
@@ -1529,7 +1550,6 @@ const SETTINGS_PAGES = [
   { id: "devices", name: "Devices", ic: "speaker", lead: "Where sound comes from and where each mix goes." },
   { id: "audio", name: "Audio", ic: "wave", lead: "How the mixer processes sound." },
   { id: "controls", name: "Hardware controls", ic: "knobs", lead: "Faders, buttons and knobs on your gear, mapped to the mixer." },
-  { id: "streamdeck", name: "Stream Deck", ic: "apps", lead: "Jimmy Mixer's keys and dials in the Stream Deck app." },
   { id: "general", name: "General", ic: "gear", lead: "Startup and how new apps are handled." },
   { id: "backup", name: "Backup", ic: "save", lead: "Your whole setup as one file." },
   { id: "plugins", name: "Plugins", ic: "plug", lead: "Where VST3 effects are found." },
@@ -1592,11 +1612,6 @@ function settingsPage(id) {
       srow("Clip guard", "Soft-limits every output so loud peaks don't distort.", toggle(m.clipGuard, (v) => jm("settings", { clipGuard: v }), "Clip guard")))];
   }
   if (id === "controls") return controlsBody();
-  if (id === "streamdeck") {
-    return [sgroup("Plugin",
-      srow("Add to Stream Deck", "Installs Jimmy Mixer's actions in Elgato's Stream Deck app: Volume (keys and Stream Deck + dials), Mute, Output switch, Preset and Effects on/off. Find them under Jimmy Mixer in the actions list. Your other Stream Deck actions keep working.",
-        button("Add to Stream Deck", () => jm("open.streamdeck").then((r) => r.ok && toast("Stream Deck will ask to install it")), { ic: "plus", appearance: "primary", disabled: !S.deckPlugin })))];
-  }
   if (id === "general") {
     return [sgroup("Startup",
       srow("Start with Windows", "Opens in the tray when you sign in.", toggle(st.autostart, (v) => jm("autostart", { on: v }), "Start with Windows"))),
@@ -2380,10 +2395,12 @@ const mock = (() => {
     if (everyFx) mic.plugins = list.map((b, i) => ({ uid: "fx-all" + i, pluginId: b.id, name: b.name, bypass: false, builtin: true, params: preset(b.id, "") }));
     emit("state", st);
   }).catch(() => {});
+  const deckCall = mockDeck((r) => mock.call(r), () => st);
   return {
     on(e, f) { (listeners[e] = listeners[e] || []).push(f); if (e === "state") setTimeout(() => f(st), 0); },
     // ---- voice assistant (preview only): a pretend recording and a canned result. ?voicefast runs it 10x.
     async call(r) {
+      if (r.cmd.startsWith("deck.") && r.cmd !== "deck.state") return deckCall(r);
       const c = find(r.id), mix = r.mix;
       switch (r.cmd) {
         case "state": return { ok: true, ...st };
@@ -2464,6 +2481,9 @@ on("profile", (d) => {
   if (d.action === "import") closeModal();
 });
 on("cable", wizCable);
+on("deck.view", (v) => deckUi().setView(v));
+on("deck.keys", (ev) => deckUi().onKeys(ev));
+on("deck.picked", (d) => deckUi().onPicked(d));
 on("midi", onMidi);
 on("probe", onProbe);
 on("fxCrash", (d) => toast(d.plugin ? `${d.plugin} crashed on ${d.channelName}. Audio is still playing. Open its effects to reload.` : `Effects on ${d.channelName} stopped. Audio is still playing.`, true));
