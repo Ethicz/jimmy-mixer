@@ -2,6 +2,7 @@
 
 #include "BinaryData.h"
 #include "BuildInfo.h"
+#include "deck/DeckRender.h"
 
 namespace jm {
 
@@ -20,6 +21,7 @@ std::optional<juce::WebBrowserComponent::Resource> resource(const juce::String& 
         {"/fxui.js", {"fxui_js", "text/javascript"}},
         {"/controls.js", {"controls_js", "text/javascript"}},
         {"/voice.js", {"voice_js", "text/javascript"}}, {"/deck.js", {"deck_js", "text/javascript"}},
+        {"/iconpack.js", {"iconpack_js", "text/javascript"}},
     };
     const juce::String path = url.upToFirstOccurrenceOf("?", false, false);
     const auto it = files.find(path);
@@ -57,8 +59,15 @@ public:
     void newWindowAttemptingToLoad(const juce::String&) override {}
 };
 
+/** Hands the engine the deck icon pack compiled into the .exe, so it can draw any pack icon on deck keys. */
+static void loadIconPack() {
+    int size = 0;
+    if (const char* d = BinaryData::getNamedResource("iconpack_js", size)) deck::setIconPack(juce::String::fromUTF8(d, size));
+}
+
 MainWindow::MainWindow(Engine& e)
     : juce::DocumentWindow(juce::String("Jimmy Mixer  -  ") + JM_BUILD_LABEL, juce::Colour(0xff0f0f13), juce::DocumentWindow::allButtons), engine(e) {
+    loadIconPack(); // before the engine starts: deck settings that use pack icons are checked against it
     // Each build gets its own WebView2 profile, so an update never shows the previous build's cached page.
     const juce::String build = juce::String(__DATE__ "-" __TIME__).retainCharacters("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-");
     const juce::File webDir = engine.dataDir().getChildFile("webview-" + build);

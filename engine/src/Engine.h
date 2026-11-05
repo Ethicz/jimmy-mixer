@@ -207,6 +207,8 @@ private:
     static juce::String iconDataUri(const juce::String& exePath);
     std::unique_ptr<juce::FileChooser> chooser;
     std::unique_ptr<deck::DeckManager> decks;
+    std::map<juce::String, std::shared_ptr<const Sound>> sounds; // soundboard files, decoded
+    std::shared_ptr<const Sound> loadSound(const juce::File& f);
     juce::var deckState();
     juce::String fxWatch; // channel whose built-in effects' meters the panel is showing
 

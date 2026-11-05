@@ -14,27 +14,51 @@ juce::Font font(float h, bool bold) {
     return juce::Font(juce::FontOptions().withHeight(h).withStyle(bold ? "Bold" : "Regular"));
 }
 
-/** Tabler icon paths, parsed once (24 x 24 box). */
-const juce::Path* iconPath(const juce::String& name) {
+std::mutex packLock;
+using PackPaths = std::map<std::string, std::vector<std::string>>; // icon name -> SVG path data
+PackPaths packO, packF; // outline, filled (plain maps so nothing JUCE-owned outlives the app)
+
+/** Tabler icon paths, parsed once (24 x 24 box). `filled` says whether to fill instead of stroke. */
+const juce::Path* iconPath(const juce::String& name, bool& filled) {
     static std::mutex lock;
-    static std::map<juce::String, juce::Path> cache;
+    static std::map<juce::String, std::pair<juce::Path, bool>> cache;
     std::lock_guard<std::mutex> l(lock);
-    if (auto it = cache.find(name); it != cache.end()) return &it->second;
-    const auto& all = iconPaths();
-    auto it = all.find(name.toStdString());
-    if (it == all.end()) return nullptr;
+    if (auto it = cache.find(name); it != cache.end()) {
+        filled = it->second.second;
+        return &it->second.first;
+    }
     juce::Path p;
-    for (const char* d : it->second) p.addPath(juce::Drawable::parseSVGPath(d));
-    return &(cache[name] = p);
+    filled = false;
+    if (name.startsWith("t:") || name.startsWith("tf:")) {
+        filled = name.startsWith("tf:");
+        std::vector<std::string> paths;
+        {
+            std::lock_guard<std::mutex> pl(packLock);
+            const PackPaths& m = filled ? packF : packO;
+            auto it = m.find(name.fromFirstOccurrenceOf(":", false, false).toStdString());
+            if (it == m.end()) return nullptr;
+            paths = it->second;
+        }
+        for (auto& d : paths) p.addPath(juce::Drawable::parseSVGPath(juce::String::fromUTF8(d.c_str())));
+    } else {
+        const auto& all = iconPaths();
+        auto it = all.find(name.toStdString());
+        if (it == all.end()) return nullptr;
+        for (const char* d : it->second) p.addPath(juce::Drawable::parseSVGPath(d));
+    }
+    auto& slot = cache[name] = {p, filled};
+    return &slot.first;
 }
 
 void drawIcon(juce::Graphics& g, const juce::String& name, juce::Rectangle<float> box, juce::Colour c) {
-    const juce::Path* p = iconPath(name);
+    bool filled = false;
+    const juce::Path* p = iconPath(name, filled);
     if (!p || box.isEmpty()) return;
     const float s = std::min(box.getWidth(), box.getHeight()) / 24.0f;
     const auto t = juce::AffineTransform::scale(s).translated(box.getCentreX() - 12 * s, box.getCentreY() - 12 * s);
     g.setColour(c);
-    g.strokePath(*p, juce::PathStrokeType(2.0f * s, juce::PathStrokeType::curved, juce::PathStrokeType::rounded), t);
+    if (filled) g.fillPath(*p, t);
+    else g.strokePath(*p, juce::PathStrokeType(2.0f * s, juce::PathStrokeType::curved, juce::PathStrokeType::rounded), t);
 }
 
 juce::Colour accent(const Look& l) { return l.color.isTransparent() ? kTeal : l.color; }
@@ -82,7 +106,39 @@ void fittedText(juce::Graphics& g, const juce::String& s, juce::Rectangle<float>
 
 juce::String Look::signature() const {
     return title + "|" + value + "|" + icon + "|" + color.toString() + "|" + juce::String(int(state)) + "|"
-           + juce::String(level < 0 ? -1 : int(level * 40)) + "|" + imageId + "|" + (hideTitle ? "h" : "") + (empty ? "e" : "");
+           + juce::String(level < 0 ? -1 : int(level * 40)) + "|" + imageId + "|" + (hideTitle ? "h" : "") + (empty ? "e" : "") + "|"
+           + juce::String(titlePos) + juce::String(titleScale, 2) + titleColour.toString();
+}
+
+void setIconPack(const juce::String& js) {
+    // The file is "export default {...};": the JSON between the first "{" and the last "}".
+    const int a = js.indexOfChar('{'), b = js.lastIndexOfChar('}');
+    PackPaths o, f;
+    {
+        const juce::var v = a >= 0 && b > a ? juce::JSON::parse(js.substring(a, b + 1)) : juce::var();
+        auto fill = [](const juce::var& set, PackPaths& out) {
+            if (auto* obj = set.getDynamicObject())
+                for (auto& [k, paths] : obj->getProperties())
+                    if (auto* arr = paths.getArray()) {
+                        auto& slot = out[k.toString().toStdString()];
+                        for (auto& d : *arr) slot.push_back(d.toString().toStdString());
+                    }
+        };
+        fill(v["o"], o);
+        fill(v["f"], f);
+    }
+    std::lock_guard<std::mutex> l(packLock);
+    packO = std::move(o);
+    packF = std::move(f);
+}
+
+bool iconKnown(const juce::String& name) {
+    if (name.startsWith("t:") || name.startsWith("tf:")) {
+        std::lock_guard<std::mutex> l(packLock);
+        const PackPaths& m = name.startsWith("tf:") ? packF : packO;
+        return m.count(name.fromFirstOccurrenceOf(":", false, false).toStdString()) > 0;
+    }
+    return iconPaths().count(name.toStdString()) > 0;
 }
 
 juce::Image drawKey(const Look& l, int w, int h) {
@@ -96,6 +152,9 @@ juce::Image drawKey(const Look& l, int w, int h) {
 
     const bool hasTitle = l.title.isNotEmpty() && !l.hideTitle;
     const juce::Colour ink = l.state == Look::Dim ? kText.withAlpha(0.45f) : kText;
+    const juce::Colour titleInk = l.titleColour.isTransparent() ? ink : l.titleColour;
+    // Title at the top or middle moves the icon out of its way.
+    const bool titleTop = hasTitle && l.titlePos == 0, titleMid = hasTitle && l.titlePos == 1;
     if (l.image.isValid()) {
         g.drawImage(l.image, r, juce::RectanglePlacement::centred | juce::RectanglePlacement::fillDestination);
         if (hasTitle) {
@@ -107,13 +166,18 @@ juce::Image drawKey(const Look& l, int w, int h) {
         drawIcon(g, l.icon, {r.getCentreX() - s * 0.16f, r.getY() + s * 0.10f, s * 0.32f, s * 0.32f}, ink);
         fittedText(g, l.value, {r.getX() + s * 0.06f, r.getY() + s * 0.44f, r.getWidth() - s * 0.12f, s * 0.22f}, s * 0.19f, true,
                    l.state == Look::Normal ? accent(l).brighter(0.4f) : ink);
-    } else {
+    } else if (!titleMid) {
         const float is = hasTitle ? s * 0.44f : s * 0.56f;
-        const float cy = hasTitle ? r.getY() + s * 0.40f : r.getCentreY();
+        const float cy = !hasTitle ? r.getCentreY() : titleTop ? r.getY() + s * 0.60f : r.getY() + s * 0.40f;
         drawIcon(g, l.icon, {r.getCentreX() - is / 2, cy - is / 2, is, is}, ink);
+    } else {
+        drawIcon(g, l.icon, {r.getCentreX() - s * 0.3f, r.getCentreY() - s * 0.3f, s * 0.6f, s * 0.6f}, ink.withAlpha(0.25f));
     }
-    if (hasTitle)
-        fittedText(g, l.title, {r.getX() + s * 0.05f, r.getBottom() - s * 0.31f, r.getWidth() - s * 0.10f, s * 0.24f}, s * 0.165f, true, ink);
+    if (hasTitle) {
+        const float th = s * 0.24f * l.titleScale, fh = s * 0.165f * l.titleScale;
+        const float y = l.titlePos == 0 ? r.getY() + s * 0.07f : l.titlePos == 1 ? r.getCentreY() - th : r.getBottom() - s * 0.07f - th;
+        fittedText(g, l.title, {r.getX() + s * 0.05f, y, r.getWidth() - s * 0.10f, l.titlePos == 1 ? th * 2 : th}, fh, true, titleInk, l.titlePos == 1 ? 2 : 1);
+    }
     if (l.level >= 0) {
         const float bh = std::max(2.0f, s * 0.05f);
         g.setColour(juce::Colours::white.withAlpha(0.12f));

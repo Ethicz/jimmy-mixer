@@ -3,6 +3,7 @@
 
 #include "../win/Hid.h"
 #include "../win/SysInput.h"
+#include "DeckMacro.h"
 
 #include <algorithm>
 #include <chrono>
@@ -58,7 +59,12 @@ String fmtDb(double db) {
 }
 float levelOf(double db) { return float(juce::jlimit(0.0, 1.0, (db + 60.0) / 66.0)); }
 
-const juce::StringArray kKeyTypes{"mute", "vol", "setvol", "voice", "preset", "fx", "switch", "page", "folder", "back", "hotkey", "text", "open", "media", "multi", "timer", "bright"};
+const juce::StringArray kKeyTypes{"mute", "vol", "setvol", "voice", "preset", "fx", "switch", "page", "folder", "back", "hotkey", "text", "open", "media", "multi",
+                                  "timer", "bright", "switch2", "random", "macro", "close", "sound", "soundstop", "http", "clock", "stat", "counter",
+                                  "stopwatch", "power", "outdev", "layout", "sleep"};
+const juce::StringArray kSoundExts{"wav", "mp3", "ogg", "flac", "aif", "aiff"};
+/** Actions that are fine inside a multi-action, random action or two-state key. */
+bool stepOk(const String& t) { return t.isNotEmpty() && t != "page" && t != "folder" && t != "back" && t != "timer" && t != "multi" && t != "random" && t != "switch2" && t != "layout"; }
 const juce::StringArray kMedia{"playpause", "next", "previous", "stop", "volup", "voldown", "mute"};
 
 // ---------------------------------------------------------------------------------------------- real HID
@@ -120,6 +126,9 @@ struct DeckManager::Conn {
     String profile, page;
     std::vector<String> stack;
     std::map<int, String> sigs;
+    String autoFrom;          // the page to go back to when the app that switched us leaves the front
+    bool asleep = false;      // screens off (the sleep key or idle time); any press wakes it
+    juce::int64 lastInput = 0;
     // Ulanzi takes whole bundles only; the zip is built on this deck's own thread (it can take a few tries)
     std::vector<Bytes> pngs;
     bool bundleDirty = false;
@@ -385,26 +394,66 @@ var DeckManager::cleanAction(const var& a, int depth) const {
     else if (t == "text") { put(o, "text", str(a["text"], 500)); put(o, "enter", bool(a["enter"])); }
     else if (t == "open") {
         const String target = str(a["target"], 1000);
-        put(o, "target", win::isWebAddress(target) || juce::File::isAbsolutePath(target) ? target : String());
+        put(o, "target", win::isWebAddress(target) || win::isAppLink(target) || win::isProgramName(target) || juce::File::isAbsolutePath(target.unquoted()) ? target : String());
     } else if (t == "media") put(o, "key", kMedia.contains(a["key"].toString()) ? a["key"].toString() : String("playpause"));
     else if (t == "timer") put(o, "sec", juce::jlimit(1, 24 * 3600, a["sec"].isVoid() ? 300 : int(a["sec"])));
     else if (t == "bright") put(o, "step", juce::jlimit(-100, 100, a["step"].isVoid() ? 10 : int(a["step"])));
-    else if (t == "multi") {
-        if (depth > 0) return {}; // no multi-actions inside multi-actions
+    else if (t == "multi" || t == "random") {
+        if (depth > 1) return {};
         juce::Array<var> steps;
         if (auto* s = a["steps"].getArray())
             for (auto& st : *s) {
                 if (steps.size() >= 30) break;
-                const var inner = cleanAction(st["a"], depth + 1);
-                const String it = inner["t"].toString();
-                if (inner.isVoid() || it == "page" || it == "folder" || it == "back" || it == "timer") continue;
+                const var inner = cleanAction(st["a"], 2);
+                if (inner.isVoid() || !stepOk(inner["t"].toString())) continue;
                 var step = obj();
                 put(step, "a", inner);
-                put(step, "wait", juce::jlimit(0, 10000, int(st["wait"])));
+                if (t == "multi") put(step, "wait", juce::jlimit(0, 10000, int(st["wait"])));
                 steps.add(step);
             }
         put(o, "steps", steps);
-    }
+    } else if (t == "switch2") { // two-state key: each press runs the next one
+        if (depth > 0) return {};
+        for (const char* k : {"a1", "a2"}) {
+            const var inner = cleanAction(a[k], 1);
+            if (!inner.isVoid() && (stepOk(inner["t"].toString()) || inner["t"].toString() == "multi")) put(o, k, inner);
+        }
+    } else if (t == "macro") {
+        put(o, "script", str(a["script"], 5000));
+        put(o, "enter", a["enter"].isVoid() ? true : bool(a["enter"]));
+        put(o, "delay", juce::jlimit(0, 500, int(a["delay"])));
+    } else if (t == "close") {
+        const String exe = a["exe"].toString().trim().toLowerCase();
+        put(o, "exe", win::isProgramName(exe) && exe.endsWith(".exe") ? exe : String());
+    } else if (t == "sound") {
+        const String file = a["file"].toString();
+        const bool okFile = file.length() > 17 && file.substring(0, 16).containsOnly("0123456789abcdef") && file[16] == '.' && kSoundExts.contains(file.substring(17));
+        put(o, "file", okFile ? file : String());
+        put(o, "name", str(a["name"], 60));
+        put(o, "db", juce::jlimit(-40.0, 12.0, double(a["db"])));
+        const String mx = a["mix"].toString();
+        put(o, "mix", mx == "both" || mx == "monitor" || mx == "stream" || isId(mx) ? mx : String("both"));
+        const String mode = a["mode"].toString();
+        put(o, "mode", mode == "toggle" || mode == "hold" || mode == "loop" ? mode : String("play"));
+    } else if (t == "http") {
+        const String m = a["method"].toString().toUpperCase();
+        put(o, "method", m == "POST" || m == "PUT" ? m : String("GET"));
+        const String url = str(a["url"], 2000);
+        put(o, "url", win::isWebAddress(url) ? url : String());
+        put(o, "body", str(a["body"], 4000));
+        const String ty = a["type"].toString();
+        put(o, "type", ty == "form" || ty == "text" ? ty : String("json"));
+    } else if (t == "clock") {
+        put(o, "fmt", a["fmt"].toString() == "12" ? String("12") : String("24"));
+        put(o, "date", bool(a["date"]));
+    } else if (t == "stat") put(o, "what", a["what"].toString() == "ram" ? String("ram") : String("cpu"));
+    else if (t == "counter") put(o, "step", juce::jlimit(-100, 100, a["step"].isVoid() ? 1 : int(a["step"])));
+    else if (t == "power") put(o, "what", a["what"].toString() == "screens" ? String("screens") : String("lock"));
+    else if (t == "outdev") {
+        const String id = a["id"].toString();
+        put(o, "id", id.length() <= 200 && !id.containsAnyOf("\r\n\"<>") ? id : String());
+        put(o, "name", str(a["name"], 80));
+    } else if (t == "layout") put(o, "id", isId(a["id"].toString()) ? a["id"].toString() : String());
     return o;
 }
 
@@ -417,12 +466,24 @@ var DeckManager::cleanKey(const var& k, bool dial) const {
         const var p = cleanAction(k["p"], 0);
         if (!p.isVoid()) put(o, "p", p);
     }
-    const String title = str(k["title"], 40), icon = k["icon"].toString(), colour = k["color"].toString(), img = k["img"].toString();
-    if (title.isNotEmpty()) put(o, "title", title);
-    if (iconPaths().count(icon.toStdString())) put(o, "icon", icon);
-    if (!parseColour(colour).isTransparent()) put(o, "color", colour);
-    if (img.length() == 16 && img.containsOnly("0123456789abcdef")) put(o, "img", img);
+    if (!dial) {
+        const var h = cleanAction(k["h"], 0); // long press
+        if (!h.isVoid()) put(o, "h", h);
+    }
+    auto look = [&](const char* tk, const char* ik, const char* ck, const char* gk) {
+        const String title = str(k[tk], 40), icon = k[ik].toString(), colour = k[ck].toString(), img = k[gk].toString();
+        if (title.isNotEmpty()) put(o, tk, title);
+        if (iconKnown(icon)) put(o, ik, icon);
+        if (!parseColour(colour).isTransparent()) put(o, ck, colour);
+        if (img.length() == 16 && img.containsOnly("0123456789abcdef")) put(o, gk, img);
+    };
+    look("title", "icon", "color", "img");
+    look("title2", "icon2", "color2", "img2"); // a two-state key's second look
     if (bool(k["hide"])) put(o, "hide", true);
+    const String tpos = k["tpos"].toString(), tsize = k["tsize"].toString();
+    if (tpos == "top" || tpos == "middle") put(o, "tpos", tpos);
+    if (tsize == "s" || tsize == "l") put(o, "tsize", tsize);
+    if (!parseColour(k["tcolor"].toString()).isTransparent()) put(o, "tcolor", k["tcolor"].toString());
     if (o.getDynamicObject()->getProperties().isEmpty()) return {};
     return o;
 }
@@ -480,6 +541,7 @@ void DeckManager::connect(const Found& f) {
     c->profile = profile;
     c->page = pageById(profileById(profile), "")["id"].toString();
     c->pngs.assign(size_t(f.model->screenKeys()), {});
+    c->lastInput = nowMs();
     c->queue(-1, hello(c->m, c->bright));
     refresh(*c, true);
     Conn* raw = c.get();
@@ -522,7 +584,11 @@ String DeckManager::storeImage(const String& dataUrl, String& error) {
         error = "That isn't a picture";
         return {};
     }
-    juce::Image img = juce::ImageFileFormat::loadFrom(raw.getData(), raw.getDataSize());
+    return storeImageData(raw.getData(), raw.getDataSize(), error);
+}
+
+String DeckManager::storeImageData(const void* data, size_t size, String& error) {
+    juce::Image img = size > 0 && size <= 8 * 1024 * 1024 ? juce::ImageFileFormat::loadFrom(data, size) : juce::Image();
     if (!img.isValid() || img.getWidth() > 8000 || img.getHeight() > 8000) {
         error = "That picture couldn't be read";
         return {};
@@ -649,6 +715,48 @@ Look DeckManager::lookFor(const var& key, bool dial, const String& profileId, co
         if (it != timers.end() && it->second.doneAt && nowMs() - it->second.doneAt < 10000) l.state = Look::Alert;
         value = String(left / 60) + ":" + String(left % 60).paddedLeft('0', 2);
     } else if (t == "bright") icon = int(a["step"]) >= 0 ? "brightup" : "sun";
+    else if (t == "switch2") {
+        icon = "repeat";
+        if (toggles[profileId + "/" + pageId + "/" + String(index)] == 1) l.state = Look::On;
+    } else if (t == "random") icon = "sparkles";
+    else if (t == "macro") icon = "keyboard";
+    else if (t == "close") { icon = "x"; title = a["exe"].toString().upToLastOccurrenceOf(".", false, false); }
+    else if (t == "sound") {
+        icon = "music";
+        title = a["name"].toString();
+        const auto it = voices.find(profileId + "/" + pageId + "/" + String(index));
+        if (it != voices.end() && host.soundPlaying && host.soundPlaying(it->second)) l.state = Look::On;
+    } else if (t == "soundstop") { icon = "stop"; title = "Stop sounds"; }
+    else if (t == "http") icon = "bolt";
+    else if (t == "clock") {
+        const auto now = juce::Time::getCurrentTime();
+        value = a["fmt"].toString() == "12" ? now.formatted("%I:%M").trimCharactersAtStart("0") + (now.getHours() < 12 ? " AM" : " PM") : now.formatted("%H:%M");
+        if (bool(a["date"])) title = now.formatted("%a %d %b");
+        icon = "clock";
+    } else if (t == "stat") {
+        const float pct = a["what"].toString() == "ram" ? ram : cpu;
+        icon = a["what"].toString() == "ram" ? "layers" : "cpu";
+        title = a["what"].toString() == "ram" ? "RAM" : "CPU";
+        value = String(juce::roundToInt(pct)) + "%";
+        l.level = pct / 100.0f;
+    } else if (t == "counter") {
+        icon = "hash";
+        value = String(int(state("counters")[juce::Identifier(profileId + "/" + pageId + "/" + String(index))]));
+    } else if (t == "stopwatch") {
+        icon = "stopwatch";
+        const auto it = watches.find(profileId + "/" + pageId + "/" + String(index));
+        juce::int64 ms = 0;
+        if (it != watches.end()) {
+            ms = it->second.total + (it->second.startedAt ? nowMs() - it->second.startedAt : 0);
+            if (it->second.startedAt) l.state = Look::On;
+        }
+        const int sec = int(ms / 1000);
+        value = (sec >= 3600 ? String(sec / 3600) + ":" + String(sec / 60 % 60).paddedLeft('0', 2) : String(sec / 60)) + ":" + String(sec % 60).paddedLeft('0', 2)
+                + (sec < 3600 ? "." + String(int(ms / 100 % 10)) : String());
+    } else if (t == "power") { icon = a["what"].toString() == "screens" ? "moon" : "lock"; title = a["what"].toString() == "screens" ? "Screens off" : "Lock"; }
+    else if (t == "outdev") { icon = "speaker"; title = a["name"].toString(); }
+    else if (t == "layout") { icon = "layers"; title = profileById(a["id"].toString())["name"].toString(); }
+    else if (t == "sleep") { icon = "moon"; title = "Sleep"; }
     else if (key["img"].toString().isEmpty() && key["icon"].toString().isEmpty() && key["title"].toString().isEmpty() && !dial) l.empty = true;
 
     if (dial && t == "vol") {
@@ -672,6 +780,21 @@ Look DeckManager::lookFor(const var& key, bool dial, const String& profileId, co
         l.image = loadImage(l.imageId);
         l.empty = false;
     }
+    // A two-state key in its second state shows its second look, if it has one.
+    if (t == "switch2" && l.state == Look::On) {
+        const bool own = key["title2"].toString().isNotEmpty() || key["icon2"].toString().isNotEmpty() || key["img2"].toString().isNotEmpty() || key["color2"].toString().isNotEmpty();
+        if (own) l.state = Look::Normal;
+        if (key["title2"].toString().isNotEmpty()) l.title = key["title2"].toString();
+        if (key["icon2"].toString().isNotEmpty()) l.icon = key["icon2"].toString();
+        if (!parseColour(key["color2"].toString()).isTransparent()) l.color = parseColour(key["color2"].toString());
+        if (key["img2"].toString().isNotEmpty()) {
+            l.imageId = key["img2"].toString();
+            l.image = loadImage(l.imageId);
+        }
+    }
+    l.titlePos = key["tpos"].toString() == "top" ? 0 : key["tpos"].toString() == "middle" ? 1 : 2;
+    l.titleScale = key["tsize"].toString() == "s" ? 0.8f : key["tsize"].toString() == "l" ? 1.3f : 1.0f;
+    l.titleColour = parseColour(key["tcolor"].toString());
     return l;
 }
 
@@ -824,6 +947,46 @@ void DeckManager::tick() {
             t.doneAt = nowMs();
         }
 
+    // Long presses that have been held long enough.
+    for (auto& [pk, p] : presses) {
+        if (p.fired || nowMs() - p.at < 500) continue;
+        p.fired = true;
+        const String connKey = pk.upToFirstOccurrenceOf("|", false, false), tk = pk.fromFirstOccurrenceOf("|", false, false);
+        const String prof = tk.upToFirstOccurrenceOf("/", false, false), pg = tk.fromFirstOccurrenceOf("/", false, false).upToLastOccurrenceOf("/", false, false);
+        const var key = pageById(profileById(prof), pg)["keys"][juce::Identifier(tk.fromLastOccurrenceOf("/", false, false))];
+        Conn* conn = nullptr;
+        for (auto& c : conns)
+            if (c->f.key == connKey) conn = c.get();
+        if (key["h"].isObject()) {
+            String page = conn ? conn->page : pg;
+            std::vector<String> none;
+            runAction(key["h"], true, true, 0, conn, prof, conn ? conn->page : page, conn ? conn->stack : none, tk + "^");
+        } else if (key["a"]["t"].toString() == "counter") { // long press resets
+            state("counters").getDynamicObject()->setProperty(tk, 0);
+            stateDirty = true;
+        } else if (key["a"]["t"].toString() == "stopwatch") watches.erase(tk);
+    }
+
+    // Once a second: meters for CPU / memory keys, idle sleep, settings worth keeping.
+    if (frame % 30 == 0) {
+        if (host.stat) {
+            cpu = host.stat("cpu");
+            ram = host.stat("ram");
+        }
+        for (auto& c : conns) {
+            const int mins = int(devices()[juce::Identifier(c->f.key)]["sleep"]);
+            if (mins > 0 && !c->asleep && nowMs() - c->lastInput > juce::int64(mins) * 60000) {
+                c->asleep = true;
+                c->queue(3000, brightness(c->m, 0));
+            }
+        }
+        if (stateDirty && frame % 150 == 0) {
+            stateDirty = false;
+            save();
+        }
+    }
+    if (frame % 15 == 0) smartPages();
+
     // Live state, ten times a second.
     if (frame % 3 == 0) {
         mixer = host.state ? host.state() : var();
@@ -833,6 +996,96 @@ void DeckManager::tick() {
 }
 
 // ---------------------------------------------------------------------------------------------- actions
+var& DeckManager::state(const char* bag) {
+    if (!cfg["state"].isObject()) put(cfg, "state", obj());
+    auto* st = cfg["state"].getDynamicObject();
+    if (!st->getProperty(bag).isObject()) st->setProperty(bag, obj());
+    return *st->getProperties().getVarPointer(bag);
+}
+
+String DeckManager::soundFile(const String& id) const {
+    if (id.length() < 18 || id.containsAnyOf("/\\:")) return {};
+    return dir.getChildFile("deck-sounds").getChildFile(id).getFullPathName();
+}
+
+/** A copy of the sound kept with the deck settings, so the key still works if the original moves. */
+String DeckManager::storeSound(const String& path, String& error) {
+    const juce::File src(path);
+    if (!src.existsAsFile() || !kSoundExts.contains(src.getFileExtension().substring(1).toLowerCase())) {
+        error = "Pick a WAV, MP3, OGG, FLAC or AIFF file";
+        return {};
+    }
+    if (src.getSize() > 50 * 1024 * 1024) {
+        error = "That sound is over 50 MB";
+        return {};
+    }
+    juce::MemoryBlock data;
+    if (!src.loadFileAsData(data)) {
+        error = "That file couldn't be read";
+        return {};
+    }
+    uint64_t h = 1469598103934665603ull;
+    for (size_t i = 0; i < data.getSize(); ++i) h = (h ^ static_cast<const uint8_t*>(data.getData())[i]) * 1099511628211ull;
+    const String id = String::toHexString(juce::int64(h)).paddedLeft('0', 16).substring(0, 16) + "." + src.getFileExtension().substring(1).toLowerCase();
+    const juce::File folder = dir.getChildFile("deck-sounds");
+    folder.createDirectory();
+    if (!folder.getChildFile(id).existsAsFile()) folder.getChildFile(id).replaceWithData(data.getData(), data.getSize());
+    return id;
+}
+
+/** Runs a macro's steps on the message thread, each after the waits before it. */
+void DeckManager::runMacro(const String& script, bool newlineEnter, int delayMs) {
+    const auto steps = parseMacro(script, newlineEnter);
+    std::weak_ptr<std::atomic<bool>> weak = alive;
+    int at = 0;
+    for (auto& st : steps) {
+        if (st.kind == MacroStep::Pause) {
+            at += st.ms;
+            continue;
+        }
+        auto fire = [this, weak, st] {
+            auto ok = weak.lock();
+            if (!ok || !*ok) return;
+            switch (st.kind) {
+                case MacroStep::Text: if (host.type) host.type(st.text); break;
+                case MacroStep::Chord: if (host.keys) host.keys(st.vks, true, true); break;
+                case MacroStep::Down: if (host.keys) host.keys(st.vks, true, false); break;
+                case MacroStep::Up: if (host.keys) host.keys(st.vks, false, true); break;
+                case MacroStep::Mouse: if (host.mouse) host.mouse(st.text, st.x, st.y); break;
+                case MacroStep::Pause: break;
+            }
+        };
+        if (at == 0) fire();
+        else juce::Timer::callAfterDelay(at, fire);
+        at += delayMs;
+    }
+}
+
+/** Pages set to follow an app: show them while that app is in front, then go back. */
+void DeckManager::smartPages() {
+    if (!host.foreground) return;
+    const String fg = host.foreground();
+    if (fg == lastFg || fg.isEmpty() || fg == "jimmymixer.exe") return; // editing in Jimmy Mixer doesn't count
+    lastFg = fg;
+    for (auto& c : conns) {
+        String match;
+        if (auto* pages = profileById(c->profile)["pages"].getArray())
+            for (auto& p : *pages)
+                if (p["app"].toString().equalsIgnoreCase(fg)) match = p["id"].toString();
+        if (match.isNotEmpty() && match != c->page) {
+            if (c->autoFrom.isEmpty()) c->autoFrom = c->page;
+            c->page = match;
+            c->stack.clear();
+            refresh(*c, false);
+        } else if (match.isEmpty() && c->autoFrom.isNotEmpty()) {
+            c->page = c->autoFrom;
+            c->autoFrom = {};
+            c->stack.clear();
+            refresh(*c, false);
+        }
+    }
+}
+
 void DeckManager::navigate(const String& profileId, String& pageId, std::vector<String>& stack, const String& to) {
     const var profile = profileById(profileId);
     auto* pages = profile["pages"].getArray();
@@ -935,6 +1188,57 @@ void DeckManager::runAction(const var& a, bool down, bool up, int turn, Conn* c,
         put(devices()[juce::Identifier(c->f.key)], "brightness", to);
         c->queue(3000, brightness(c->m, to));
         save();
+    } else if (t == "switch2" && down) {
+        int& st = toggles[timerKey];
+        const var inner = a[st == 0 ? "a1" : "a2"];
+        st = 1 - st;
+        runAction(inner, true, true, 0, c, profileId, pageId, stack, timerKey + "~");
+    } else if (t == "random" && down) {
+        if (auto* steps = a["steps"].getArray(); steps && !steps->isEmpty()) {
+            const var inner = (*steps)[juce::Random::getSystemRandom().nextInt(steps->size())]["a"];
+            runAction(inner, true, true, 0, c, profileId, pageId, stack, timerKey + "~");
+        }
+    } else if (t == "macro" && down) runMacro(a["script"].toString(), bool(a["enter"]), int(a["delay"]));
+    else if (t == "close" && down) { if (host.system) host.system("close", a["exe"].toString()); }
+    else if (t == "sound") {
+        const String mode = a["mode"].toString();
+        const juce::File file(soundFile(a["file"].toString()));
+        auto it = voices.find(timerKey);
+        const bool playing = it != voices.end() && host.soundPlaying && host.soundPlaying(it->second);
+        auto play = [&](bool loop) {
+            if (host.playSound && file.existsAsFile()) voices[timerKey] = host.playSound(file, float(double(a["db"])), a["mix"].toString(), loop);
+        };
+        auto stop = [&] { if (it != voices.end() && host.stopSound) host.stopSound(it->second); };
+        if (mode == "hold") { if (down) play(false); if (up) stop(); }
+        else if (mode == "toggle" || mode == "loop") { if (down) { if (playing) stop(); else play(mode == "loop"); } }
+        else if (down) play(false);
+    } else if (t == "soundstop" && down) { if (host.stopAllSounds) host.stopAllSounds(); }
+    else if (t == "http" && down) { if (host.http && a["url"].toString().isNotEmpty()) host.http(a["method"].toString(), a["url"].toString(), a["body"].toString(), a["type"].toString()); }
+    else if (t == "counter" && down) {
+        auto* cs = state("counters").getDynamicObject();
+        cs->setProperty(timerKey, int(cs->getProperty(timerKey)) + int(a["step"]));
+        stateDirty = true;
+    } else if (t == "stopwatch" && down) {
+        auto& w = watches[timerKey];
+        if (w.startedAt) { w.total += nowMs() - w.startedAt; w.startedAt = 0; }
+        else w.startedAt = nowMs();
+    } else if (t == "power" && down) { if (host.system) host.system(a["what"].toString(), {}); }
+    else if (t == "outdev" && down) { if (host.system && a["id"].toString().isNotEmpty()) host.system("outdev", a["id"].toString()); }
+    else if (t == "layout" && down && c) {
+        const var p = profileById(a["id"].toString());
+        if (p.isObject() && p["model"].toString() == c->m.id && p["id"].toString() != c->profile) {
+            const String id = p["id"].toString();
+            put(devices()[juce::Identifier(c->f.key)], "profile", id);
+            save();
+            c->profile = id;
+            pageId = pageById(p, "")["id"].toString();
+            stack.clear();
+            c->autoFrom = {};
+            refresh(*c, true);
+        }
+    } else if (t == "sleep" && down && c) {
+        c->asleep = true;
+        c->queue(3000, brightness(c->m, 0));
     } else if (t == "multi" && down) {
         // Each step after its wait; runs on the message thread, and stops if Jimmy Mixer is closing.
         int at = 0;
@@ -957,6 +1261,16 @@ void DeckManager::runAction(const var& a, bool down, bool up, int turn, Conn* c,
 }
 
 void DeckManager::handle(Conn* c, const String& profileId, String& pageId, std::vector<String>& stack, const Event& e) {
+    if (c) {
+        c->lastInput = nowMs();
+        if (c->asleep) { // the first touch only wakes it
+            if (e.kind == Event::KeyDown || e.kind == Event::DialDown || e.kind == Event::Tap) {
+                c->asleep = false;
+                c->queue(3000, brightness(c->m, c->bright));
+            }
+            return;
+        }
+    }
     const var profile = profileById(profileId);
     const var page = pageById(profile, pageId);
     if (page["id"].toString() != pageId) pageId = page["id"].toString();
@@ -982,8 +1296,20 @@ void DeckManager::handle(Conn* c, const String& profileId, String& pageId, std::
                 break;
             }
             const var key = page["keys"][juce::Identifier(String(e.index))];
-            runAction(key["a"], e.kind == Event::KeyDown, e.kind == Event::KeyUp, 0, c, profileId, pageId, stack,
-                      profileId + "/" + page["id"].toString() + "/" + String(e.index));
+            const String tk = profileId + "/" + page["id"].toString() + "/" + String(e.index);
+            const String t = key["a"]["t"].toString();
+            // Keys with a long press: a short press runs on release, holding 0.5 s runs the long one (in tick).
+            if (key["h"].isObject() || t == "counter" || t == "stopwatch") {
+                const String pk = (c ? c->f.key : String("ui")) + "|" + tk;
+                if (e.kind == Event::KeyDown) presses[pk] = {nowMs(), false};
+                else if (auto it = presses.find(pk); it != presses.end()) {
+                    const bool fired = it->second.fired;
+                    presses.erase(it);
+                    if (!fired) runAction(key["a"], true, true, 0, c, profileId, pageId, stack, tk);
+                }
+                break;
+            }
+            runAction(key["a"], e.kind == Event::KeyDown, e.kind == Event::KeyUp, 0, c, profileId, pageId, stack, tk);
             break;
         }
         case Event::DialTurn: {
@@ -1034,10 +1360,13 @@ var DeckManager::view() {
         put(o, "name", String(m->name));
         put(o, "present", present);
         put(o, "connected", std::any_of(conns.begin(), conns.end(), [&](auto& c) { return c->f.key == key; }));
+        for (auto& c : conns)
+            if (c->f.key == key) put(o, "page", c->page); // what the deck is showing right now
         put(o, "on", bool(d["on"]));
         if (openFailed.count(key)) put(o, "error", "Couldn't open it. Another app may be using it.");
         put(o, "profile", d["profile"]);
         put(o, "brightness", brightnessOf(key));
+        put(o, "sleep", int(d["sleep"]));
         devs.add(o);
     };
     for (auto& f : seen) addDev(f.key, true);
@@ -1116,6 +1445,7 @@ var DeckManager::command(const String& cmd, const var& r) {
                     refresh(*c, true);
                 }
         }
+        if (r.hasProperty("sleep")) put(d, "sleep", juce::jlimit(0, 240, int(r["sleep"])));
         if (r.hasProperty("on")) {
             put(d, "on", bool(r["on"]));
             save();
@@ -1135,12 +1465,59 @@ var DeckManager::command(const String& cmd, const var& r) {
     if (cmd == "deck.pick") { // the Open action's "Browse": a native file dialog, the path comes back as an event
         if (!host.pickFile) return failv("Not available");
         std::weak_ptr<std::atomic<bool>> weak = alive;
-        host.pickFile([this, weak](juce::String path) {
+        host.pickFile("*", [this, weak](juce::String path) {
             auto ok = weak.lock();
             if (!ok || !*ok || !host.emit) return;
             var o = obj();
             put(o, "path", path);
             host.emit("deck.picked", o);
+        });
+        return okv();
+    }
+    if (cmd == "deck.sound") { // the Sound action's "Pick": a native file dialog; the file is copied in, the key gets the copy
+        if (!host.pickFile) return failv("Not available");
+        std::weak_ptr<std::atomic<bool>> weak = alive;
+        host.pickFile("*.wav;*.mp3;*.ogg;*.flac;*.aif;*.aiff", [this, weak](juce::String path) {
+            auto ok = weak.lock();
+            if (!ok || !*ok || !host.emit) return;
+            String err;
+            const String id = storeSound(path, err);
+            var o = obj();
+            put(o, "file", id);
+            put(o, "name", juce::File(path).getFileNameWithoutExtension().substring(0, 60));
+            put(o, "error", err);
+            host.emit("deck.sound", o);
+        });
+        return okv();
+    }
+    if (cmd == "deck.import.list") { // Stream Deck profiles in the Stream Deck app's folder
+        var o = obj();
+        put(o, "profiles", installedProfiles());
+        return okv(o);
+    }
+    if (cmd == "deck.import") {
+        const String from = r["from"].toString(), model = findModel(r["model"].toString()) ? r["model"].toString() : String();
+        if (from == "installed") {
+            const String id = r["id"].toString();
+            const String sub = id.upToFirstOccurrenceOf("/", false, false), name = id.fromFirstOccurrenceOf("/", false, false);
+            if ((sub != "ProfilesV3" && sub != "ProfilesV2") || !name.endsWith(".sdProfile") || !name.dropLastCharacters(10).containsOnly("ABCDEFabcdef0123456789-"))
+                return failv("Unknown profile");
+            const juce::File folder = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Elgato").getChildFile("StreamDeck").getChildFile(sub).getChildFile(name);
+            Files files;
+            String err;
+            if (!readProfileFolder(folder, files, err)) return failv(err);
+            return finishImport(files, model);
+        }
+        // A .streamDeckProfile file: picked in a native dialog, read on the message thread when it comes back.
+        if (!host.pickFile) return failv("Not available");
+        std::weak_ptr<std::atomic<bool>> weak = alive;
+        host.pickFile("*.streamDeckProfile;*.zip", [this, weak, model](juce::String path) {
+            auto ok = weak.lock();
+            if (!ok || !*ok) return;
+            Files files;
+            String err;
+            const var res = readProfileZip(juce::File(path), files, err) ? finishImport(files, model) : failv(err);
+            if (host.emit) host.emit("deck.imported", res);
         });
         return okv();
     }
@@ -1258,6 +1635,14 @@ var DeckManager::command(const String& cmd, const var& r) {
                 c->stack.clear();
             }
         changed(true);
+        return okv();
+    }
+    if (cmd == "deck.page.app") { // show this page while an app is in front ("" = never)
+        const String exe = r["app"].toString().trim().toLowerCase();
+        if (exe.isNotEmpty() && !(win::isProgramName(exe) && exe.endsWith(".exe"))) return failv("Type the app's .exe name, like obs64.exe");
+        put(page, "app", exe);
+        lastFg = {}; // check again now
+        changed(false);
         return okv();
     }
     if (cmd == "deck.page.move") { // reorder top-level pages

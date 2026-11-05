@@ -82,7 +82,7 @@ endif()
 juce_add_binary_data(JimmyMixerUi
   HEADER_NAME BinaryData.h
   NAMESPACE BinaryData
-  SOURCES engine/ui/index.html engine/ui/app.js engine/ui/app.css engine/ui/fluent.js engine/ui/icons.js engine/ui/dsp.js engine/ui/fxui.js engine/ui/controls.js engine/ui/voice.js engine/ui/deck.js)
+  SOURCES engine/ui/index.html engine/ui/app.js engine/ui/app.css engine/ui/fluent.js engine/ui/icons.js engine/ui/dsp.js engine/ui/fxui.js engine/ui/controls.js engine/ui/voice.js engine/ui/deck.js engine/ui/iconpack.js)
 
 # ---- the app --------------------------------------------------------------------------------
 juce_add_gui_app(JimmyMixer
@@ -97,7 +97,7 @@ juce_generate_juce_header(JimmyMixer)
 set_target_properties(JimmyMixer PROPERTIES OUTPUT_NAME JimmyMixer)
 
 # Stream controllers (Stream Deck, Ulanzi, Ajazz/Mirabox): own protocol code, used by the app and the tests.
-set(JM_DECK_SOURCES engine/src/deck/DeckProtocol.cpp engine/src/deck/DeckRender.cpp engine/src/deck/Deck.cpp
+set(JM_DECK_SOURCES engine/src/deck/DeckProtocol.cpp engine/src/deck/DeckRender.cpp engine/src/deck/Deck.cpp engine/src/deck/DeckMacro.cpp engine/src/deck/DeckImport.cpp
   engine/src/win/Hid.cpp engine/src/win/SysInput.cpp)
 
 target_sources(JimmyMixer PRIVATE
@@ -140,6 +140,7 @@ target_compile_definitions(JimmyMixer PRIVATE
   JUCE_WEB_BROWSER=1
   JUCE_USE_WIN_WEBVIEW2_WITH_STATIC_LINKING=1
   JUCE_USE_CURL=0
+  JUCE_USE_MP3AUDIOFORMAT=1
   JUCE_PLUGINHOST_VST3=1
   JUCE_PLUGINHOST_VST=0
   JUCE_PLUGINHOST_LADSPA=0
@@ -176,11 +177,12 @@ if(NOT WIN32 AND JM_TESTS)
     engine/src/PluginHost.cpp engine/src/Sandbox.cpp engine/src/fx/Builtins.cpp engine/src/fx/Voice.cpp engine/src/fx/Vocal.cpp engine/src/ipc/Shm.cpp engine/src/Engine.cpp
     engine/src/win/WinAudioStub.cpp engine/src/win/PipeServer.cpp engine/src/win/Cable.cpp engine/src/win/DuoHid.cpp engine/src/ControlInputs.cpp ${JM_DECK_SOURCES})
   target_include_directories(EngineTest PRIVATE engine/src)
+  target_compile_definitions(EngineTest PRIVATE "JM_SOURCE_DIR=\"${CMAKE_SOURCE_DIR}\"")
   if(JM_WITH_RNNOISE)
     target_link_libraries(EngineTest PRIVATE jm_rnnoise)
     target_compile_definitions(EngineTest PRIVATE JM_HAVE_RNNOISE=1)
   endif()
-  target_compile_definitions(EngineTest PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_LV2=0 JUCE_PLUGINHOST_LADSPA=0)
+  target_compile_definitions(EngineTest PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=1 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_LV2=0 JUCE_PLUGINHOST_LADSPA=0)
   target_link_libraries(EngineTest PRIVATE juce::juce_gui_extra juce::juce_audio_processors juce::juce_audio_utils PUBLIC juce::juce_recommended_config_flags)
 
   # A tiny VST3 effect so the test can exercise real plugin hosting.

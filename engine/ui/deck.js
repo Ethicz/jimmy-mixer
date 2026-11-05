@@ -3,21 +3,31 @@
 // Rule for this file: text from the engine is only ever set with textContent, never parsed as HTML.
 import { ICON_PATHS } from "./icons.js";
 
+const SVGNS = "http://www.w3.org/2000/svg";
+
 // ---------------------------------------------------------------------------------------------- catalog
 const ACTIONS = [
   { group: "Mixer", items: [["mute", "Mute", "muted"], ["vol", "Volume", "speaker"], ["setvol", "Set volume", "sliders"], ["fx", "Effects on/off", "fx"],
-    ["voice", "Voice FX", "masks"], ["preset", "Preset", "save"], ["switch", "Headphones / speakers", "headphones"]] },
-  { group: "Pages", items: [["page", "Change page", "next"], ["folder", "Folder", "folder"]] },
-  { group: "Computer", items: [["hotkey", "Hotkey", "keyboard"], ["text", "Type text", "text"], ["open", "Open", "rocket"], ["media", "Media", "playpause"]] },
-  { group: "More", items: [["multi", "Multi-action", "multi"], ["timer", "Timer", "stopwatch"], ["bright", "Deck brightness", "sun"]] },
+    ["voice", "Voice FX", "masks"], ["preset", "Preset", "save"], ["switch", "Headphones / speakers", "headphones"], ["outdev", "Windows output", "output"]] },
+  { group: "Sound", items: [["sound", "Play sound", "music"], ["soundstop", "Stop sounds", "stop"]] },
+  { group: "Computer", items: [["hotkey", "Hotkey", "keyboard"], ["macro", "Macro", "command"], ["text", "Type text", "text"], ["open", "Open", "rocket"],
+    ["close", "Close app", "x"], ["media", "Media", "playpause"], ["http", "Web request", "bolt"], ["power", "Lock / screens off", "lock"]] },
+  { group: "Show", items: [["clock", "Clock", "clock"], ["stat", "CPU / RAM", "cpu"], ["counter", "Counter", "hash"], ["stopwatch", "Stopwatch", "stopwatch"], ["timer", "Timer", "hourglass"]] },
+  { group: "Pages", items: [["page", "Change page", "next"], ["folder", "Folder", "folder"], ["layout", "Switch layout", "layers"]] },
+  { group: "More", items: [["multi", "Multi-action", "multi"], ["switch2", "Two-state", "repeat"], ["random", "Random", "sparkles"], ["bright", "Deck brightness", "sun"], ["sleep", "Deck sleep", "moon"]] },
 ];
 const ACTION = Object.fromEntries(ACTIONS.flatMap((g) => g.items.map(([id, name, ic]) => [id, { name, ic }])));
 const DIAL_TURN = ["vol", "bright", "page"];
-const STEP_TYPES = ["mute", "vol", "setvol", "fx", "voice", "preset", "switch", "hotkey", "text", "open", "media", "bright"];
+// What can go inside a multi-action, a random key, a two-state key or a long press (matches the engine's stepOk).
+const STEP_TYPES = ["mute", "vol", "setvol", "fx", "voice", "preset", "switch", "outdev", "sound", "soundstop", "hotkey", "macro", "text", "open", "close", "media", "http", "power", "bright", "sleep"];
+const SUB_TYPES = STEP_TYPES.concat(["multi"]);
 const MEDIA = [["playpause", "Play / pause"], ["next", "Next track"], ["previous", "Previous track"], ["stop", "Stop"], ["volup", "Volume up"], ["voldown", "Volume down"], ["mute", "Mute"]];
 const MEDIA_ICON = { playpause: "playpause", next: "skipf", previous: "skipb", stop: "stop", volup: "speaker", voldown: "vol2", mute: "muted" };
 const COLORS = ["", "#2dd4bf", "#8b5cf6", "#3b82f6", "#ef4444", "#f59e0b", "#22c55e", "#ec4899", "#94a3b8"];
+const TITLE_COLORS = ["", "#ffffff", "#0e1525", "#2dd4bf", "#a78bfa", "#fbbf24", "#f87171"];
 const DECK_ICONS = Object.keys(ICON_PATHS).filter((n) => !["x", "dots", "grip", "chev", "chevl", "chevr", "up", "down", "plus", "check", "trash", "edit", "copy", "paste", "search", "move", "pin", "link"].includes(n));
+const SLEEP = [[0, "Never"], [5, "5 min"], [10, "10 min"], [15, "15 min"], [30, "30 min"], [60, "1 hour"], [120, "2 hours"]];
+const MACRO_BITS = [["Enter", "{{enter}}"], ["Tab", "{{tab}}"], ["Wait", "{{pause:500}}"], ["Copy", "{{ctrl}{c}}"], ["Paste", "{{ctrl}{v}}"], ["Win+R", "{{win}{r}}"]];
 
 // Codes from KeyboardEvent.code -> the names the engine understands.
 const CODE_NAMES = { Space: "Space", Enter: "Enter", Tab: "Tab", Escape: "Esc", Backspace: "Backspace", Delete: "Delete", Insert: "Insert", Home: "Home", End: "End",
@@ -33,6 +43,31 @@ function keyFromEvent(e) {
   return CODE_NAMES[e.code] || "";
 }
 
+// ---------------------------------------------------------------------------------------------- icon pack
+// Tabler icons (MIT), loaded the first time they're needed: "t:name" outline, "tf:name" filled.
+let PACK = null, packWait = null;
+function loadPack() {
+  if (!packWait) packWait = import("./iconpack.js").then((m) => (PACK = m.default)).catch(() => { packWait = null; return null; });
+  return packWait;
+}
+const isPackIcon = (n) => /^tf?:/.test(n || "");
+function packSvg(name) {
+  const filled = name.startsWith("tf:");
+  const s = document.createElementNS(SVGNS, "svg");
+  s.setAttribute("viewBox", "0 0 24 24");
+  s.setAttribute("class", "i" + (filled ? " fill" : ""));
+  s.setAttribute("aria-hidden", "true");
+  const put = () => {
+    for (const d of (PACK && PACK[filled ? "f" : "o"][name.slice(filled ? 3 : 2)]) || []) {
+      const p = document.createElementNS(SVGNS, "path");
+      p.setAttribute("d", d);
+      s.append(p);
+    }
+  };
+  if (PACK) put(); else loadPack().then(put);
+  return s;
+}
+
 export function deckPage(ui) {
   const { h, icon, button, iconButton, dropdown, fswitch, textInput, toast, menu, modal, closeModal, actions, call, jm, pref, askName, confirmBox } = ui;
   let D = null;                       // the engine's deck view
@@ -42,11 +77,17 @@ export function deckPage(ui) {
   let sel = null;                     // { kind: "key" | "dial", index }
   let mode = pref.get("deckMode", "edit"); // edit | use
   let imgs = {};                      // "k3" / "d0" -> data URI for the page on screen
-  let box = null, faceBox = null, editBox = null, watchSig = "";
+  let box = null, watchSig = "";
+  // The page is built once and then updated in place. The editor is only rebuilt when you pick another key,
+  // so typing in it is never interrupted by the deck updates that keep arriving.
+  let root = null, barEl = null, faceBox = null, editBox = null, editorFor = "";
   let choosing = false;               // the action picker is open in the editor
   let draft = null;                   // the key being edited (saved on every change)
   let held = new Set();               // on-screen keys held down (use mode)
+  let pickTarget = null, soundTarget = null;
+  let editing = null;                 // { prof, page, sel, draft }: the key the editor shows (delayed saves go here, even after you pick another key)
 
+  const anyIcon = (n) => (isPackIcon(n) ? packSvg(n) : icon(n));
   const profiles = () => (D && D.profiles) || [];
   const profile = () => profiles().find((p) => p.id === prof) || profiles()[0] || null;
   const modelOf = (p) => (D && p ? D.models.find((m) => m.id === p.model) : null);
@@ -54,6 +95,8 @@ export function deckPage(ui) {
   const rootPages = (p) => (p ? p.pages.filter((x) => !x.parent) : []);
   const channels = () => ui.channels();
   const chName = (id) => (id === "__master" ? "Master" : (channels().find((c) => c.id === id) || {}).name || "");
+  const editorKey = () => (sel ? `${prof}/${pageId}/${sel.kind}/${sel.index}` : "none");
+  const keyNow = () => { const pg = pageOf(profile(), pageId); return sel && pg ? ((sel.kind === "dial" ? pg.dials : pg.keys) || {})[String(sel.index)] : null; };
 
   // ---------------------------------------------------------------------------------------- engine
   function setView(v) {
@@ -106,17 +149,22 @@ export function deckPage(ui) {
     if (a.t === "hotkey") title = a.keys || "";
     if (a.t === "media") ic = MEDIA_ICON[a.key] || ic;
     if (a.t === "page") ic = a.to === "prev" ? "prev" : "next";
+    if (a.t === "sound" || a.t === "outdev") title = a.name || "";
+    if (a.t === "close") title = (a.exe || "").replace(/\.exe$/, "");
+    if (a.t === "layout") title = (profiles().find((x) => x.id === a.id) || {}).name || "";
+    if (a.t === "power" && a.what === "screens") ic = "moon";
     if (dial && a.t === "vol") ic = ((channels().find((c) => c.id === a.ch) || {}).icon) || "speaker";
     return { title: k.title || title, ic: k.icon || ic, empty: !a.t && !k.title && !k.icon && !k.img };
   }
   function fallback(k, dial) {
     const d = describe(k, dial);
-    return d.empty ? [] : [d.ic ? icon(d.ic) : null, d.title ? h("span", { class: "dkt", text: d.title }) : null];
+    return d.empty ? [] : [d.ic ? anyIcon(d.ic) : null, d.title ? h("span", { class: "dkt", text: d.title }) : null];
   }
 
   // ---------------------------------------------------------------------------------------- page
   function render(target) {
     box = target;
+    root = null;
     if (!D) { box.replaceChildren(h("div", { class: "deck-loading" })); load(); return; }
     draw();
   }
@@ -127,16 +175,33 @@ export function deckPage(ui) {
     const page = pageOf(p, pageId);
     if (page && page.id !== pageId) pageId = page.id;
     watch();
-    faceBox = h("div", { class: "deck-stage" + (mode === "use" ? " use" : "") }, face(p, m, page));
-    if (!editBox || !editBox.isConnected || !sel) editBox = h("aside", { class: "deck-edit", "aria-label": "Key settings" });
-    const layout = h("div", { class: "deck-main" }, faceBox, mode === "edit" ? editBox : null);
-    box.replaceChildren(h("div", { class: "deck" }, toolbar(p, m, page), layout));
-    if (mode === "edit") drawEditor();
+    if (!root || root.parentNode !== box) {
+      barEl = h("div", { class: "deck-bar" });
+      faceBox = h("div", { class: "deck-stage" });
+      editBox = h("aside", { class: "deck-edit", "aria-label": "Key settings" });
+      root = h("div", { class: "deck" }, barEl, h("div", { class: "deck-main" }, faceBox, editBox));
+      box.replaceChildren(root);
+      editorFor = "";
+    }
+    const bar = toolbar(p, m, page);
+    barEl.replaceWith(bar);
+    barEl = bar;
+    faceBox.className = "deck-stage" + (mode === "use" ? " use" : "");
+    faceBox.replaceChildren(face(p, m, page));
+    editBox.hidden = mode !== "edit";
+    if (mode !== "edit") return;
+    // A new folder gets its page from the engine: pick it up so the folder's settings show.
+    if (draft && draft.a && draft.a.t === "folder" && !draft.a.page) {
+      const k = keyNow();
+      if (k && k.a && k.a.page) { draft.a.page = k.a.page; editorFor = ""; }
+    }
+    if (editorKey() !== editorFor) { if (sel) loadDraft(); drawEditor(); }
   }
   function drawEmpty() {
+    root = null;
     const models = (D.models || []).filter((m) => m.keys > 0);
     box.replaceChildren(h("div", { class: "deck" },
-      h("div", { class: "deck-bar" }, h("b", { class: "deck-h", text: "Deck" }), h("span", { class: "grow" }), devicesButton()),
+      h("div", { class: "deck-bar" }, h("b", { class: "deck-h", text: "Deck" }), h("span", { class: "grow" }), importButton(), devicesButton()),
       h("div", { class: "deck-empty" }, icon("deck"), h("b", { text: "Which deck do you have?" }),
         h("div", { class: "deck-models" }, ...models.map((m) => h("button", { class: "deck-model", onclick: () => newProfile(m.id) },
           miniFace(m), h("span", { text: m.name })))))));
@@ -159,10 +224,11 @@ export function deckPage(ui) {
     const roots = rootPages(p);
     const curRoot = page.parent ? (trail[0] || roots[0].id) : page.id;
     for (const pg of roots) {
-      const t = h("button", { class: "deck-tab" + (pg.id === curRoot ? " on" : ""), role: "tab", "aria-selected": String(pg.id === curRoot), text: pg.name,
+      const t = h("button", { class: "deck-tab" + (pg.id === curRoot ? " on" : "") + (pg.app ? " follows" : ""), role: "tab", "aria-selected": String(pg.id === curRoot),
+        title: pg.app ? `${pg.name}: shows while ${pg.app} is in front` : pg.name,
         onclick: () => { pageId = pg.id; trail = []; sel = null; draw(); },
         ondblclick: () => askName("Rename page", "", pg.name, (name) => jm("deck.page.rename", { profile: p.id, page: pg.id, name })),
-        oncontextmenu: (e) => { e.preventDefault(); pageMenu(e, p, pg); } });
+        oncontextmenu: (e) => { e.preventDefault(); pageMenu(e, p, pg); } }, pg.name, pg.app ? icon("app") : null);
       tabs.append(t);
     }
     tabs.append(iconButton("plus", "Add page", async () => { const r = await jm("deck.page.add", { profile: p.id }); if (r.ok) { pageId = r.id; trail = []; sel = null; await load(); } }));
@@ -171,7 +237,7 @@ export function deckPage(ui) {
       h("span", { text: (pageOf(p, curRoot) || {}).name || "" }), icon("chevr"), h("b", { text: page.name })) : null;
     const seg = h("div", { class: "deck-seg", role: "group", "aria-label": "Mode" },
       ...[["edit", "Edit", "edit"], ["use", "Use", "pointer"]].map(([id, label, ic]) => h("button", { class: mode === id ? "on" : "", "aria-pressed": String(mode === id),
-        onclick: () => { mode = id; pref.set("deckMode", id); sel = mode === "use" ? null : sel; draw(); } }, icon(ic), label)));
+        onclick: () => { mode = id; pref.set("deckMode", id); sel = mode === "use" ? null : sel; editorFor = ""; draw(); } }, icon(ic), label)));
     return h("div", { class: "deck-bar" },
       layoutDd, iconButton("dots", "Layout options", (e) => profileMenu(e, p)), h("span", { class: "deck-sep" }),
       crumbs || tabs, h("span", { class: "grow" }), seg, devicesButton());
@@ -181,11 +247,26 @@ export function deckPage(ui) {
     const i = roots.findIndex((x) => x.id === pg.id);
     menu(e, [
       ["edit", "Rename", () => askName("Rename page", "", pg.name, (name) => jm("deck.page.rename", { profile: p.id, page: pg.id, name }))],
+      ["app", pg.app ? `Follows ${pg.app}` : "Follow an app", () => followApp(p, pg)],
       i > 0 ? ["chevl", "Move left", () => jm("deck.page.move", { profile: p.id, page: pg.id, index: p.pages.indexOf(roots[i - 1]) })] : null,
       i < roots.length - 1 ? ["chevr", "Move right", () => jm("deck.page.move", { profile: p.id, page: pg.id, index: p.pages.indexOf(roots[i + 1]) })] : null,
       null,
       roots.length > 1 ? ["trash", "Delete page", () => confirmBox(`Delete ${pg.name}?`, "", "Delete", () => jm("deck.page.remove", { profile: p.id, page: pg.id })), "danger"] : null,
     ]);
+  }
+  /** A page can follow an app: while that app is in front the deck shows this page, and goes back after. */
+  function followApp(p, pg) {
+    const send = async (app) => {
+      app = String(app || "").trim().toLowerCase();
+      if (app && !/\.exe$/.test(app)) app += ".exe";
+      const r = await jm("deck.page.app", { profile: p.id, page: pg.id, app });
+      if (r.ok) closeModal();
+    };
+    const input = textInput({ value: pg.app || "", label: "Program", placeholder: "obs64.exe", maxlength: 64, onenter: () => send(input.value) });
+    modal(h("h2", { text: `Show ${pg.name} while an app is in front` }),
+      h("div", { class: "de-row wide" }, h("label", { text: "Program" }), input),
+      actions(pg.app ? button("Stop following", () => send("")) : null, button("Cancel", closeModal), button("Save", () => send(input.value), { appearance: "primary" })));
+    setTimeout(() => input.focus(), 50);
   }
   function profileMenu(e, p) {
     const models = (D.models || []).filter((m) => m.keys > 0);
@@ -194,6 +275,7 @@ export function deckPage(ui) {
       ["plus", "New layout", () => modal(h("h2", { text: "New layout" }),
         h("div", { class: "deck-models" }, ...models.map((m) => h("button", { class: "deck-model", onclick: () => { closeModal(); newProfile(m.id); } }, miniFace(m), h("span", { text: m.name })))),
         actions(button("Cancel", closeModal)))],
+      ["file", "Import Stream Deck profile", openImport],
       null,
       profiles().length > 1 ? ["trash", "Delete layout", () => confirmBox(`Delete ${p.name}?`, "", "Delete", async () => { await jm("deck.profile.remove", { profile: p.id }); prof = ""; await load(); }), "danger"] : null,
     ]);
@@ -203,6 +285,37 @@ export function deckPage(ui) {
     const live = D ? D.devices.filter((d) => d.connected).length : 0;
     return h("fluent-button", { appearance: "secondary", size: "small", class: "deck-devbtn", onclick: openDevices, title: "Decks" },
       h("i", { class: "ddot" + (on && live ? " live" : on ? " on" : ""), slot: "start" }), on ? (live ? `${live} connected` : "Decks") : "Decks off");
+  }
+  function importButton() { return button("Import Stream Deck profile", openImport, { ic: "file" }); }
+
+  // ---------------------------------------------------------------------------------------- import
+  function openImport() {
+    let model = "";
+    const models = (D.models || []).filter((m) => m.keys > 0);
+    const list = h("div", { class: "dimps" }, h("div", { class: "ddnone", text: "Looking for Stream Deck profiles..." }));
+    const forDd = dropdown([{ value: "", text: "The deck it was made for" }, ...models.map((m) => ({ value: m.id, text: m.name }))], "", (v) => { model = v; }, { label: "For", cls: "wide" });
+    modal(h("h2", { text: "Import a Stream Deck profile" }),
+      h("div", { class: "de-row wide" }, h("label", { text: "For" }), forDd), list,
+      actions(button("Choose a file", () => call({ cmd: "deck.import", model }), { ic: "file" }), button("Close", closeModal)));
+    call({ cmd: "deck.import.list" }).then((r) => {
+      const ps = (r && r.profiles) || [];
+      if (!list.isConnected) return;
+      list.replaceChildren(...(ps.length ? ps.map((x) => h("div", { class: "dimp" }, icon("deck"),
+        h("div", { class: "ddn" }, h("b", { text: x.name }), h("small", { text: x.pages === 1 ? "1 page" : `${x.pages} pages` })),
+        button("Import", async () => onImported(await call({ cmd: "deck.import", from: "installed", id: x.id, model })), { appearance: "primary" })))
+        : [h("div", { class: "ddnone", text: "No Stream Deck profiles on this PC. Choose an exported .streamDeckProfile file instead." })]));
+    });
+  }
+  function onImported(res) {
+    if (!res) return;
+    if (!res.ok) return toast(res.error || "That profile couldn't be read.", true);
+    prof = res.id; pref.set("deckProfile", prof); pageId = ""; trail = []; sel = null; watchSig = "";
+    load();
+    const sk = res.skipped || [];
+    modal(h("h2", { text: `Imported ${res.name}` }),
+      h("p", { class: "lead", text: `${res.keys} key${res.keys === 1 ? "" : "s"} brought over.` }),
+      sk.length ? h("div", { class: "dimp-skip" }, h("b", { text: "Left out" }), h("ul", {}, ...sk.slice(0, 40).map((s) => h("li", { text: s })))) : null,
+      actions(button("Done", closeModal, { appearance: "primary" })));
   }
 
   // ---------------------------------------------------------------------------------------- devices
@@ -215,6 +328,7 @@ export function deckPage(ui) {
           onchange: (e) => jm("deck.device", { key: d.key, on: e.target.checked }).then(load).then(draw) }),
         h("div", { class: "ddn" }, h("b", { text: d.name }), h("small", { class: d.connected ? "ok" : d.error ? "bad" : "", text: d.connected ? "Connected" : d.error && d.on ? d.error : d.present ? (d.on ? "Connecting" : "Plugged in") : "Not plugged in" })),
         d.on && sameModel(d).length ? dropdown(sameModel(d), d.profile, (v) => jm("deck.device", { key: d.key, profile: v }), { label: "Layout", cls: "ddl" }) : h("span"),
+        d.on ? dropdown(SLEEP.map(([v, t]) => ({ value: String(v), text: v ? `Sleep ${t}` : "No sleep" })), String(d.sleep || 0), (v) => jm("deck.device", { key: d.key, sleep: Number(v) }), { label: `${d.name}: sleep after`, cls: "ddl" }) : h("span"),
         d.connected ? h("input", { type: "range", min: "0", max: "100", step: "5", value: String(d.brightness), class: "dbright", "aria-label": `${d.name} brightness`, title: "Brightness",
           onchange: (e) => jm("deck.device", { key: d.key, brightness: Number(e.target.value) }) }) : h("span"),
         d.connected ? iconButton("hash", "Show key numbers", () => jm("deck.identify", { key: d.key })) : !d.present ? iconButton("trash", "Forget", () => jm("deck.forget", { key: d.key }).then(load).then(draw)) : h("span")));
@@ -291,7 +405,7 @@ export function deckPage(ui) {
     const seg = h("div", { class: "dseg", "data-img": strip ? "d" + i : null }, ...(strip && imgs["d" + i] ? [h("img", { src: imgs["d" + i], alt: "" })] : [h("span", { text: d.title || "" })]));
     if (strip && imgs["d" + i]) seg.classList.add("pic");
     const knob = h("button", { class: "dknob" + (sel && sel.kind === "dial" && sel.index === i ? " sel" : "") + (d.empty ? " empty" : ""), "aria-label": `Dial ${i + 1}${d.title ? ": " + d.title : ""}`, title: `Dial ${i + 1}` },
-      d.ic ? icon(d.ic) : null);
+      d.ic ? anyIcon(d.ic) : null);
     const wrap = h("div", { class: "dial" }, seg, knob);
     if (mode === "edit") {
       wrap.onclick = () => select("dial", i);
@@ -316,12 +430,14 @@ export function deckPage(ui) {
       draw();
     }
   }
-  function select(kind, i) {
-    const p = profile(), page = pageOf(p, pageId);
-    sel = { kind, index: i };
-    const src = (kind === "dial" ? page.dials : page.keys) || {};
-    draft = JSON.parse(JSON.stringify(src[String(i)] || {}));
+  function loadDraft() {
+    draft = JSON.parse(JSON.stringify(keyNow() || {}));
     choosing = !draft.a;
+    editing = { prof, page: pageId, sel: { ...sel }, draft };
+  }
+  function select(kind, i) {
+    sel = { kind, index: i };
+    loadDraft();
     for (const el of faceBox.querySelectorAll(".dk.sel, .dknob.sel")) el.classList.remove("sel");
     const el = kind === "dial" ? faceBox.querySelectorAll(".dknob")[i] : faceBox.querySelectorAll(".dk")[i];
     if (el) el.classList.add("sel");
@@ -329,9 +445,25 @@ export function deckPage(ui) {
   }
 
   // ---------------------------------------------------------------------------------------- editor
-  function commit() { return save(draft && Object.keys(draft).length ? draft : null); }
+  function saveTo(ed) {
+    const v = ed.draft && Object.keys(ed.draft).length ? ed.draft : null;
+    return jm("deck.set", { profile: ed.prof, page: ed.page, kind: ed.sel.kind, index: ed.sel.index, value: v });
+  }
+  function commit() {
+    if (!editing) return save(draft && Object.keys(draft).length ? draft : null);
+    editing.draft = draft;
+    return saveTo(editing);
+  }
+  /** A save that waits for typing to pause. It always saves the key it was typed into. */
+  function typingSave(done, ms) {
+    const ed = editing;
+    let t = 0;
+    const run = () => { clearTimeout(t); t = 0; if (ed && ed !== editing) saveTo(ed); else done(); };
+    return { soon: () => { clearTimeout(t); t = setTimeout(run, ms); }, now: run };
+  }
   function drawEditor() {
     if (!editBox) return;
+    editorFor = editorKey();
     if (!sel) {
       editBox.replaceChildren(h("div", { class: "de-none" }, icon("pointer"), h("span", { text: "Pick a key" })));
       return;
@@ -343,8 +475,8 @@ export function deckPage(ui) {
       iconButton("trash", "Clear", () => { draft = {}; choosing = true; commit(); drawEditor(); }, { disabled: !Object.keys(draft).length }));
     const body = h("div", { class: "de-body" });
     if (dial) {
-      body.append(section("Turn", actionPicker(draft.a, DIAL_TURN, (a) => { draft.a = a; commit(); drawEditor(); }, true)));
-      body.append(section("Press", actionPicker(draft.p, STEP_TYPES.concat(["page", "timer"]), (a) => { if (a) draft.p = a; else delete draft.p; commit(); drawEditor(); }, false, true)));
+      body.append(section("Turn", actionPicker(draft.a, DIAL_TURN, (a) => { draft.a = a; commit(); drawEditor(); }, { turn: true })));
+      body.append(section("Press", actionPicker(draft.p, STEP_TYPES.concat(["page", "timer"]), (a) => { if (a) draft.p = a; else delete draft.p; commit(); drawEditor(); }, { none: "Default" })));
     } else if (choosing || !draft.a) {
       body.append(catalog((t) => { draft.a = defaults(t); choosing = false; commit(); drawEditor(); }));
       if (draft.a) body.append(h("div", { class: "row-flex" }, button("Cancel", () => { choosing = false; drawEditor(); }, { appearance: "subtle" })));
@@ -353,25 +485,35 @@ export function deckPage(ui) {
       body.append(h("div", { class: "de-action" }, h("span", { class: "de-aic" }, icon(info.ic || "app")), h("b", { text: info.name || draft.a.t }), h("span", { class: "grow" }),
         button("Change", () => { choosing = true; drawEditor(); }, { appearance: "subtle" })));
       body.append(...fields(draft.a, () => commit(), () => drawEditor()));
+      if (holdable(draft.a)) body.append(section("When held", actionPicker(draft.h, SUB_TYPES, (a) => { if (a) draft.h = a; else delete draft.h; commit(); drawEditor(); }, { none: "Nothing", label: "When held" })));
     }
-    if (draft.a || dial) body.append(section("Look", ...looks(dial)));
+    if (draft.a || dial) body.append(section("Look", ...looks(dial, "")));
+    if (!dial && draft.a && draft.a.t === "switch2") body.append(section("Second look", ...looks(false, "2")));
     editBox.replaceChildren(head, body);
+  }
+  /** Keys that already use holding (hold-to-talk, counters...) don't get a long press. */
+  function holdable(a) {
+    if (!a || sel.kind !== "key") return false;
+    if (["counter", "stopwatch", "folder", "page", "layout"].includes(a.t)) return false;
+    return !a.hold && a.mode !== "hold";
   }
   function section(title, ...kids) { return h("section", { class: "de-sec" }, h("h4", { text: title }), ...kids); }
   function catalog(pick) {
     return h("div", { class: "de-cat" }, ...ACTIONS.map((g) => h("div", { class: "de-group" }, h("h4", { text: g.group }),
       h("div", { class: "de-tiles" }, ...g.items.map(([id, label, ic]) => h("button", { class: "de-tile", "data-action": id, onclick: () => pick(id) }, icon(ic), h("span", { text: label })))))));
   }
-  function actionPicker(a, types, onPick, turn, allowNone) {
-    const opts = (allowNone ? [{ value: "", text: turn ? "Nothing" : "Default" }] : []).concat(types.map((t) => ({ value: t, text: turn ? { vol: "Volume", bright: "Deck brightness", page: "Scroll pages" }[t] : (ACTION[t] || {}).name })));
+  function actionPicker(a, types, onPick, { turn = false, none = "", label = "" } = {}) {
+    const names = { vol: "Volume", bright: "Deck brightness", page: "Scroll pages" };
+    const opts = (none ? [{ value: "", text: turn ? "Nothing" : none }] : []).concat(types.map((t) => ({ value: t, text: turn ? names[t] : (ACTION[t] || {}).name })));
     const wrap = h("div", { class: "de-picker" });
-    wrap.append(dropdown(opts, (a && a.t) || "", (v) => onPick(v ? defaults(v) : null), { label: turn ? "When turned" : "When pressed", cls: "wide" }));
+    wrap.append(dropdown(opts, (a && a.t) || "", (v) => onPick(v ? defaults(v) : null), { label: label || (turn ? "When turned" : "When pressed"), cls: "wide" }));
     if (a && a.t) wrap.append(...fields(a, () => commit(), () => drawEditor(), turn));
     return wrap;
   }
   function defaults(t) {
     const mic = channels().find((c) => c.kind === "input") || channels()[0] || {};
     const first = channels()[0] || {};
+    const out = (ui.outputs ? ui.outputs() : [])[0] || {};
     switch (t) {
       case "mute": return { t, ch: mic.id || "", mix: "all" };
       case "vol": return { t, ch: first.id || "", mix: "monitor", step: 2 };
@@ -386,12 +528,24 @@ export function deckPage(ui) {
       case "open": return { t, target: "" };
       case "media": return { t, key: "playpause" };
       case "multi": return { t, steps: [] };
+      case "random": return { t, steps: [] };
       case "timer": return { t, sec: 300 };
       case "bright": return { t, step: 10 };
+      case "outdev": return { t, id: out.id || "", name: out.name || "" };
+      case "sound": return { t, file: "", name: "", db: 0, mix: "both", mode: "play" };
+      case "macro": return { t, script: "", enter: true, delay: 0 };
+      case "close": return { t, exe: "" };
+      case "http": return { t, method: "GET", url: "", body: "", type: "json" };
+      case "power": return { t, what: "lock" };
+      case "clock": return { t, fmt: "24", date: false };
+      case "stat": return { t, what: "cpu" };
+      case "counter": return { t, step: 1 };
+      case "layout": return { t, id: (profiles().find((x) => x.id !== prof) || {}).id || "" };
       default: return { t };
     }
   }
   function row(label, control) { return h("div", { class: "de-row" }, h("label", { text: label }), control); }
+  function note(text) { return h("p", { class: "de-note", text }); }
   function chanPick(a, done, inputsOnly) {
     const list = channels().filter((c) => !inputsOnly || c.kind === "input").map((c) => ({ value: c.id, text: c.name }));
     if (!inputsOnly) list.push({ value: "__master", text: "Master" });
@@ -406,38 +560,76 @@ export function deckPage(ui) {
       onchange: (e) => { const v = Math.min(max, Math.max(min, Number(e.target.value) || 0)); a[k] = v; e.target.value = String(v); done(); } });
     return row(label, h("div", { class: "de-numwrap" }, inp, suffix ? h("span", { text: suffix }) : null));
   }
-  function textField(a, k, label, max, done, multiline) {
+  function textField(a, k, label, max, done, { multiline = false, placeholder = "", fix } = {}) {
     const el = multiline
-      ? h("textarea", { class: "de-area", maxlength: String(max), rows: "3", "aria-label": label })
-      : h("input", { type: "text", class: "de-text", maxlength: String(max), "aria-label": label });
+      ? h("textarea", { class: "de-area", maxlength: String(max), rows: "3", "aria-label": label, placeholder })
+      : h("input", { type: "text", class: "de-text", maxlength: String(max), "aria-label": label, placeholder });
     el.value = a[k] || "";
-    let t = 0;
-    el.oninput = () => { a[k] = el.value; clearTimeout(t); t = setTimeout(done, 600); };
-    el.onchange = () => { clearTimeout(t); a[k] = el.value; done(); };
+    const later = typingSave(done, 600);
+    el.oninput = () => { a[k] = el.value; later.soon(); };
+    el.onchange = () => { if (fix) el.value = fix(el.value); a[k] = el.value; later.now(); };
     return row(label, el);
   }
-  function seg2(a, k, opts, done) {
-    return h("div", { class: "deck-seg small", role: "group" }, ...opts.map(([v, label]) => h("button", { class: a[k] === v ? "on" : "", "aria-pressed": String(a[k] === v),
-      onclick: (e) => { a[k] = v; for (const b of e.currentTarget.parentNode.children) b.classList.toggle("on", b === e.currentTarget); done(); } }, label)));
+  /** Buttons that pick one of a few values. */
+  function seg(value, opts, pick) {
+    return h("div", { class: "deck-seg small", role: "group" }, ...opts.map(([v, label]) => h("button", { class: value === v ? "on" : "", "aria-pressed": String(value === v),
+      onclick: (e) => { for (const b of e.currentTarget.parentNode.children) { b.classList.toggle("on", b === e.currentTarget); b.setAttribute("aria-pressed", String(b === e.currentTarget)); } pick(v); } }, label)));
   }
-  function hotkeyField(a, done) {
-    const shown = h("span", { class: "de-combo", text: a.keys || "None" });
-    const rec = h("button", { class: "de-rec", type: "button" }, icon("keyboard"), shown);
-    let listening = false;
-    const stop = () => { listening = false; rec.classList.remove("on"); window.removeEventListener("keydown", onKey, true); };
+  function recordCombo(onCombo, onPartial) {
+    // Listens for the next key combo. Returns a stop function.
     const onKey = (e) => {
       e.preventDefault();
       e.stopPropagation();
       const mods = [e.ctrlKey && "Ctrl", e.shiftKey && "Shift", e.altKey && "Alt", e.metaKey && "Win"].filter(Boolean);
       const k = keyFromEvent(e);
-      if (!k) { shown.textContent = mods.join("+") + (mods.length ? "+..." : "Press keys"); return; }
-      a.keys = [...mods, k].join("+");
-      shown.textContent = a.keys;
+      if (!k) { onPartial(mods); return; }
       stop();
+      onCombo(mods, k);
+    };
+    const stop = () => window.removeEventListener("keydown", onKey, true);
+    window.addEventListener("keydown", onKey, true);
+    return stop;
+  }
+  function hotkeyField(a, done) {
+    const shown = h("span", { class: "de-combo", text: a.keys || "None" });
+    const rec = h("button", { class: "de-rec", type: "button" }, icon("keyboard"), shown);
+    let stop = null;
+    const end = () => { if (stop) stop(); stop = null; rec.classList.remove("on"); };
+    rec.onclick = () => {
+      if (stop) return end();
+      rec.classList.add("on");
+      shown.textContent = "Press keys";
+      stop = recordCombo((mods, k) => { a.keys = [...mods, k].join("+"); shown.textContent = a.keys; stop = null; rec.classList.remove("on"); done(); },
+        (mods) => { shown.textContent = mods.join("+") + (mods.length ? "+..." : "Press keys"); });
+    };
+    return row("Keys", rec);
+  }
+  function macroField(a, done) {
+    const ta = h("textarea", { class: "de-area de-mono", rows: "5", maxlength: "5000", "aria-label": "Macro", spellcheck: "false", placeholder: "{{ctrl}{c}}{{pause:200}}Hello{{enter}}" });
+    ta.value = a.script || "";
+    const later = typingSave(done, 600);
+    ta.oninput = () => { a.script = ta.value; later.soon(); };
+    ta.onchange = () => { a.script = ta.value; later.now(); };
+    const insert = (tok) => {
+      const s = ta.selectionStart ?? ta.value.length, e = ta.selectionEnd ?? s;
+      ta.value = (ta.value.slice(0, s) + tok + ta.value.slice(e)).slice(0, 5000);
+      ta.focus();
+      ta.selectionStart = ta.selectionEnd = s + tok.length;
+      a.script = ta.value;
       done();
     };
-    rec.onclick = () => { if (listening) return stop(); listening = true; rec.classList.add("on"); shown.textContent = "Press keys"; window.addEventListener("keydown", onKey, true); };
-    return row("Keys", rec);
+    const chip = (label, onclick) => h("button", { class: "de-chip", type: "button", onmousedown: (e) => e.preventDefault(), onclick }, label);
+    const rec = chip("Record keys", () => {
+      rec.classList.add("on");
+      rec.textContent = "Press keys";
+      recordCombo((mods, k) => { rec.classList.remove("on"); rec.textContent = "Record keys"; insert("{" + [...mods, k].map((x) => "{" + x.toLowerCase() + "}").join("") + "}"); },
+        (mods) => { rec.textContent = mods.length ? mods.join("+") + "+..." : "Press keys"; });
+    });
+    return h("div", { class: "de-macro" }, ta, h("div", { class: "de-chips" }, ...MACRO_BITS.map(([l, tok]) => chip(l, () => insert(tok))), rec));
+  }
+  function soundMixes() {
+    const extra = ui.mixes().filter((m) => m.id !== "monitor" && m.id !== "stream").map((m) => ({ value: m.id, text: m.name }));
+    return [{ value: "both", text: "Me and stream" }, { value: "monitor", text: "Just me" }, { value: "stream", text: "Just stream" }, ...extra];
   }
   /** The settings for one action. `a` is changed in place; done() saves, redraw() redraws the editor. */
   function fields(a, done, redraw, turn) {
@@ -449,7 +641,7 @@ export function deckPage(ui) {
         if (turn) out.push(num(a, "step", { min: 0.5, max: 6, step: 0.5, label: "Per click", suffix: "dB" }, done));
         else {
           const by = { amt: Math.abs(a.step) };
-          out.push(row("Direction", seg2({ dir: a.step >= 0 ? "up" : "down" }, "dir", [["up", "Up"], ["down", "Down"]], () => { a.step = -a.step; done(); })),
+          out.push(row("Direction", seg(a.step >= 0 ? "up" : "down", [["up", "Up"], ["down", "Down"]], (v) => { a.step = (v === "up" ? 1 : -1) * Math.abs(a.step); done(); })),
             num(by, "amt", { min: 0.5, max: 12, step: 0.5, label: "By", suffix: "dB" }, () => { a.step = (a.step < 0 ? -1 : 1) * by.amt; done(); }));
         }
         break;
@@ -457,7 +649,7 @@ export function deckPage(ui) {
       case "fx": out.push(chanPick(a, done, false)); break;
       case "voice":
         out.push(chanPick(a, done, true), row("Voice", dropdown(ui.voices().filter((v) => v.id !== "off").map((v) => ({ value: v.id, text: v.name })), a.voice, (v) => { a.voice = v; done(); }, { label: "Voice", cls: "wide" })),
-          row("Works", seg2({ m: a.hold ? "hold" : "toggle" }, "m", [["toggle", "On / off"], ["hold", "While held"]], () => { a.hold = !a.hold; done(); })));
+          row("Works", seg(a.hold ? "hold" : "toggle", [["toggle", "On / off"], ["hold", "While held"]], (v) => { a.hold = v === "hold"; done(); redraw(); })));
         break;
       case "preset": out.push(row("Preset", dropdown(ui.presets().map((p) => ({ value: p.id, text: p.name })), a.id, (v) => { a.id = v; done(); }, { label: "Preset", cls: "wide", placeholder: "No presets yet" }))); break;
       case "page": {
@@ -475,30 +667,81 @@ export function deckPage(ui) {
         }
         break;
       }
-      case "hotkey": out.push(hotkeyField(a, done), row("Works", seg2({ m: a.hold ? "hold" : "tap" }, "m", [["tap", "Tap"], ["hold", "While held"]], () => { a.hold = !a.hold; done(); }))); break;
-      case "text": out.push(textField(a, "text", "Text", 500, done, true), row("Then Enter", fswitch(!!a.enter, (v) => { a.enter = v; done(); }, "Press Enter after"))); break;
+      case "layout": {
+        const list = profiles().filter((x) => x.id !== prof).map((x) => ({ value: x.id, text: x.name }));
+        out.push(row("Layout", dropdown(list, a.id, (v) => { a.id = v; done(); }, { label: "Layout", cls: "wide", placeholder: "Make another layout first" })));
+        break;
+      }
+      case "hotkey": out.push(hotkeyField(a, done), row("Works", seg(a.hold ? "hold" : "tap", [["tap", "Tap"], ["hold", "While held"]], (v) => { a.hold = v === "hold"; done(); redraw(); }))); break;
+      case "macro":
+        out.push(macroField(a, done),
+          row("New line", fswitch(a.enter !== false, (v) => { a.enter = v; done(); }, "A new line presses Enter")),
+          num(a, "delay", { min: 0, max: 500, step: 10, label: "Key gap", suffix: "ms" }, done));
+        break;
+      case "text": out.push(textField(a, "text", "Text", 500, done, { multiline: true }), row("Then Enter", fswitch(!!a.enter, (v) => { a.enter = v; done(); }, "Press Enter after"))); break;
       case "open": {
-        const target = h("input", { type: "text", class: "de-text", placeholder: "https://... or pick a file", maxlength: "1000", "aria-label": "Web address or file" });
+        const target = h("input", { type: "text", class: "de-text", placeholder: "https://, spotify:, notepad or pick a file", maxlength: "1000", "aria-label": "What it opens" });
         target.value = a.target || "";
         target.onchange = () => { a.target = target.value.trim(); done(); };
         out.push(row("Opens", h("div", { class: "de-open" }, target, iconButton("file", "Pick a file or app", () => { pickTarget = (path) => { a.target = path; target.value = path; done(); }; call({ cmd: "deck.pick" }); }))));
         break;
       }
+      case "close": out.push(textField(a, "exe", "App", 64, done, { placeholder: "discord.exe", fix: (v) => { v = v.trim().toLowerCase(); return v && !/\.exe$/.test(v) ? v + ".exe" : v; } })); break;
       case "media": out.push(row("Key", dropdown(MEDIA.map(([v, t]) => ({ value: v, text: t })), a.key, (v) => { a.key = v; done(); }, { label: "Media key", cls: "wide" }))); break;
+      case "http": {
+        out.push(row("Method", seg(a.method || "GET", [["GET", "GET"], ["POST", "POST"], ["PUT", "PUT"]], (v) => { a.method = v; done(); redraw(); })),
+          textField(a, "url", "Address", 2000, done, { placeholder: "https://...", fix: (v) => { v = v.trim(); if (v && !/^https?:\/\//i.test(v)) toast("Web requests need an http:// or https:// address.", true); return v; } }));
+        if (a.method && a.method !== "GET")
+          out.push(row("Sends", dropdown([{ value: "json", text: "JSON" }, { value: "form", text: "Form" }, { value: "text", text: "Text" }], a.type || "json", (v) => { a.type = v; done(); }, { label: "Body type", cls: "wide" })),
+            textField(a, "body", "Body", 4000, done, { multiline: true }));
+        break;
+      }
+      case "power": out.push(row("Does", seg(a.what || "lock", [["lock", "Lock PC"], ["screens", "Screens off"]], (v) => { a.what = v; done(); }))); break;
+      case "outdev": {
+        const outs = (ui.outputs ? ui.outputs() : []).map((d) => ({ value: d.id, text: d.name }));
+        if (a.id && !outs.some((o) => o.value === a.id)) outs.push({ value: a.id, text: a.name || "Unplugged device" });
+        out.push(row("Device", dropdown(outs, a.id, (v) => { a.id = v; a.name = (outs.find((o) => o.value === v) || {}).text || ""; done(); }, { label: "Output device", cls: "wide", placeholder: "No devices" })));
+        break;
+      }
+      case "sound": {
+        const shown = h("span", { class: "de-sname", text: a.file ? (a.name || "Sound") : "None yet" });
+        out.push(row("Sound", h("div", { class: "de-open" }, shown, button(a.file ? "Change" : "Pick", () => {
+          soundTarget = (d) => { a.file = d.file; a.name = d.name; done(); redraw(); };
+          call({ cmd: "deck.sound" });
+        }, { ic: "music" }))),
+        row("Plays on", dropdown(soundMixes(), a.mix || "both", (v) => { a.mix = v; done(); }, { label: "Plays on", cls: "wide" })),
+        num(a, "db", { min: -40, max: 12, step: 1, label: "Volume", suffix: "dB" }, done),
+        row("Press", dropdown([{ value: "play", text: "Plays it" }, { value: "toggle", text: "Plays / stops it" }, { value: "hold", text: "Plays while held" }, { value: "loop", text: "Loops until pressed again" }],
+          a.mode || "play", (v) => { a.mode = v; done(); redraw(); }, { label: "Press", cls: "wide" })));
+        break;
+      }
+      case "clock": out.push(row("Clock", seg(a.fmt || "24", [["24", "24 hour"], ["12", "12 hour"]], (v) => { a.fmt = v; done(); })), row("Date", fswitch(!!a.date, (v) => { a.date = v; done(); }, "Show the date"))); break;
+      case "stat": out.push(row("Shows", seg(a.what || "cpu", [["cpu", "CPU"], ["ram", "RAM"]], (v) => { a.what = v; done(); }))); break;
+      case "counter": out.push(num(a, "step", { min: -100, max: 100, step: 1, label: "Count by" }, done), note("Hold the key to reset it.")); break;
+      case "stopwatch": out.push(note("Press to start and stop. Hold to reset.")); break;
       case "timer": {
         const tm = { min: Math.floor(a.sec / 60), s: a.sec % 60 };
         const set = () => { a.sec = Math.max(1, tm.min * 60 + tm.s); done(); };
         out.push(num(tm, "min", { min: 0, max: 1440, step: 1, label: "Minutes" }, set), num(tm, "s", { min: 0, max: 59, step: 1, label: "Seconds" }, set));
         break;
       }
-      case "bright": out.push(row("Direction", seg2({ d: a.step >= 0 ? "up" : "down" }, "d", [["up", "Brighter"], ["down", "Dimmer"]], () => { a.step = -a.step; done(); }))); break;
-      case "multi": out.push(stepsEditor(a, done, redraw)); break;
+      case "bright": out.push(row("Direction", seg(a.step >= 0 ? "up" : "down", [["up", "Brighter"], ["down", "Dimmer"]], (v) => { a.step = (v === "up" ? 1 : -1) * Math.abs(a.step || 10); done(); }))); break;
+      case "switch2":
+        out.push(h("div", { class: "de-sub" }, h("h4", { text: "First press" }), actionPicker(a.a1, SUB_TYPES, (x) => { if (x) a.a1 = x; else delete a.a1; done(); redraw(); }, { none: "Nothing", label: "First press" })),
+          h("div", { class: "de-sub" }, h("h4", { text: "Second press" }), actionPicker(a.a2, SUB_TYPES, (x) => { if (x) a.a2 = x; else delete a.a2; done(); redraw(); }, { none: "Nothing", label: "Second press" })));
+        break;
+      case "multi": out.push(stepsEditor(a, done, redraw, true)); break;
+      case "random": out.push(stepsEditor(a, done, redraw, false)); break;
     }
     return out;
   }
-  let pickTarget = null;
   function onPicked(d) { if (pickTarget && d && d.path) { const f = pickTarget; pickTarget = null; f(d.path); } }
-  function stepsEditor(a, done, redraw) {
+  function onSound(d) {
+    if (!d) return;
+    if (d.error) { soundTarget = null; return toast(d.error, true); }
+    if (soundTarget && d.file) { const f = soundTarget; soundTarget = null; f(d); }
+  }
+  function stepsEditor(a, done, redraw, waits) {
     const list = h("ol", { class: "de-steps" });
     (a.steps || []).forEach((st, i) => {
       const info = ACTION[st.a.t] || {};
@@ -507,22 +750,34 @@ export function deckPage(ui) {
           i > 0 ? iconButton("up", "Move up", () => { a.steps.splice(i - 1, 0, a.steps.splice(i, 1)[0]); done(); redraw(); }) : null,
           iconButton("x", "Remove step", () => { a.steps.splice(i, 1); done(); redraw(); })),
         ...fields(st.a, done, redraw),
-        num(st, "wait", { min: 0, max: 10000, step: 50, label: "Wait first", suffix: "ms" }, done)));
+        waits ? num(st, "wait", { min: 0, max: 10000, step: 50, label: "Wait first", suffix: "ms" }, done) : null));
     });
-    const add = dropdown(STEP_TYPES.map((t) => ({ value: t, text: ACTION[t].name })), "", (v) => { if (!v) return; a.steps = a.steps || []; if (a.steps.length >= 30) return toast("That's the most steps a key can do.", true); a.steps.push({ a: defaults(v), wait: a.steps.length ? 100 : 0 }); done(); redraw(); }, { label: "Add step", placeholder: "Add step", cls: "wide" });
-    return h("div", { class: "de-multi" }, list, add);
+    const add = dropdown(STEP_TYPES.map((t) => ({ value: t, text: ACTION[t].name })), "", (v) => {
+      if (!v) return;
+      a.steps = a.steps || [];
+      if (a.steps.length >= 30) return toast("That's the most steps a key can do.", true);
+      a.steps.push(waits ? { a: defaults(v), wait: a.steps.length ? 100 : 0 } : { a: defaults(v) });
+      done();
+      redraw();
+    }, { label: waits ? "Add step" : "Add a choice", placeholder: waits ? "Add step" : "Add a choice", cls: "wide" });
+    return h("div", { class: "de-multi" }, waits ? null : note("Each press does one of these, picked at random."), list, add);
   }
-  function looks(dial) {
+  /** Title, icon, colour and picture. sfx "2" is a two-state key's second look. */
+  function looks(dial, sfx) {
+    const K = (n) => n + sfx;
     const out = [];
-    const title = h("input", { type: "text", class: "de-text", maxlength: "40", placeholder: describe(draft, dial).title || "Title", "aria-label": "Title" });
-    title.value = draft.title || "";
-    let t = 0;
-    title.oninput = () => { clearTimeout(t); t = setTimeout(() => { draft.title = title.value.trim(); if (!draft.title) delete draft.title; commit(); }, 500); };
+    const title = h("input", { type: "text", class: "de-text", maxlength: "40", placeholder: sfx ? "Same as first" : describe(draft, dial).title || "Title", "aria-label": sfx ? "Second title" : "Title" });
+    title.value = draft[K("title")] || "";
+    const mine = draft; // the title belongs to this key, even if another key is picked before the save
+    const later = typingSave(() => commit(), 500);
+    const setTitle = () => { const v = title.value.trim(); if (v) mine[K("title")] = v; else delete mine[K("title")]; };
+    title.oninput = () => { setTitle(); later.soon(); };
+    title.onchange = () => { setTitle(); later.now(); };
     out.push(row("Title", title));
-    const cur = draft.icon || describe(draft, dial).ic;
-    out.push(row("Icon", h("button", { class: "de-iconbtn", onclick: (e) => iconMenu(e) }, cur ? icon(cur) : h("span", { text: "Pick" }), draft.icon ? h("small", { text: "Custom" }) : null)));
-    out.push(row("Colour", h("div", { class: "de-swatches", role: "radiogroup", "aria-label": "Colour" }, ...COLORS.map((c) => h("button", { class: "de-sw" + ((draft.color || "") === c ? " on" : "") + (c ? "" : " auto"), role: "radio", "aria-checked": String((draft.color || "") === c), "aria-label": c || "Automatic", title: c || "Automatic", style: c ? { "--c": c } : {},
-      onclick: () => { if (c) draft.color = c; else delete draft.color; commit(); drawEditor(); } })))));
+    const cur = draft[K("icon")] || (sfx ? "" : describe(draft, dial).ic);
+    out.push(row("Icon", h("button", { class: "de-iconbtn", "aria-label": sfx ? "Second icon" : "Icon", onclick: (e) => iconMenu(e, K("icon")) },
+      cur ? anyIcon(cur) : h("span", { text: "Pick" }), draft[K("icon")] ? h("small", { text: isPackIcon(draft[K("icon")]) ? draft[K("icon")].replace(/^tf?:/, "") : "Custom" }) : null)));
+    out.push(row("Colour", swatches(COLORS, draft[K("color")] || "", (c) => { if (c) draft[K("color")] = c; else delete draft[K("color")]; commit(); drawEditor(); }, "Colour")));
     if (!dial) {
       const file = h("input", { type: "file", accept: "image/png,image/jpeg,image/gif,image/webp,image/bmp", class: "hidden", "aria-label": "Picture" });
       file.onchange = () => {
@@ -530,25 +785,82 @@ export function deckPage(ui) {
         if (!f) return;
         if (f.size > 2.5 * 1024 * 1024) return toast("Pick a picture under 2.5 MB.", true);
         const rd = new FileReader();
-        rd.onload = async () => { const r = await jm("deck.image", { data: String(rd.result) }); if (r.ok) { draft.img = r.id; commit(); drawEditor(); } };
+        rd.onload = async () => { const r = await jm("deck.image", { data: String(rd.result) }); if (r.ok) { draft[K("img")] = r.id; commit(); drawEditor(); } };
         rd.readAsDataURL(f);
       };
-      out.push(row("Picture", h("div", { class: "row-flex" }, file, button(draft.img ? "Change" : "Add", () => file.click(), { ic: "photo" }),
-        draft.img ? button("Remove", () => { delete draft.img; commit(); drawEditor(); }, { appearance: "subtle" }) : null)));
-      out.push(row("Hide title", fswitch(!!draft.hide, (v) => { if (v) draft.hide = true; else delete draft.hide; commit(); }, "Hide title")));
+      out.push(row("Picture", h("div", { class: "row-flex" }, file, button(draft[K("img")] ? "Change" : "Add", () => file.click(), { ic: "photo" }),
+        draft[K("img")] ? button("Remove", () => { delete draft[K("img")]; commit(); drawEditor(); }, { appearance: "subtle" }) : null)));
+    }
+    if (!dial && !sfx) {
+      out.push(row("Hide title", fswitch(!!draft.hide, (v) => { if (v) draft.hide = true; else delete draft.hide; commit(); drawEditor(); }, "Hide title")));
+      if (!draft.hide) {
+        const setOr = (k, v, def) => { if (v === def) delete draft[k]; else draft[k] = v; commit(); };
+        out.push(row("Title at", seg(draft.tpos || "bottom", [["top", "Top"], ["middle", "Middle"], ["bottom", "Bottom"]], (v) => setOr("tpos", v, "bottom"))),
+          row("Title size", seg(draft.tsize || "m", [["s", "Small"], ["m", "Normal"], ["l", "Large"]], (v) => setOr("tsize", v, "m"))),
+          row("Title colour", swatches(TITLE_COLORS, draft.tcolor || "", (c) => { if (c) draft.tcolor = c; else delete draft.tcolor; commit(); drawEditor(); }, "Title colour")));
+      }
     }
     return out;
   }
-  function iconMenu(e) {
-    e.stopPropagation();
-    const grid = h("div", { class: "de-icongrid", role: "listbox", "aria-label": "Icons" },
-      h("button", { class: "auto", onclick: () => { delete draft.icon; closeModal(); commit(); drawEditor(); } }, h("span", { text: "Auto" })),
-      ...DECK_ICONS.map((n) => h("button", { title: n, "aria-label": n, class: draft.icon === n ? "on" : "", onclick: () => { draft.icon = n; closeModal(); commit(); drawEditor(); } }, icon(n))));
-    modal(h("h2", { text: "Icon" }), grid);
+  function swatches(list, cur, pick, label) {
+    return h("div", { class: "de-swatches", role: "radiogroup", "aria-label": label }, ...list.map((c) => h("button", { class: "de-sw" + (cur === c ? " on" : "") + (c ? "" : " auto"), role: "radio",
+      "aria-checked": String(cur === c), "aria-label": c || "Automatic", title: c || "Automatic", style: c ? { "--c": c } : {}, onclick: () => pick(c) })));
   }
 
-  return { render, setView, onKeys, onPicked, refresh: () => { if (box && box.isConnected && D && ui.active()) draw(); } };
+  // ---------------------------------------------------------------------------------------- icon picker
+  // Jimmy Mixer's own icons, or any of the 6,000+ Tabler icons (outline or filled), searchable by name and tags.
+  function iconMenu(e, field) {
+    e.stopPropagation();
+    let set = pref.get("deckIconSet", "jm"), q = "", cat = "", shown = 240, timer = 0;
+    const grid = h("div", { class: "de-icongrid", role: "listbox", "aria-label": "Icons" });
+    const more = button("Show more", () => { shown += 240; fill(); });
+    const count = h("small", { class: "de-icount" });
+    const catSlot = h("span", { class: "de-icat" });
+    const search = textInput({ placeholder: "Search icons", label: "Search icons", oninput: (v) => { q = String(v || "").trim().toLowerCase(); shown = 240; clearTimeout(timer); timer = setTimeout(fill, 120); } });
+    const choose = (v) => { if (v) draft[field] = v; else delete draft[field]; closeModal(); commit(); drawEditor(); };
+    const names = () => {
+      const words = q.split(/\s+/).filter(Boolean);
+      if (set === "jm") return DECK_ICONS.filter((n) => words.every((w) => n.includes(w)));
+      let list = Object.keys(PACK[set]);
+      if (cat) list = list.filter((n) => PACK.c[n] === cat);
+      if (!words.length) return list;
+      // Icons whose name matches come first, then ones that only match by tag.
+      const byName = [], byTag = [];
+      for (const n of list) {
+        if (words.every((w) => n.includes(w))) byName.push(n);
+        else if (words.every((w) => (n + " " + (PACK.t[n] || "")).includes(w))) byTag.push(n);
+      }
+      return byName.concat(byTag);
+    };
+    function cats() {
+      if (set === "jm" || !PACK) return catSlot.replaceChildren();
+      const all = [...new Set(Object.values(PACK.c))].filter(Boolean).sort();
+      catSlot.replaceChildren(dropdown([{ value: "", text: "All kinds" }, ...all.map((c) => ({ value: c, text: c }))], cat, (v) => { cat = v; shown = 240; fill(); }, { label: "Kind", cls: "de-icatdd" }));
+    }
+    function fill() {
+      if (set !== "jm" && !PACK) {
+        grid.replaceChildren(h("div", { class: "de-iload", text: "Loading icons..." }));
+        loadPack().then((p) => { if (p) { cats(); fill(); } else grid.replaceChildren(h("div", { class: "de-iload", text: "The icon pack didn't load." })); });
+        return;
+      }
+      const list = names();
+      const prefix = set === "jm" ? "" : set === "o" ? "t:" : "tf:";
+      grid.replaceChildren(h("button", { class: "auto" + (draft[field] ? "" : " on"), onclick: () => choose("") }, h("span", { text: "Auto" })),
+        ...list.slice(0, shown).map((n) => { const full = prefix + n; return h("button", { title: n, "aria-label": n, class: draft[field] === full ? "on" : "", onclick: () => choose(full) }, anyIcon(full)); }));
+      if (!list.length) grid.append(h("div", { class: "de-iload", text: "No icons match" }));
+      more.hidden = list.length <= shown;
+      count.textContent = `${list.length.toLocaleString()} icon${list.length === 1 ? "" : "s"}`;
+    }
+    const sets = seg(set, [["jm", "Jimmy"], ["o", "Outline"], ["f", "Filled"]], (v) => { set = v; pref.set("deckIconSet", v); cat = ""; shown = 240; cats(); fill(); });
+    modal(h("h2", { text: field === "icon2" ? "Second icon" : "Icon" }), h("div", { class: "de-ihead" }, search, sets, catSlot), grid, h("div", { class: "row-flex spread" }, count, more));
+    cats();
+    fill();
+    setTimeout(() => search.focus(), 50);
+  }
+
+  return { render, setView, onKeys, onPicked, onSound, onImported, refresh: () => { if (box && box.isConnected && D && ui.active()) draw(); } };
 }
+
 
 // ---------------------------------------------------------------------------------------------- preview mode
 /** A stand-in for the engine's deck commands so the page works in a plain browser (layout tests, design). */
@@ -574,9 +886,21 @@ export function mockDeck(run, getState, emit) {
     return { id: id("pg"), name: "Main", parent: "", keys, dials };
   };
   const cfg = { enabled: false, elgatoRunning: false, devices: [
-    { key: "plus:DEMO", model: "plus", name: "Stream Deck +", present: true, connected: false, on: false, profile: "", brightness: 70 },
-    { key: "mk2:DEMO", model: "mk2", name: "Stream Deck MK.2", present: true, connected: false, on: false, profile: "", brightness: 70 }], profiles: [] };
-  const view = () => ({ ok: true, ...JSON.parse(JSON.stringify(cfg)), models: MODELS });
+    { key: "plus:DEMO", model: "plus", name: "Stream Deck +", present: true, connected: false, on: false, profile: "", brightness: 70, sleep: 0 },
+    { key: "mk2:DEMO", model: "mk2", name: "Stream Deck MK.2", present: true, connected: false, on: false, profile: "", brightness: 70, sleep: 0 }], profiles: [] };
+  const view = () => {
+    const v = { ok: true, ...JSON.parse(JSON.stringify(cfg)), models: MODELS };
+    for (const d of v.devices) { const p = cfg.profiles.find((x) => x.id === d.profile); d.page = p ? p.pages[0].id : ""; }
+    return v;
+  };
+  // Like the engine: every change sends the deck view again.
+  const changed = (res) => { if (emit) setTimeout(() => emit("deck.view", view()), 0); return res; };
+  const importDemo = (name) => {
+    const p = addProfile("mk2");
+    p.name = name;
+    p.pages[0].keys = { 0: { a: { t: "hotkey", keys: "Win+Shift+S", hold: false }, title: "Snip" }, 1: { a: { t: "open", target: "https://twitch.tv" } }, 2: { a: { t: "media", key: "volup" } } };
+    return { ok: true, id: p.id, name: p.name, keys: 3, skipped: ["Weather (com.someone.weather)", "Key 16: doesn't fit on this deck"] };
+  };
   const prof = (pid) => cfg.profiles.find((p) => p.id === pid);
   const addProfile = (model) => {
     const m = MODELS.find((x) => x.id === model);
@@ -592,30 +916,43 @@ export function mockDeck(run, getState, emit) {
     const pg = p && p.pages.find((x) => x.id === r.page);
     switch (r.cmd) {
       case "deck.view": return view();
-      case "deck.enable": cfg.enabled = !!r.on; if (!r.on) cfg.devices.forEach((d) => (d.connected = false)); return { ok: true };
+      case "deck.enable": cfg.enabled = !!r.on; if (!r.on) cfg.devices.forEach((d) => (d.connected = false)); return changed({ ok: true });
       case "deck.device": {
         const d = cfg.devices.find((x) => x.key === r.key);
         if (!d) return { ok: false, error: "Unknown deck" };
         if ("on" in r) { d.on = !!r.on; d.connected = d.on && cfg.enabled; if (d.on && !d.profile) d.profile = (cfg.profiles.find((x) => x.model === d.model) || addProfile(d.model)).id; }
         if ("profile" in r) d.profile = r.profile;
         if ("brightness" in r) d.brightness = r.brightness;
-        return { ok: true };
+        if ("sleep" in r) d.sleep = r.sleep;
+        return changed({ ok: true });
       }
-      case "deck.profile.add": return { ok: true, id: addProfile(r.model).id };
-      case "deck.profile.rename": p.name = r.name; return { ok: true };
-      case "deck.profile.remove": cfg.profiles = cfg.profiles.filter((x) => x !== p); return { ok: true };
-      case "deck.page.add": { const x = { id: id("pg"), name: r.parent ? "Folder" : "Page " + (p.pages.length + 1), parent: r.parent || "", keys: {}, dials: {} }; p.pages.push(x); return { ok: true, id: x.id }; }
-      case "deck.page.rename": pg.name = r.name; return { ok: true };
-      case "deck.page.remove": p.pages = p.pages.filter((x) => x !== pg && x.parent !== pg.id); return { ok: true };
-      case "deck.page.move": { const i = p.pages.indexOf(pg); p.pages.splice(i, 1); p.pages.splice(r.index, 0, pg); return { ok: true }; }
+      case "deck.profile.add": return changed({ ok: true, id: addProfile(r.model).id });
+      case "deck.profile.rename": p.name = r.name; return changed({ ok: true });
+      case "deck.profile.remove": cfg.profiles = cfg.profiles.filter((x) => x !== p); return changed({ ok: true });
+      case "deck.page.add": { const x = { id: id("pg"), name: r.parent ? "Folder" : "Page " + (p.pages.length + 1), parent: r.parent || "", keys: {}, dials: {} }; p.pages.push(x); return changed({ ok: true, id: x.id }); }
+      case "deck.page.rename": pg.name = r.name; return changed({ ok: true });
+      case "deck.page.remove": p.pages = p.pages.filter((x) => x !== pg && x.parent !== pg.id); return changed({ ok: true });
+      case "deck.page.move": { const i = p.pages.indexOf(pg); p.pages.splice(i, 1); p.pages.splice(r.index, 0, pg); return changed({ ok: true }); }
+      case "deck.page.app": {
+        const app = String(r.app || "").toLowerCase();
+        if (app && !/^[a-z0-9_.-]+\.exe$/.test(app)) return { ok: false, error: "Type the app's .exe name, like obs64.exe" };
+        pg.app = app;
+        return changed({ ok: true });
+      }
+      case "deck.import.list": return { ok: true, profiles: [{ id: "ProfilesV3/0F1E2D3C-DEMO.sdProfile", name: "Streaming", pages: 2 }] };
+      case "deck.import":
+        if (r.from === "installed") return changed(importDemo("Streaming"));
+        setTimeout(() => emit && emit("deck.imported", changed(importDemo("From a file"))), 50);
+        return { ok: true };
+      case "deck.sound": setTimeout(() => emit && emit("deck.sound", { file: "0123456789abcdef.wav", name: "Airhorn", error: "" }), 50); return { ok: true };
       case "deck.set": {
         const bag = r.kind === "dial" ? (pg.dials = pg.dials || {}) : (pg.keys = pg.keys || {});
         const v = r.value ? JSON.parse(JSON.stringify(r.value)) : null;
         if (v && v.a && v.a.t === "folder" && !p.pages.some((x) => x.id === v.a.page)) { const f = { id: id("pg"), name: v.title || "Folder", parent: pg.id, keys: {}, dials: {} }; p.pages.push(f); v.a.page = f.id; }
         if (v) bag[String(r.index)] = v; else delete bag[String(r.index)];
-        return { ok: true };
+        return changed({ ok: true });
       }
-      case "deck.swap": { const bag = pg.keys; const a = bag[r.a], b = bag[r.b]; delete bag[r.a]; delete bag[r.b]; if (b) bag[r.a] = b; if (a) bag[r.b] = a; return { ok: true }; }
+      case "deck.swap": { const bag = pg.keys; const a = bag[r.a], b = bag[r.b]; delete bag[r.a]; delete bag[r.b]; if (b) bag[r.a] = b; if (a) bag[r.b] = a; return changed({ ok: true }); }
       case "deck.press": {
         if (pg.parent && r.kind === "key" && r.index === 0) return { ok: true, page: r.down ? pg.parent : pg.id };
         const k = ((r.kind === "dial" ? pg.dials : pg.keys) || {})[String(r.index)];

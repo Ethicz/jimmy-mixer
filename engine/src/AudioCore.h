@@ -97,6 +97,11 @@ struct Capture {
 };
 
 /** A clip played on the Monitor output only (voice assistant before / after). Never modified once playing. */
+/** A decoded soundboard sound at the engine's rate, stereo. Never changed once it's playing. */
+struct Sound {
+    std::vector<float> l, r;
+};
+
 struct PlayClip {
     std::vector<float> l, r;
     int start = 0;   // first sample (so switching before <-> after keeps your place)
@@ -130,6 +135,14 @@ public:
     /** Where the clip is (samples), and whether it has played to the end. */
     int playPosition() const;
     bool playFinished() const;
+
+    /** Soundboard (message thread). Plays into every mix with a gain above 0, before the master levels,
+        so the Me and Stream faders still apply. Returns the voice it took (an older one is taken if all are busy). */
+    static constexpr int kVoices = 12;
+    int playSound(std::shared_ptr<const Sound> s, const float gains[MixCount], bool loop);
+    void stopSound(int voice);  // fades out over 5 ms
+    void stopAllSounds();
+    bool soundPlaying(int voice) const;
 
     // ---- audio thread (monitor output) ----
     /** Fill `frames` interleaved stereo frames of mix 0 (Me); every other mix goes to its output taps. */
@@ -170,7 +183,25 @@ private:
         std::shared_ptr<Capture> cap;
         std::unique_ptr<PlayClip> clip;
         uint64_t afterBlock = 0;
+        std::shared_ptr<const Sound> sound;
     };
+    struct Voice {
+        std::atomic<const Sound*> sound{nullptr};
+        std::atomic<uint32_t> start{0};    // bumped for every play (message thread)
+        std::atomic<uint32_t> finished{0}; // the start number the audio thread last finished
+        std::atomic<float> gain[MixCount] = {{0.0f}, {0.0f}, {0.0f}, {0.0f}, {0.0f}};
+        std::atomic<bool> loop{false}, stop{false};
+        // audio thread only
+        uint32_t seen = 0;
+        size_t pos = 0;
+        int fade = -1;
+        bool done = true;
+    };
+    std::array<Voice, kVoices> voices;
+    std::shared_ptr<const Sound> voiceHeld[kVoices]; // message thread: keeps each voice's sound alive
+    uint32_t voiceAge[kVoices] = {};                 // message thread: play order, to take the oldest
+    uint32_t voiceClock = 0;
+    void addSounds(int liveMixes);
     std::vector<Retired> retiredVoice; // message thread only
     uint64_t nextClipId = 1;
     // Written by the audio thread as (clip id << 32 | position), so a reader never mixes one clip's

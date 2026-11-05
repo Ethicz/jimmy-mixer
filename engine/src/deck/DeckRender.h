@@ -16,6 +16,9 @@ struct Look {
     juce::String imageId;     // identifies `image` for change detection
     bool hideTitle = false;
     bool empty = false;       // nothing assigned
+    int titlePos = 2;         // 0 top, 1 middle, 2 bottom
+    float titleScale = 1.0f;
+    juce::Colour titleColour; // transparent = default
 
     /** Changes whenever anything that affects the picture changes. */
     juce::String signature() const;
@@ -26,6 +29,11 @@ juce::Image drawSegment(const Look& look, int w, int h);
 juce::Image drawInfo(const juce::String& top, const juce::String& bottom, int w, int h);
 /** Big number on a key, used by "identify" so you can tell keys apart. */
 juce::Image drawNumber(int n, int w, int h);
+
+/** The full icon pack (Tabler, MIT): "t:name" outline and "tf:name" filled icons, from engine/ui/iconpack.js. */
+void setIconPack(const juce::String& packJs);
+/** True for a built-in icon name or a pack icon. */
+bool iconKnown(const juce::String& name);
 
 /** A PNG data URI of an image (for the Deck page). */
 juce::String dataUri(const juce::Image& img);

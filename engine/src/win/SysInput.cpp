@@ -11,6 +11,8 @@
 #endif
 #include <windows.h>
 #include <shellapi.h>
+#include <tlhelp32.h>
+#include <psapi.h>
 #endif
 
 namespace jm::win {
@@ -31,11 +33,21 @@ const Named kNames[] = {
     {"NumpadDecimal", 0x6E}, {"Plus", 0xBB}, {"Minus", 0xBD}, {"Comma", 0xBC}, {"Period", 0xBE},
     {";", 0xBA}, {"=", 0xBB}, {",", 0xBC}, {"-", 0xBD}, {".", 0xBE}, {"/", 0xBF}, {"`", 0xC0}, {"[", 0xDB}, {"\\", 0xDC},
     {"]", 0xDD}, {"'", 0xDE},
+    // Super Macro and other spellings
+    {"LCtrl", 0xA2}, {"RCtrl", 0xA3}, {"LShift", 0xA0}, {"RShift", 0xA1}, {"LAlt", 0xA4}, {"RAlt", 0xA5}, {"LMenu", 0xA4},
+    {"RMenu", 0xA5}, {"LWin", 0x5B}, {"RWin", 0x5C}, {"Back", 0x08}, {"Prior", 0x21}, {"Next", 0x22}, {"Snapshot", 0x2C},
+    {"Capital", 0x14}, {"Scroll", 0x91}, {"Apps", 0x5D}, {"Add", 0x6B}, {"Subtract", 0x6D}, {"Multiply", 0x6A}, {"Divide", 0x6F},
+    {"Decimal", 0x6E}, {"OEM_Plus", 0xBB}, {"OEM_Minus", 0xBD}, {"OEM_Comma", 0xBC}, {"OEM_Period", 0xBE}, {"OEM_1", 0xBA},
+    {"OEM_2", 0xBF}, {"OEM_3", 0xC0}, {"OEM_4", 0xDB}, {"OEM_5", 0xDC}, {"OEM_6", 0xDD}, {"OEM_7", 0xDE}, {"OEM_8", 0xDF},
+    {"OEM_102", 0xE2}, {"Media_Play_Pause", 0xB3}, {"Media_Next_Track", 0xB0}, {"Media_Prev_Track", 0xB1}, {"Media_Stop", 0xB2},
+    {"Volume_Mute", 0xAD}, {"Volume_Down", 0xAE}, {"Volume_Up", 0xAF}, {"Browser_Back", 0xA6}, {"Browser_Forward", 0xA7},
+    {"Browser_Refresh", 0xA8}, {"Browser_Home", 0xAC}, {"Launch_Mail", 0xB4}, {"Sleep", 0x5F},
 };
-bool isModifier(int vk) { return vk == 0x10 || vk == 0x11 || vk == 0x12 || vk == 0x5B; }
+bool isModifier(int vk) { return vk == 0x10 || vk == 0x11 || vk == 0x12 || vk == 0x5B || vk == 0x5C || (vk >= 0xA0 && vk <= 0xA5); }
 
 int keyCode(const juce::String& raw) {
-    const juce::String k = raw.trim();
+    juce::String k = raw.trim();
+    if (k.startsWithIgnoreCase("VK_")) k = k.substring(3);
     if (k.isEmpty()) return 0;
     for (auto& n : kNames)
         if (k.equalsIgnoreCase(n.name)) return n.vk;
@@ -60,6 +72,17 @@ juce::String keyName(int vk) {
     return {};
 }
 } // namespace
+
+int keyCodeOf(const juce::String& name) { return keyCode(name); }
+juce::String keyNameOf(int vk) {
+    switch (vk) { // the left/right variants read as the plain key in a combo
+        case 0xA0: case 0xA1: return "Shift";
+        case 0xA2: case 0xA3: return "Ctrl";
+        case 0xA4: case 0xA5: return "Alt";
+        case 0x5C: return "Win";
+        default: return keyName(vk);
+    }
+}
 
 std::vector<int> parseCombo(const juce::String& combo) {
     std::vector<int> out;
@@ -90,6 +113,22 @@ juce::String comboText(const juce::String& combo) {
     return names.joinIntoString("+");
 }
 
+bool isAppLink(const juce::String& t) {
+    static const juce::StringArray schemes{"spotify:", "steam:", "discord:", "ms-settings:", "microsoft-edge:", "mailto:", "obsidian:", "slack:",
+                                           "zoommtg:", "msteams:", "ms-windows-store:", "calculator:"};
+    const juce::String s = t.trim();
+    if (s.length() > 1000 || s.containsAnyOf("\r\n\t\"<>") || s.containsChar(' ')) return false;
+    for (auto& sc : schemes)
+        if (s.startsWithIgnoreCase(sc)) return true;
+    return false;
+}
+
+bool isProgramName(const juce::String& t) {
+    const juce::String s = t.trim();
+    return s.isNotEmpty() && s.length() <= 64 && s.containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.")
+           && !s.startsWith(".") && !s.contains("..");
+}
+
 bool isWebAddress(const juce::String& t) {
     const juce::URL u(t.trim());
     return (t.trim().startsWithIgnoreCase("https://") || t.trim().startsWithIgnoreCase("http://")) && u.getDomain().isNotEmpty()
@@ -101,6 +140,13 @@ void sendKeys(const std::vector<int>&, bool, bool) {}
 void typeText(const juce::String&) {}
 bool mediaKey(const juce::String&) { return false; }
 bool openTarget(const juce::String&) { return false; }
+void mouse(const juce::String&, int, int) {}
+bool closeApp(const juce::String&) { return false; }
+void lockPc() {}
+void screensOff() {}
+juce::String foregroundExe() { return {}; }
+float cpuPercent() { return 0; }
+float ramPercent() { return 0; }
 #else
 namespace {
 bool extended(int vk) {
@@ -164,14 +210,108 @@ bool mediaKey(const juce::String& w) {
 }
 
 bool openTarget(const juce::String& t) {
-    const juce::String target = t.trim();
-    if (isWebAddress(target))
+    juce::String target = t.trim();
+    if (target.length() > 2 && target.startsWithChar('"') && target.endsWithChar('"')) target = target.substring(1, target.length() - 1);
+    if (isWebAddress(target) || isAppLink(target) || isProgramName(target))
         return reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", target.toWideCharPointer(), nullptr, nullptr, SW_SHOWNORMAL)) > 32;
     if (!juce::File::isAbsolutePath(target)) return false;
     const juce::File f(target);
     if (!f.exists()) return false;
     return reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", f.getFullPathName().toWideCharPointer(), nullptr,
                                                    f.getParentDirectory().getFullPathName().toWideCharPointer(), SW_SHOWNORMAL)) > 32;
+}
+
+void mouse(const juce::String& w, int x, int y) {
+    INPUT in{};
+    in.type = INPUT_MOUSE;
+    auto send = [&](DWORD flags, DWORD data = 0) {
+        in.mi.dwFlags = flags;
+        in.mi.mouseData = data;
+        SendInput(1, &in, sizeof(INPUT));
+    };
+    if (w == "left") { send(MOUSEEVENTF_LEFTDOWN); send(MOUSEEVENTF_LEFTUP); }
+    else if (w == "right") { send(MOUSEEVENTF_RIGHTDOWN); send(MOUSEEVENTF_RIGHTUP); }
+    else if (w == "middle") { send(MOUSEEVENTF_MIDDLEDOWN); send(MOUSEEVENTF_MIDDLEUP); }
+    else if (w == "x1") { send(MOUSEEVENTF_XDOWN, XBUTTON1); send(MOUSEEVENTF_XUP, XBUTTON1); }
+    else if (w == "x2") { send(MOUSEEVENTF_XDOWN, XBUTTON2); send(MOUSEEVENTF_XUP, XBUTTON2); }
+    else if (w == "leftdouble") { for (int i = 0; i < 2; ++i) { send(MOUSEEVENTF_LEFTDOWN); send(MOUSEEVENTF_LEFTUP); } }
+    else if (w == "rightdouble") { for (int i = 0; i < 2; ++i) { send(MOUSEEVENTF_RIGHTDOWN); send(MOUSEEVENTF_RIGHTUP); } }
+    else if (w == "leftdown") send(MOUSEEVENTF_LEFTDOWN);
+    else if (w == "leftup") send(MOUSEEVENTF_LEFTUP);
+    else if (w == "rightdown") send(MOUSEEVENTF_RIGHTDOWN);
+    else if (w == "rightup") send(MOUSEEVENTF_RIGHTUP);
+    else if (w == "middledown") send(MOUSEEVENTF_MIDDLEDOWN);
+    else if (w == "middleup") send(MOUSEEVENTF_MIDDLEUP);
+    else if (w == "scroll") send(MOUSEEVENTF_WHEEL, DWORD(WHEEL_DELTA * juce::jlimit(-50, 50, x)));
+    else if (w == "hscroll") send(MOUSEEVENTF_HWHEEL, DWORD(WHEEL_DELTA * juce::jlimit(-50, 50, x)));
+    else if (w == "move") {
+        in.mi.dx = x;
+        in.mi.dy = y;
+        send(MOUSEEVENTF_MOVE);
+    } else if (w == "moveto") SetCursorPos(x, y);
+}
+
+namespace {
+juce::String exeOf(DWORD pid) {
+    HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!p) return {};
+    wchar_t buf[MAX_PATH] = {};
+    DWORD n = MAX_PATH;
+    juce::String out;
+    if (QueryFullProcessImageNameW(p, 0, buf, &n)) out = juce::File(juce::String(buf)).getFileName().toLowerCase();
+    CloseHandle(p);
+    return out;
+}
+struct CloseCtx {
+    juce::String exe;
+    int closed = 0;
+};
+BOOL CALLBACK closeEach(HWND h, LPARAM lp) {
+    auto* ctx = reinterpret_cast<CloseCtx*>(lp);
+    if (!IsWindowVisible(h) || GetWindow(h, GW_OWNER) != nullptr) return TRUE;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(h, &pid);
+    if (pid && pid != GetCurrentProcessId() && exeOf(pid) == ctx->exe) {
+        PostMessageW(h, WM_CLOSE, 0, 0);
+        ++ctx->closed;
+    }
+    return TRUE;
+}
+} // namespace
+
+bool closeApp(const juce::String& exe) {
+    CloseCtx ctx{exe.trim().toLowerCase()};
+    if (ctx.exe.isEmpty() || ctx.exe == "jimmymixer.exe") return false;
+    EnumWindows(closeEach, reinterpret_cast<LPARAM>(&ctx));
+    return ctx.closed > 0;
+}
+
+void lockPc() { LockWorkStation(); }
+void screensOff() { PostMessageW(HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, 2); }
+
+juce::String foregroundExe() {
+    HWND h = GetForegroundWindow();
+    if (!h) return {};
+    DWORD pid = 0;
+    GetWindowThreadProcessId(h, &pid);
+    return pid ? exeOf(pid) : juce::String();
+}
+
+float cpuPercent() {
+    static ULONGLONG lastIdle = 0, lastTotal = 0;
+    FILETIME idle, kernel, user;
+    if (!GetSystemTimes(&idle, &kernel, &user)) return 0;
+    auto u64 = [](FILETIME f) { return (ULONGLONG(f.dwHighDateTime) << 32) | f.dwLowDateTime; };
+    const ULONGLONG i = u64(idle), total = u64(kernel) + u64(user); // kernel time includes idle time
+    const ULONGLONG di = i - lastIdle, dt = total - lastTotal;
+    lastIdle = i;
+    lastTotal = total;
+    return dt ? float(100.0 * double(dt - di) / double(dt)) : 0.0f;
+}
+
+float ramPercent() {
+    MEMORYSTATUSEX m{sizeof(MEMORYSTATUSEX)};
+    return GlobalMemoryStatusEx(&m) ? float(m.dwMemoryLoad) : 0.0f;
 }
 #endif
 

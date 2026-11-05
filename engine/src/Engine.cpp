@@ -1,5 +1,6 @@
 #include "Engine.h"
 #include "win/Cable.h"
+#include "win/SysInput.h"
 #include "BuildInfo.h"
 
 #if JUCE_WINDOWS
@@ -118,16 +119,53 @@ void Engine::start() {
     dh.run = [this](const juce::var& r) { return command(r, Origin::Deck); };
     dh.state = [this] { return deckState(); };
     dh.emit = [this](const juce::String& ev, const juce::var& d) { if (emit) emit(ev, d); };
-    dh.pickFile = [this](std::function<void(juce::String)> done) {
+    dh.pickFile = [this](const juce::String& patterns, std::function<void(juce::String)> done) {
         if (chooser) return;
-        chooser = std::make_unique<juce::FileChooser>("Pick what this key opens",
-                                                      juce::File::getSpecialLocation(juce::File::globalApplicationsDirectory), "*");
+        const bool sound = patterns != "*";
+        chooser = std::make_unique<juce::FileChooser>(sound ? "Pick a sound" : "Pick what this key opens",
+                                                      juce::File::getSpecialLocation(sound ? juce::File::userMusicDirectory : juce::File::globalApplicationsDirectory), patterns);
         chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this, done](const juce::FileChooser& fc) {
             const juce::File f = fc.getResult();
             juce::MessageManager::callAsync([this] { chooser.reset(); });
             if (f != juce::File()) done(f.getFullPathName());
         });
     };
+    dh.mouse = [](const juce::String& w, int x, int y) { win::mouse(w, x, y); };
+    dh.foreground = [] { return win::foregroundExe(); };
+    dh.stat = [](const juce::String& w) { return w == "ram" ? win::ramPercent() : win::cpuPercent(); };
+    dh.system = [](const juce::String& what, const juce::String& arg) {
+        if (what == "close") return win::closeApp(arg);
+        if (what == "lock") { win::lockPc(); return true; }
+        if (what == "screens") { win::screensOff(); return true; }
+        if (what == "outdev") return win::setDefaultDevice(w(arg));
+        return false;
+    };
+    dh.http = [](const juce::String& method, const juce::String& url, const juce::String& body, const juce::String& type) {
+        // Off the message thread; the answer isn't needed. Only http(s) addresses get this far.
+        juce::Thread::launch([method, url, body, type] {
+            juce::URL u(url);
+            if (method != "GET") u = u.withPOSTData(body);
+            const juce::String ct = type == "form" ? "application/x-www-form-urlencoded" : type == "text" ? "text/plain" : "application/json";
+            auto opts = juce::URL::InputStreamOptions(method == "GET" ? juce::URL::ParameterHandling::inAddress : juce::URL::ParameterHandling::inPostData)
+                            .withConnectionTimeoutMs(8000)
+                            .withExtraHeaders(method == "GET" ? juce::String() : "Content-Type: " + ct)
+                            .withHttpRequestCmd(method);
+            if (auto in = u.createInputStream(opts)) in->readString(); // drain a little, then close
+        });
+    };
+    dh.playSound = [this](const juce::File& f, float db, const juce::String& mix, bool loop) {
+        auto snd = loadSound(f);
+        if (!snd) return -1;
+        float g[MixCount] = {};
+        const float gain = juce::Decibels::decibelsToGain(db);
+        const int m = model.mixIndex(mix);
+        for (int i = 0; i < model.mixCount; ++i)
+            g[i] = mix == "both" ? gain : (mix == "monitor" && i == 0) || (mix == "stream" && i == 1) || (m == i) ? gain : 0.0f;
+        return core.playSound(std::move(snd), g, loop);
+    };
+    dh.stopSound = [this](int v) { core.stopSound(v); };
+    dh.soundPlaying = [this](int v) { return core.soundPlaying(v); };
+    dh.stopAllSounds = [this] { core.stopAllSounds(); };
     decks = std::make_unique<deck::DeckManager>(dir, std::move(dh));
     openOutputs();
     pollSessions();
@@ -1137,6 +1175,37 @@ String Engine::labelMute(const ChannelModel& c, int mix) const {
         return muted == model.mixCount ? "MUTED" : muted ? "PART" : "LIVE";
     }
     return c.mix[mix].mute ? "MUTED" : "LIVE";
+}
+
+/** A soundboard sound, decoded once and kept (up to 40 files): stereo at the engine's rate, at most 2 minutes. */
+std::shared_ptr<const Sound> Engine::loadSound(const juce::File& f) {
+    const String key = f.getFullPathName();
+    if (auto it = sounds.find(key); it != sounds.end()) return it->second;
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> rd(fm.createReaderFor(f));
+    if (!rd || rd->sampleRate <= 0 || rd->lengthInSamples <= 0) return nullptr;
+    const int64_t maxIn = int64_t(rd->sampleRate * 120.0);
+    const int n = int(std::min<int64_t>(rd->lengthInSamples, maxIn));
+    juce::AudioBuffer<float> in(2, n);
+    rd->read(&in, 0, n, 0, true, true);
+    if (rd->numChannels == 1) in.copyFrom(1, 0, in, 0, 0, n);
+    auto snd = std::make_shared<Sound>();
+    const double ratio = rd->sampleRate / kRate;
+    const int outN = int(double(n) / ratio);
+    snd->l.resize(size_t(outN));
+    snd->r.resize(size_t(outN));
+    if (std::abs(ratio - 1.0) < 1e-9) {
+        std::copy(in.getReadPointer(0), in.getReadPointer(0) + outN, snd->l.begin());
+        std::copy(in.getReadPointer(1), in.getReadPointer(1) + outN, snd->r.begin());
+    } else {
+        juce::LagrangeInterpolator li, ri;
+        li.process(ratio, in.getReadPointer(0), snd->l.data(), outN);
+        ri.process(ratio, in.getReadPointer(1), snd->r.data(), outN);
+    }
+    if (sounds.size() >= 40) sounds.erase(sounds.begin());
+    sounds[key] = snd;
+    return snd;
 }
 
 /** What deck keys show: names and levels only, no device ids or paths. */

@@ -47,7 +47,17 @@ struct Host {
     std::function<void(const juce::String&)> type;
     std::function<bool(const juce::String&)> media;
     std::function<bool(const juce::String&)> open;
-    std::function<void(std::function<void(juce::String)>)> pickFile; // native file chooser
+    std::function<void(const juce::String& patterns, std::function<void(juce::String)>)> pickFile; // native file chooser
+    std::function<void(const juce::String&, int, int)> mouse;
+    std::function<juce::String()> foreground;                 // exe in front, lower-case
+    std::function<bool(const juce::String& what, const juce::String& arg)> system; // "close", "lock", "screens", "outdev"
+    std::function<float(const juce::String& what)> stat;      // "cpu", "ram": 0..100
+    std::function<void(const juce::String& method, const juce::String& url, const juce::String& body, const juce::String& type)> http;
+    // Soundboard (the engine's audio core). `mix`: "both", "monitor", "stream" or a mix id.
+    std::function<int(const juce::File&, float db, const juce::String& mix, bool loop)> playSound;
+    std::function<void(int voice)> stopSound;
+    std::function<bool(int voice)> soundPlaying;
+    std::function<void()> stopAllSounds;
 };
 
 class DeckManager {
@@ -67,11 +77,22 @@ public:
     /** Tests: scan and connect right now instead of on the background thread. */
     void scanNow();
     int connectedCount() const { return int(conns.size()); }
+    using Files = std::map<juce::String, juce::MemoryBlock>; // path inside the .sdProfile folder
+    /** A Stream Deck profile's files as a layout (not saved). Public for the tests. */
+    juce::var importProfile(const Files& files, const juce::String& model, juce::StringArray& skipped, int& keys);
 
 private:
     struct Conn;
     struct Timer {
         juce::int64 endsAt = 0, doneAt = 0;
+    };
+    struct Press { // a key with a long-press action, held right now
+        juce::int64 at = 0;
+        bool fired = false;
+    };
+    struct Watch {
+        juce::int64 startedAt = 0; // running since (0 = stopped)
+        juce::int64 total = 0;     // ms counted before that
     };
 
     // config
@@ -100,12 +121,26 @@ private:
     void refreshWatch(bool force);
     juce::Image loadImage(const juce::String& id);
     juce::String storeImage(const juce::String& dataUrl, juce::String& error);
+    juce::String storeImageData(const void* data, size_t size, juce::String& error);
 
     // actions
     void handle(Conn* c, const juce::String& profileId, juce::String& pageId, std::vector<juce::String>& stack, const Event& e);
     void runAction(const juce::var& a, bool down, bool up, int turn, Conn* c, const juce::String& profileId, juce::String& pageId,
                    std::vector<juce::String>& stack, const juce::String& timerKey);
     void navigate(const juce::String& profileId, juce::String& pageId, std::vector<juce::String>& stack, const juce::String& to);
+    void runMacro(const juce::String& script, bool newlineEnter, int delayMs);
+    // Stream Deck import (DeckImport.cpp)
+    juce::var importAction(const juce::var& act, const juce::String& pageDir, const Files& files, bool encoder, std::map<juce::String, juce::String>& pageIds,
+                           juce::StringArray& skipped, const juce::String& where, juce::var& keyOut);
+    juce::String importImage(const juce::String& pageDir, const juce::String& rel, const Files& files);
+    juce::var installedProfiles();
+    bool readProfileFolder(const juce::File& folder, Files& out, juce::String& error);
+    bool readProfileZip(const juce::File& file, Files& out, juce::String& error);
+    juce::var finishImport(const Files& files, const juce::String& model);
+    void smartPages();
+    juce::var& state(const char* bag);
+    juce::String soundFile(const juce::String& id) const;
+    juce::String storeSound(const juce::String& path, juce::String& error);
 
     juce::File dir;
     Host host;
@@ -113,6 +148,14 @@ private:
     std::vector<std::unique_ptr<Conn>> conns;
     std::vector<Found> seen;
     std::map<juce::String, Timer> timers;
+    std::map<juce::String, Press> presses;   // "conn|profile/page/index"
+    std::map<juce::String, int> toggles;     // two-state keys: 0 or 1
+    std::map<juce::String, Watch> watches;   // stopwatches
+    std::map<juce::String, int> voices;      // sound keys -> the voice playing them
+    float cpu = 0, ram = 0;
+    juce::int64 lastStat = 0, lastSmart = 0;
+    juce::String lastFg;
+    bool stateDirty = false;
     std::map<juce::String, juce::Image> images;
     juce::var mixer; // last host.state()
     int frame = 0;

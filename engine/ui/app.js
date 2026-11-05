@@ -442,7 +442,7 @@ let deckUiObj = null;
 function deckUi() {
   if (!deckUiObj) deckUiObj = deckPage({ h, icon, button, iconButton, dropdown, fswitch, textInput, toast, menu, modal, closeModal, actions, call, jm, pref, askName, confirmBox,
     channels: () => (S ? S.model.channels : []), mixes: () => (S ? mixList() : []), presets: () => (S ? S.presets : []),
-    voices: () => VOICE_IDS.map((id, i) => ({ id, name: voiceNames()[i] || id })), active: () => page === "deck" });
+    voices: () => VOICE_IDS.map((id, i) => ({ id, name: voiceNames()[i] || id })), outputs: () => (S && S.devices ? S.devices.render || [] : []), active: () => page === "deck" });
   return deckUiObj;
 }
 let deckSig = "";
@@ -2484,6 +2484,8 @@ on("cable", wizCable);
 on("deck.view", (v) => deckUi().setView(v));
 on("deck.keys", (ev) => deckUi().onKeys(ev));
 on("deck.picked", (d) => deckUi().onPicked(d));
+on("deck.sound", (d) => deckUi().onSound(d));
+on("deck.imported", (d) => deckUi().onImported(d));
 on("midi", onMidi);
 on("probe", onProbe);
 on("fxCrash", (d) => toast(d.plugin ? `${d.plugin} crashed on ${d.channelName}. Audio is still playing. Open its effects to reload.` : `Effects on ${d.channelName} stopped. Audio is still playing.`, true));

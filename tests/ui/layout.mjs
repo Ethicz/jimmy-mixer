@@ -218,6 +218,88 @@ try {
       await page.locator(".dial").first().click();
       await page.waitForSelector(".de-picker");
       await fits("deck: dial editor");
+      // Typing a key's title: the deck view comes back after every save, and must not steal the cursor.
+      await page.locator(".dk-grid .dk").first().click();
+      await page.waitForSelector('.deck-edit input[aria-label="Title"]');
+      await page.locator('.deck-edit input[aria-label="Title"]').click();
+      await page.keyboard.type("Stream", { delay: 650 });
+      const typed = await page.evaluate(() => { const el = document.activeElement; return { focus: !!el && el.getAttribute("aria-label") === "Title", value: el ? el.value : "" }; });
+      if (!typed.focus || typed.value !== "Stream") fail(where, `typing a title: focus ${typed.focus}, got "${typed.value}"`); else pass("typing a key title keeps the cursor while the deck updates");
+      await page.waitForTimeout(900);
+      const savedTitle = await page.evaluate(() => document.querySelector(".dk-grid .dk").getAttribute("aria-label"));
+      if (!savedTitle.endsWith(": Stream")) fail(where, `the key's saved title: "${savedTitle}"`); else pass("the typed title is saved on the key");
+      // Type, then pick another key straight away: the title stays with the key it was typed on.
+      await page.locator(".dk-grid .dk").nth(2).click();
+      await page.locator('.deck-edit input[aria-label="Title"]').click();
+      await page.keyboard.type("Quick");
+      await page.locator(".dk-grid .dk").nth(3).click();
+      await page.waitForTimeout(900);
+      const quick = await page.evaluate(() => [...document.querySelectorAll(".dk-grid .dk")].slice(2, 4).map((e) => e.getAttribute("aria-label")));
+      if (!quick[0].endsWith(": Quick") || quick[1].includes("Quick")) fail(where, `quick title went to: ${quick.join(" / ")}`); else pass("a title typed just before picking another key stays on its own key");
+      // The new key types are in the catalog, with their settings.
+      await page.locator(".dk-grid .dk").nth(1).click();
+      await page.locator('.de-head fluent-button[title="Clear"]').click();
+      await page.waitForSelector(".de-tile");
+      const tiles = await page.$$eval(".de-tile", (els) => els.map((e) => e.dataset.action));
+      const want = ["macro", "sound", "soundstop", "close", "http", "power", "clock", "stat", "counter", "stopwatch", "switch2", "random", "layout", "outdev", "sleep"];
+      const missing = want.filter((t) => !tiles.includes(t));
+      if (missing.length) fail(where, `catalog is missing ${missing.join(", ")}`); else pass("the catalog has every new key type");
+      await fits("deck: catalog");
+      await page.locator('.de-tile[data-action="macro"]').click();
+      await page.waitForSelector(".de-macro");
+      await page.locator(".de-chip", { hasText: "Enter" }).click();
+      const macro = await page.$eval('.de-macro textarea', (t) => t.value);
+      if (macro !== "{{enter}}") fail(where, `macro insert gave "${macro}"`); else pass("macro buttons insert Super Macro codes");
+      const held = await page.locator(".de-sec h4", { hasText: "When held" }).count();
+      if (!held) fail(where, "no long-press setting"); else pass("keys have a long-press action");
+      await fits("deck: macro editor");
+      await page.locator(".de-action fluent-button", { hasText: "Change" }).click();
+      await page.locator('.de-tile[data-action="switch2"]').click();
+      await page.waitForSelector(".de-sub");
+      const two = await page.locator(".de-sec h4", { hasText: "Second look" }).count();
+      if (!two) fail(where, "two-state key has no second look"); else pass("two-state keys have two actions and a second look");
+      await page.locator(".de-action fluent-button", { hasText: "Change" }).click();
+      await page.locator('.de-tile[data-action="sound"]').click();
+      await page.locator(".de-open fluent-button", { hasText: "Pick" }).click();
+      await page.waitForFunction(() => { const n = document.querySelector(".de-sname"); return n && n.textContent === "Airhorn"; }, null, { timeout: 3000 }).then(() => pass("a picked sound shows on its key's settings"), () => fail(where, "picking a sound didn't show it"));
+      await fits("deck: sound editor");
+      // The icon pack: search thousands of icons.
+      await page.locator(".de-iconbtn").first().click();
+      await page.waitForSelector(".de-ihead");
+      await page.locator(".de-ihead .deck-seg button", { hasText: "Outline" }).click();
+      await page.locator(".de-ihead fluent-text-input").click();
+      await page.keyboard.type("twitch");
+      await page.waitForFunction(() => document.querySelectorAll('.de-icongrid button[title*="twitch"]').length > 0, null, { timeout: 8000 }).catch(() => {});
+      const found = await page.evaluate(() => ({ n: document.querySelectorAll('.de-icongrid button[title]').length, first: (document.querySelector('.de-icongrid button[title]') || {}).title || "",
+        paths: (document.querySelector('.de-icongrid button[title] svg') || { childElementCount: 0 }).childElementCount }));
+      if (!found.n || !found.first.includes("twitch") || !found.paths) fail(where, `icon search: ${found.n} results, first "${found.first}"`); else pass("the built-in icon pack is searchable");
+      await fits("deck: icon picker");
+      await page.screenshot({ path: path.join(shots, `${tag}-deck-icons.png`) });
+      await page.locator('.de-icongrid button[title]').first().click();
+      await page.waitForSelector(".de-iconbtn small");
+      const picked = await page.$eval(".de-iconbtn small", (e) => e.textContent);
+      if (!picked.includes("twitch")) fail(where, `picked icon shows "${picked}"`); else pass("a pack icon can be put on a key");
+      // Following an app.
+      await page.locator(".deck-tab.on").click({ button: "right" });
+      await page.getByRole("menuitem", { name: "Follow an app" }).click();
+      await page.locator(".modal fluent-text-input").click();
+      await page.keyboard.type("obs64");
+      await page.locator(".modal fluent-button", { hasText: "Save" }).click();
+      await page.waitForSelector(".deck-tab.follows", { timeout: 3000 }).then(() => pass("a page can follow an app"), () => fail(where, "following an app didn't stick"));
+      // Importing a Stream Deck profile.
+      await page.locator('fluent-button[title="Layout options"]').click();
+      await page.getByRole("menuitem", { name: "Import Stream Deck profile" }).click();
+      await page.waitForSelector(".dimp");
+      await fits("deck: import");
+      await page.locator(".dimp fluent-button", { hasText: "Import" }).click();
+      await page.waitForSelector(".dimp-skip");
+      const rep = await page.evaluate(() => ({ title: document.querySelector(".modal h2").textContent, left: document.querySelectorAll(".dimp-skip li").length }));
+      if (!rep.title.includes("Streaming") || rep.left !== 2) fail(where, `import report: "${rep.title}", ${rep.left} left out`); else pass("importing a profile says what it brought over and what it left out");
+      await page.screenshot({ path: path.join(shots, `${tag}-deck-imported.png`) });
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(300);
+      const imported = await page.evaluate(() => document.querySelectorAll(".dk-grid .dk:not(.empty)").length);
+      if (imported !== 3) fail(where, `the imported layout shows ${imported} keys`); else pass("the imported layout is the one on screen");
       await page.locator(".deck-seg button", { hasText: "Use" }).click();
       await page.waitForSelector(".deck-stage.use");
       await page.locator(".dk-grid .dk").first().dispatchEvent("pointerdown");
@@ -237,6 +319,8 @@ try {
       const conn = await page.$$eval(".ddn small.ok", (els) => els.length);
       if (conn !== 1) fail(where, "ticking a deck doesn't connect it"); else pass("ticking a deck connects just that one");
       await fits("deck: decks dialog");
+      const sleepDd = await page.$$eval(".ddev fluent-dropdown", (els) => els.some((e) => (e.getAttribute("aria-label") || "").includes("sleep")));
+      if (!sleepDd) fail(where, "no sleep setting for a connected deck"); else pass("each deck can go to sleep on its own");
       await page.screenshot({ path: path.join(shots, `${tag}-deck-devices.png`) });
       await page.keyboard.press("Escape");
       await page.waitForTimeout(200);

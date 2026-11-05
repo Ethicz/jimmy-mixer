@@ -434,3 +434,199 @@ inline void runManager() {
     tmp.deleteRecursively();
 }
 } // namespace deckcheck
+
+// ---------------------------------------------------------------------------------------------- Build 56 features
+#include "deck/DeckMacro.h"
+
+namespace deckcheck {
+
+inline Bytes pngBytes(juce::Colour c) {
+    juce::Image img(juce::Image::RGB, 144, 144, true);
+    juce::Graphics(img).fillAll(c);
+    juce::MemoryOutputStream out;
+    juce::PNGImageFormat().writeImageToStream(img, out);
+    const auto* d = static_cast<const uint8_t*>(out.getData());
+    return Bytes(d, d + out.getDataSize());
+}
+
+inline void runFeatures() {
+    std::printf("\n== Deck features\n");
+    setIconPack(juce::File(JM_SOURCE_DIR "/engine/ui/iconpack.js").loadFileAsString());
+    CHECK(iconKnown("t:brand-twitch") || iconKnown("t:heart"), "the full icon pack loads");
+    CHECK(iconKnown("tf:heart") && !iconKnown("t:no-such-icon"), "filled pack icons are known, made-up ones aren't");
+    {
+        Look l;
+        l.icon = "tf:heart";
+        l.title = "Love";
+        const juce::Image img = drawKey(l, 96, 96);
+        const juce::Image::BitmapData bd(img, juce::Image::BitmapData::readOnly);
+        int bright = 0;
+        for (int y = 20; y < 60; ++y)
+            for (int x = 30; x < 66; ++x) bright += bd.getPixelColour(x, y).getBrightness() > 0.8f ? 1 : 0;
+        CHECK(bright > 200, "a filled pack icon is drawn filled");
+    }
+
+    // ---- macros (Super Macro syntax)
+    {
+        const auto m = parseMacro("{{win}{e}}{{pause:400}}{{alt}{d}}c:\\Program Files\\{{enter}}");
+        CHECK(m.size() == 5 && m[0].kind == MacroStep::Chord && m[0].vks.size() == 2 && m[0].vks[0] == 0x5B && m[0].vks[1] == 'E', "macro: {{win}{e}} is Win+E");
+        CHECK(m[1].kind == MacroStep::Pause && m[1].ms == 400 && m[3].kind == MacroStep::Text && m[3].text == "c:\\Program Files\\" && m[4].vks[0] == 0x0D,
+              "macro: pause, typed text and {{enter}}");
+        const auto n = parseMacro("hi\nthere{{//}} note\n{{keypress:c:3:100}}{{mscrollup:2}}{{VK_A}}");
+        int chords = 0, pauses = 0;
+        for (auto& s : n) { chords += s.kind == MacroStep::Chord ? 1 : 0; pauses += s.kind == MacroStep::Pause ? 1 : 0; }
+        CHECK(n[0].text == "hi" && n[1].vks[0] == 0x0D && n[2].text == "there", "macro: a new line presses Enter, comments are skipped");
+        CHECK(chords == 1 + 3 + 1 && pauses == 2, "macro: keypress repeats with waits between");
+        CHECK(parseMacro("{{nonsense}{zz}}ok").size() == 1, "macro: unknown keys are skipped, not typed");
+        {
+            const auto ms = parseMacro("{{mleftclick}}{{mscrollup:2}}");
+            CHECK(ms.size() == 2 && ms[0].kind == MacroStep::Mouse && ms[0].text == "left" && ms[1].text == "scroll" && ms[1].x == 2, "macro: mouse clicks and scrolling");
+        }
+        CHECK(macroDuration(parseMacro("{{pause:250}}{{pause:250}}")) == 500, "macro duration adds its pauses");
+    }
+
+    // ---- Stream Deck profile import (made-up profile in the real format)
+    const juce::File tmp = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("jm-deck-features");
+    tmp.deleteRecursively();
+    std::vector<juce::var> ran;
+    std::vector<std::vector<int>> vks;
+    std::vector<juce::String> opened;
+    std::vector<juce::String> sounds;
+    juce::String fg = "explorer.exe";
+    Host host;
+    host.run = [&](const juce::var& r) { ran.push_back(r); return o({{"ok", true}}); };
+    host.state = [] { return o({{"channels", juce::Array<juce::var>()}}); };
+    host.keys = [&](const std::vector<int>& v, bool, bool) { vks.push_back(v); };
+    host.open = [&](const juce::String& t) { opened.push_back(t); return true; };
+    host.foreground = [&] { return fg; };
+    host.playSound = [&](const juce::File& f, float, const juce::String& mix, bool) { sounds.push_back(f.getFileName() + "|" + mix); return 3; };
+    host.soundPlaying = [](int) { return false; };
+    DeckManager dm(tmp, host, false);
+    {
+        DeckManager::Files files;
+        auto putJson = [&](const juce::String& path, const juce::String& json) { files[path] = juce::MemoryBlock(json.toRawUTF8(), json.getNumBytesAsUTF8()); };
+        putJson("manifest.json", R"({"Device":{"Model":"20GAA9902"},"Name":"Gaming","Pages":{"Current":"aaaa","Pages":["aaaa","bbbb"]},"Version":"3.0"})");
+        putJson("Profiles/AAAA/manifest.json", R"({"Controllers":[{"Type":"Keypad","Actions":{
+            "2,0":{"UUID":"com.elgato.streamdeck.system.hotkey","Settings":{"Hotkeys":[{"KeyCmd":true,"KeyCtrl":false,"KeyModifiers":9,"KeyOption":false,"KeyShift":true,"VKeyCode":83},{"VKeyCode":-1}]},"State":0,"States":[{"Image":"Images/A.png","Title":"Screen\n\n\nShot","ShowTitle":true,"TitleAlignment":"top","TitleColor":"#ff0000","FontSize":16}]},
+            "0,0":{"UUID":"com.elgato.streamdeck.profile.openchild","Settings":{"ProfileUUID":"cccc"},"States":[{"Title":"Apps"}]},
+            "0,2":{"UUID":"com.elgato.streamdeck.system.multimedia","Settings":{"actionIdx":5},"States":[{}]},
+            "1,1":{"UUID":"com.elgato.streamdeck.system.text","Settings":{"pastedText":"gg","isSendingEnter":true},"States":[{}]},
+            "1,0":{"UUID":"com.elgato.streamdeck.system.website","Settings":{"path":"https://twitch.tv","openInBrowser":true},"States":[{}]},
+            "3,0":{"UUID":"com.barraider.supermacro","Settings":{"inputText":"{{ctrl}{c}}","longPressInputText":"{{ctrl}{v}}"},"States":[{}]},
+            "4,0":{"UUID":"com.pixelslasher.jimmymixer.mute","Settings":{"channel":"mic","mix":"all"},"States":[{}]},
+            "4,1":{"UUID":"com.barraider.keystrokeptt","Settings":{"command":"{{f13}}"},"States":[{}]},
+            "4,2":{"UUID":"com.someone.weather","Name":"Weather","Settings":{},"States":[{}]},
+            "9,9":{"UUID":"com.elgato.streamdeck.system.text","Settings":{"pastedText":"x"},"States":[{}]}}}],"Name":""})");
+        files["Profiles/AAAA/Images/A.png"] = [&] { const Bytes b = pngBytes(juce::Colours::orange); return juce::MemoryBlock(b.data(), b.size()); }();
+        putJson("Profiles/BBBB/manifest.json", R"({"Controllers":[{"Type":"Keypad","Actions":{"0,2":{"UUID":"com.elgato.streamdeck.page.previous","Settings":{},"States":[{}]}}}],"Name":""})");
+        putJson("Profiles/CCCC/manifest.json", R"({"Controllers":[{"Type":"Keypad","Actions":{"0,0":{"UUID":"com.elgato.streamdeck.profile.backtoparent","Settings":{},"States":[{}]},
+            "1,1":{"UUID":"com.elgato.streamdeck.system.open","Settings":{"path":"mspaint"},"States":[{}]}}}],"Name":""})");
+        juce::StringArray skipped;
+        int keys = 0;
+        const juce::var p = dm.importProfile(files, {}, skipped, keys);
+        CHECK(p.isObject() && p["model"].toString() == "mk2" && p["name"].toString() == "Gaming", "import: an MK.2 profile becomes an MK.2 layout");
+        auto* pages = p["pages"].getArray();
+        CHECK(pages && pages->size() == 3, "import: two pages and the folder");
+        if (pages && pages->size() == 3) {
+            const juce::var k = (*pages)[0]["keys"];
+            CHECK(k["2"]["a"]["keys"].toString() == "Shift+Win+S" || k["2"]["a"]["keys"].toString() == "Win+Shift+S", "import: hotkey Win+Shift+S");
+            CHECK(k["2"]["img"].toString().length() == 16 && k["2"]["title"].toString() == "Screen Shot" && k["2"]["tpos"] == "top" && k["2"]["tcolor"] == "#ff0000"
+                      && k["2"]["tsize"] == "l",
+                  "import: picture, title (one line), its position, colour and size");
+            CHECK(k["10"]["a"]["key"].toString() == "volup" && k["6"]["a"]["text"].toString() == "gg" && bool(k["6"]["a"]["enter"]), "import: media key and text");
+            CHECK(k["1"]["a"]["target"].toString() == "https://twitch.tv", "import: website");
+            CHECK(k["3"]["a"]["t"].toString() == "macro" && k["3"]["h"]["script"].toString() == "{{ctrl}{v}}", "import: Super Macro, with its long press");
+            CHECK(k["9"]["a"]["t"].toString() == "hotkey" && k["9"]["a"]["keys"].toString() == "F13" && bool(k["9"]["a"]["hold"]), "import: Keystroke PTT is a held hotkey");
+            CHECK(k["4"]["a"]["t"].toString() == "mute" && k["4"]["a"]["ch"].toString() == "mic", "import: Jimmy Mixer's old plugin keys keep working");
+            const juce::String folder = k["0"]["a"]["page"].toString();
+            CHECK((*pages)[2]["id"].toString() == folder && (*pages)[2]["parent"] == (*pages)[0]["id"] && (*pages)[2]["keys"]["6"]["a"]["target"].toString() == "mspaint",
+                  "import: folder page, opened from its key, with an app opened by name");
+            CHECK((*pages)[1]["keys"]["10"]["a"]["to"].toString() == "prev", "import: previous page key");
+        }
+        CHECK(skipped.joinIntoString("|").contains("Weather") && skipped.joinIntoString("|").contains("doesn't fit"), "import: says what it couldn't bring over");
+    }
+
+    // ---- long press, two-state keys, counters, smart pages, sounds (through the on-screen deck)
+    const juce::var r = dm.command("deck.profile.add", o({{"model", "mk2"}}));
+    const juce::String prof = r["id"].toString();
+    auto profOf = [&] { for (auto& p : *dm.view()["profiles"].getArray()) if (p["id"].toString() == prof) return p; return juce::var(); };
+    const juce::String page = profOf()["pages"][0]["id"].toString();
+    auto set = [&](int i, const juce::var& v) { return dm.command("deck.set", o({{"profile", prof}, {"page", page}, {"index", i}, {"value", v}})); };
+    auto press = [&](int i, bool down) { return dm.command("deck.press", o({{"profile", prof}, {"page", page}, {"index", i}, {"down", down}})); };
+    auto key = [&](int i) { return profOf()["pages"][0]["keys"][juce::Identifier(juce::String(i))]; };
+
+    set(0, o({{"a", o({{"t", "hotkey"}, {"keys", "f13"}})}, {"h", o({{"t", "hotkey"}, {"keys", "f14"}})}, {"tpos", "middle"}, {"tsize", "xl"}, {"tcolor", "red"}}));
+    CHECK(key(0)["tpos"] == "middle" && !key(0).hasProperty("tsize") && !key(0).hasProperty("tcolor"), "title style: good values kept, bad ones dropped");
+    vks.clear();
+    press(0, true);
+    press(0, false);
+    CHECK(vks.size() == 1 && vks[0][0] == 0x7C, "long-press key: a short press runs the main action");
+    press(0, true);
+    waitFor(dm, [&] { return !vks.empty() && vks.size() == 2; }, 1500);
+    press(0, false);
+    CHECK(vks.size() == 2 && vks[1][0] == 0x7D, "long-press key: holding runs the long one (and only that)");
+
+    set(1, o({{"a", o({{"t", "switch2"}, {"a1", o({{"t", "hotkey"}, {"keys", "f15"}})}, {"a2", o({{"t", "hotkey"}, {"keys", "f16"}})}})}}));
+    vks.clear();
+    for (int i = 0; i < 3; ++i) { press(1, true); press(1, false); }
+    CHECK(vks.size() == 3 && vks[0][0] == 0x7E && vks[1][0] == 0x7F && vks[2][0] == 0x7E, "two-state key alternates its two actions");
+
+    set(2, o({{"a", o({{"t", "counter"}, {"step", 2}})}}));
+    for (int i = 0; i < 3; ++i) { press(2, true); press(2, false); }
+    auto count = [&] { return int(dm.view()["profiles"].isArray() ? 0 : 0) + 0; };
+    juce::ignoreUnused(count);
+    press(2, true);
+    waitFor(dm, [&] { return false; }, 700);
+    press(2, false);
+    set(3, o({{"a", o({{"t", "counter"}})}}));
+    for (int i = 0; i < 2; ++i) { press(3, true); press(3, false); }
+    {
+        const juce::var st = juce::JSON::parse(tmp.getChildFile("decks.json"));
+        juce::ignoreUnused(st);
+    }
+    // the counter values are drawn on the keys; check them through the saved state after a save
+    dm.command("deck.page.rename", o({{"profile", prof}, {"page", page}, {"name", "Main"}})); // forces a save
+    {
+        const juce::var st = juce::JSON::parse(tmp.getChildFile("decks.json"))["state"]["counters"];
+        CHECK(int(st[juce::Identifier(prof + "/" + page + "/2")]) == 0 && int(st[juce::Identifier(prof + "/" + page + "/3")]) == 2,
+              "counter counts up, and a long press resets it");
+    }
+
+    set(4, o({{"a", o({{"t", "open"}, {"target", "ms-settings:sound"}})}}));
+    set(5, o({{"a", o({{"t", "open"}, {"target", "javascript:alert(1)"}})}}));
+    CHECK(key(4)["a"]["target"].toString() == "ms-settings:sound" && key(5)["a"]["target"].toString().isEmpty(), "Open: known app links yes, other schemes no");
+    set(6, o({{"a", o({{"t", "close"}, {"exe", "Discord.exe"}})}}));
+    set(7, o({{"a", o({{"t", "close"}, {"exe", "..\\evil.exe"}})}}));
+    CHECK(key(6)["a"]["exe"].toString() == "discord.exe" && key(7)["a"]["exe"].toString().isEmpty(), "Close app: only a plain .exe name");
+    set(8, o({{"a", o({{"t", "http"}, {"method", "POST"}, {"url", "file:///c:/x"}})}}));
+    CHECK(key(8)["a"]["url"].toString().isEmpty(), "web request: only http(s) addresses");
+
+    tmp.getChildFile("deck-sounds").createDirectory();
+    tmp.getChildFile("deck-sounds").getChildFile("0123456789abcdef.wav").replaceWithText("not really audio");
+    set(9, o({{"a", o({{"t", "sound"}, {"file", "0123456789abcdef.wav"}, {"mix", "stream"}})}}));
+    set(10, o({{"a", o({{"t", "sound"}, {"file", "../../secrets.wav"}})}}));
+    press(9, true);
+    press(9, false);
+    CHECK(sounds.size() == 1 && sounds[0] == "0123456789abcdef.wav|stream", "sound key plays its file on the mix it's set to");
+    CHECK(key(10)["a"]["file"].toString().isEmpty(), "sound keys only point at their own copies");
+
+    // Smart page: a page that follows an app, on a connected deck.
+    const juce::String game = dm.command("deck.page.add", o({{"profile", prof}, {"name", "Game"}}))["id"].toString();
+    CHECK(bool(dm.command("deck.page.app", o({{"profile", prof}, {"page", game}, {"app", "Game.exe"}}))["ok"]), "a page can follow an app");
+    CHECK(!bool(dm.command("deck.page.app", o({{"profile", prof}, {"page", game}, {"app", "c:\\x\\game.exe"}}))["ok"]), "...by its .exe name only");
+    FakeDeck* fake = nullptr;
+    dm.scanner = [] { Found f; f.key = "mk2:F1"; f.model = findModel("mk2"); return std::vector<Found>{f}; };
+    dm.opener = [&](const Found&) -> std::unique_ptr<Transport> { auto t = std::make_unique<FakeDeck>(); fake = t.get(); return t; };
+    dm.command("deck.enable", o({{"on", true}}));
+    dm.scanNow();
+    dm.command("deck.device", o({{"key", "mk2:F1"}, {"on", true}, {"profile", prof}}));
+    dm.command("deck.device", o({{"key", "mk2:F1"}, {"profile", prof}}));
+    auto devPage = [&] { return dm.view()["devices"][0]["page"].toString(); };
+    CHECK(devPage() == page, "the deck starts on the first page");
+    fg = "game.exe";
+    CHECK(waitFor(dm, [&] { return devPage() == game; }, 2000), "the game's page shows while the game is in front");
+    fg = "explorer.exe";
+    CHECK(waitFor(dm, [&] { return devPage() == page; }, 2000), "...and the deck goes back when it isn't");
+    tmp.deleteRecursively();
+}
+} // namespace deckcheck

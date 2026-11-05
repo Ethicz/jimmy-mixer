@@ -56,6 +56,83 @@ bool AudioCore::playFinished() const {
     return uint32_t(s >> 32) == uint32_t(clipLive->id) && int(uint32_t(s)) >= int(clipLive->l.size());
 }
 
+int AudioCore::playSound(std::shared_ptr<const Sound> s, const float gains[MixCount], bool loop) {
+    if (!s || s->l.empty()) return -1;
+    int pick = -1;
+    for (int i = 0; i < kVoices && pick < 0; ++i)
+        if (!soundPlaying(i)) pick = i;
+    if (pick < 0) { // all busy: take the one that started longest ago
+        pick = 0;
+        for (int i = 1; i < kVoices; ++i)
+            if (voiceAge[i] < voiceAge[pick]) pick = i;
+    }
+    Voice& v = voices[size_t(pick)];
+    for (int m = 0; m < MixCount; ++m) v.gain[m].store(gains[m], std::memory_order_relaxed);
+    v.loop.store(loop, std::memory_order_relaxed);
+    v.stop.store(false, std::memory_order_relaxed);
+    v.sound.store(s.get(), std::memory_order_seq_cst); // swap first, then retire the old one (see startCapture)
+    if (voiceHeld[pick]) retiredVoice.push_back({nullptr, nullptr, blocksRendered.load(std::memory_order_seq_cst) + 1, std::move(voiceHeld[pick])});
+    voiceHeld[pick] = std::move(s);
+    v.start.fetch_add(1, std::memory_order_seq_cst);
+    voiceAge[pick] = ++voiceClock;
+    return pick;
+}
+
+void AudioCore::stopSound(int i) {
+    if (i >= 0 && i < kVoices) voices[size_t(i)].stop.store(true, std::memory_order_relaxed);
+}
+
+void AudioCore::stopAllSounds() {
+    for (int i = 0; i < kVoices; ++i) stopSound(i);
+}
+
+bool AudioCore::soundPlaying(int i) const {
+    if (i < 0 || i >= kVoices || !voiceHeld[i]) return false;
+    const Voice& v = voices[size_t(i)];
+    return v.finished.load(std::memory_order_acquire) != v.start.load(std::memory_order_acquire);
+}
+
+/** Audio thread: every soundboard voice into the mix buses (before master levels). */
+void AudioCore::addSounds(int liveMixes) {
+    for (auto& v : voices) {
+        const Sound* s = v.sound.load(std::memory_order_seq_cst);
+        if (!s) continue;
+        const uint32_t st = v.start.load(std::memory_order_acquire);
+        if (st != v.seen) {
+            v.seen = st;
+            v.pos = 0;
+            v.fade = -1;
+            v.done = false;
+        }
+        if (v.done) continue;
+        if (v.stop.load(std::memory_order_relaxed) && v.fade < 0) v.fade = 240; // 5 ms
+        float g[MixCount];
+        for (int m = 0; m < MixCount; ++m) g[m] = m < liveMixes ? v.gain[m].load(std::memory_order_relaxed) : 0.0f;
+        const size_t len = s->l.size();
+        const bool loop = v.loop.load(std::memory_order_relaxed);
+        for (int i = 0; i < kBlock; ++i) {
+            if (v.pos >= len) {
+                if (loop && len > 0) v.pos = 0;
+                else { v.done = true; break; }
+            }
+            float a = 1.0f;
+            if (v.fade >= 0) {
+                a = float(v.fade) / 240.0f;
+                if (v.fade-- == 0) { v.done = true; break; }
+            }
+            if (v.pos < 48) a *= float(v.pos) / 48.0f; // 1 ms fade-in: no click
+            const float l = s->l[v.pos] * a, r = s->r[v.pos] * a;
+            ++v.pos;
+            for (int m = 0; m < liveMixes; ++m) {
+                if (g[m] == 0.0f) continue;
+                mixBuf[m].getWritePointer(0)[i] += l * g[m];
+                mixBuf[m].getWritePointer(1)[i] += r * g[m];
+            }
+        }
+        if (v.done) v.finished.store(st, std::memory_order_release);
+    }
+}
+
 void AudioCore::collectGarbage() {
     if (!retiredVoice.empty()) {
         // Every block loads the pointers afresh, so once a block that started after the swap has finished
@@ -231,6 +308,8 @@ void AudioCore::processBlock(const Graph& g) {
             rt.peakOut[m].push(peak);
         }
     }
+
+    addSounds(live);
 
     // 4. Master level, clip guard, interleave.
     const bool guard = clipGuard.load(std::memory_order_relaxed);
