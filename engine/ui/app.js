@@ -184,6 +184,8 @@ let page = PAGES.some(([id]) => id === pref.get("page", "home")) ? pref.get("pag
 let panel = null;                    // inspector: { kind: "fx" | "voice" | "apps" } | null (the selected channel)
 let selId = pref.get("selCh", "");   // the channel the inspector and the effects dock show
 let dockOpen = pref.get("dock", innerHeight >= 760);
+let mixLayout = pref.get("mixLayout", "rows"); // rows (one row per channel, horizontal bars) | strips (one column per channel, vertical bars)
+function setLayout(v) { mixLayout = v; pref.set("mixLayout", v); boardSig = ""; render(); }
 let inspOpen = pref.get("insp", innerWidth >= 1200); // the details pane (right of the Mixer); effects, Voice FX and Apps open it anyway
 function setInsp(open) { inspOpen = open; pref.set("insp", open); if (!open) panel = null; panelSig = ""; topSig = ""; render(); }
 let insertAt = null, picking = false;
@@ -301,6 +303,7 @@ function makeFader({ key, label, horizontal, onSet, scale, variant, meter }) {
     const p = dbToPos(db);
     el.style.setProperty("--p", p.toFixed(4));
     if (!readout.querySelector("input")) readout.textContent = fmtVal(db);
+    el.dataset.db = fmtVal(db); // shown in a bubble while dragging
     el.setAttribute("aria-valuenow", db);
     el.setAttribute("aria-valuetext", fmtDb(db));
   }
@@ -624,7 +627,7 @@ function openHealth() {
 const appCount = (c) => (c.kind === "apps" || c.kind === "system" ? S.apps.filter((a) => a.channel === c.id).length : 0);
 function mixerSignature() {
   const m = S.model;
-  return JSON.stringify([page, selected() && selected().id, [...links], m.monitorDevice, m.streamDevice, m.monitorAlt, (m.mixes || []).map((x) => [x.id, x.name, x.icon, x.outputs]), S.status.outputs, S.status.monitorDevice, S.status.monitor, S.status.stream,
+  return JSON.stringify([page, mixLayout, selected() && selected().id, [...links], m.monitorDevice, m.streamDevice, m.monitorAlt, (m.mixes || []).map((x) => [x.id, x.name, x.icon, x.outputs]), S.status.outputs, S.status.monitorDevice, S.status.monitor, S.status.stream,
     m.channels.map((c) => [c.id, c.name, c.kind, c.color, c.icon, c.device, c.status, c.plugins.map((p) => [p.uid, p.bypass, !!p.error]), !!c.fxCrashed, appCount(c), channelSub(c), voiceOn(c)]), iconsVersion,
     S.devices.render.map((d) => d.id + d.name), appsPop && appsPop.id]);
 }
@@ -703,35 +706,65 @@ function shortDevice(name) {
 // Windows volume mixer, with every mix side by side: one row per channel, one bar per mix. Each bar is the whole
 // control: its level, its live meter and its mute (the speaker at the left end). Adding a mix adds a column.
 /** One mix's bar for a channel (or a mix's own output, with key "master:mix"). */
-function mixBar(key, label, color, L, onSet, onMute) {
-  const f = makeFader({ key, label, horizontal: true, variant: "track", onSet });
+function mixBar(key, label, color, L, onSet, onMute, vertical, tag) {
+  const f = makeFader({ key, label, horizontal: !vertical, variant: "track", onSet });
   f.set(L.db);
+  if (vertical) return h("div", { class: "vb" + (L.mute ? " off" : ""), "data-cell": key, style: { "--c": color, "--chv": color } },
+    f.readout, f.el, muteButton(key, `Mute: ${label}`, onMute, L.mute), tag || null);
   return h("div", { class: "mb" + (L.mute ? " off" : ""), "data-cell": key, style: { "--c": color, "--chv": color } },
     muteButton(key, `Mute: ${label}`, onMute, L.mute), f.el, f.readout);
 }
+const mixIcon = (mx) => mx.idx === 0 ? "headphones" : mx.idx === 1 ? "broadcast" : mx.icon || "layers";
+/** A mix's chip: its icon, name and where it plays (click a device to change it). */
+function mixChip(mx, compact) {
+  const devs = mixDevices(mx);
+  return h("div", { class: "mixchip" + (compact ? " compact" : ""), style: { "--mx": mixColor(mx) } },
+    h("span", { class: "mxic" }, icon(mixIcon(mx))),
+    h("div", { class: "mxw" }, h("b", { text: mx.name, title: mx.idx === 0 ? "Me: what you hear" : mx.idx === 1 ? "Stream: what OBS, Discord or Zoom get" : `${mx.name} mix` }),
+      h("div", { class: "mxdevs" }, ...devs.map((d) => h("button", { class: "dev" + (d.bad ? " bad" : ""), title: d.title, onclick: (e) => outputMenu(e, mx, d) }, h("span", { text: shortDevice(d.text) || d.text }), icon("chev"))),
+        devs.length < 4 ? h("button", { class: "devadd", title: `Also play ${mx.name} on another device`, "aria-label": `Add an output to ${mx.name}`, onclick: (e) => addOutputMenu(e, mx) }, icon("plus")) : null)),
+    h("span", { class: "grow" }),
+    iconButton("dots", `${mx.name} options`, (e) => mixMenu(e, mx)));
+}
 function mixerView() {
   const mxs = mixList(), cur = selected();
-  const grid = h("div", { class: "mgrid", style: { "--n": String(mxs.length), "--add": mxs.length < 5 ? "44px" : "0px" } });
-  // Header: each mix's output (where it plays, its level, its mute)
-  const head = h("div", { class: "mrow mhead-row" },
-    h("div", { class: "mcell first" }, h("span", { class: "dim", text: `${S.model.channels.length} channels` }), h("span", { class: "grow" }), button("Add channel", openAddChannel, { appearance: "subtle", ic: "plus" })));
+  const seg = (v, ic, label) => h("button", { class: "segbtn" + (mixLayout === v ? " on" : ""), role: "radio", "aria-checked": String(mixLayout === v), title: label, "aria-label": label, onclick: () => setLayout(v) }, icon(ic));
+  const bar = h("div", { class: "mtool" }, h("span", { class: "dim", text: `${S.model.channels.length} channels, ${mxs.length} mixes` }), h("span", { class: "grow" }),
+    mxs.length < 5 ? button("Add mix", addMixDialog, { appearance: "subtle", ic: "plus" }) : null,
+    button("Add channel", openAddChannel, { appearance: "subtle", ic: "plus" }),
+    h("div", { class: "seg", role: "radiogroup", "aria-label": "Fader layout" }, seg("rows", "bars", "Rows: horizontal faders"), seg("strips", "sliders", "Strips: vertical faders")));
+  return h("div", { class: "mixer " + mixLayout }, bar, mixLayout === "strips" ? stripsView(mxs, cur) : rowsView(mxs, cur));
+}
+function rowsView(mxs, cur) {
+  const grid = h("div", { class: "mgrid", style: { "--n": String(mxs.length), "--add": "0px" } });
+  const head = h("div", { class: "mrow mhead-row" }, h("div", { class: "mcell first" }, h("span", { class: "dim", text: "Outputs" })));
   for (const mx of mxs) {
-    const L = masterLv(mx.id), devs = mixDevices(mx);
-    head.append(h("div", { class: "mcell mixh" + (L.mute ? " off" : ""), "data-mix": mx.id, style: { "--mx": mixColor(mx) } },
-      h("div", { class: "mixh-top" }, h("i", { class: "msw" }), h("b", { text: mx.name, title: mx.idx === 0 ? "Me: what you hear" : mx.idx === 1 ? "Stream: what OBS, Discord or Zoom get" : `${mx.name} mix` }),
-        h("span", { class: "grow" }),
-        ...devs.map((d) => h("button", { class: "dev" + (d.bad ? " bad" : ""), title: d.title, onclick: (e) => outputMenu(e, mx, d) }, h("span", { text: shortDevice(d.text) || d.text }), icon("chev"))),
-        devs.length < 4 ? iconButton("plus", `Also play ${mx.name} on another device`, (e) => addOutputMenu(e, mx)) : null,
-        iconButton("dots", `${mx.name} options`, (e) => mixMenu(e, mx))),
+    const L = masterLv(mx.id);
+    head.append(h("div", { class: "mcell mixh" + (L.mute ? " off" : ""), "data-mix": mx.id, style: { "--mx": mixColor(mx) } }, mixChip(mx),
       mixBar("master:" + mx.id, `${mx.name} output`, mixColor(mx), L, (db) => call({ cmd: "master.level", mix: mx.id, db }), () => jm("master.mute", { mix: mx.id }))));
   }
-  if (mxs.length < 5) head.append(h("div", { class: "mcell addmix" }, h("button", { class: "addmixbtn", title: "Add a mix", "aria-label": "Add a mix", onclick: addMixDialog }, icon("plus"))));
   grid.append(head);
   S.model.channels.forEach((c) => grid.append(channelRow(c, mxs, cur && cur.id === c.id)));
   grid.append(h("button", { class: "mrow addrow", onclick: openAddChannel }, icon("plus"), h("span", { text: "Add channel" })));
-  return h("div", { class: "mixer" }, grid);
+  return grid;
 }
-function channelRow(c, mxs, sel) {
+/** Strips: one column per channel, one vertical bar per mix side by side, then each mix's output. */
+function stripsView(mxs, cur) {
+  const wrap = h("div", { class: "vstrips", style: { "--n": String(mxs.length) } });
+  const tag = (mx) => h("span", { class: "vtag", style: { "--mx": mixColor(mx) }, title: mx.name }, mx.name.slice(0, 2));
+  for (const c of S.model.channels) {
+    const row = channelRow(c, mxs, cur && cur.id === c.id, true);
+    wrap.append(row);
+  }
+  wrap.append(h("button", { class: "vstrip addv", onclick: openAddChannel, title: "Add a channel" }, icon("plus"), h("span", { text: "Add channel" })));
+  const outs = h("div", { class: "vouts" }, ...mxs.map((mx) => {
+    const L = masterLv(mx.id);
+    return h("div", { class: "vstrip vout" + (L.mute ? " off" : ""), "data-mix": mx.id, style: { "--mx": mixColor(mx) } }, mixChip(mx, true),
+      h("div", { class: "vbars" }, mixBar("master:" + mx.id, `${mx.name} output`, mixColor(mx), L, (db) => call({ cmd: "master.level", mix: mx.id, db }), () => jm("master.mute", { mix: mx.id }), true, tag(mx))));
+  }));
+  return h("div", { class: "vboard" }, wrap, outs);
+}
+function channelRow(c, mxs, sel, strip) {
   const fxOn = c.plugins.filter((p) => !p.bypass).length, fxErr = c.fxCrashed || c.plugins.some((p) => p.error);
   const hasApps = c.kind === "apps" || c.kind === "system";
   const playing = S.apps.filter((a) => a.channel === c.id && a.active);
@@ -751,15 +784,19 @@ function channelRow(c, mxs, sel) {
     h("button", { class: "mfx" + (fxOn ? " on" : "") + (fxErr ? " err" : ""), title: fxErr ? "Effects stopped: click to reload" : c.plugins.length ? `${fxOn} of ${c.plugins.length} effects on` : "Add effects", "aria-label": `Effects for ${c.name}`,
       onclick: (e) => { e.stopPropagation(); selectChannel(c, "fx"); } }, icon("fx"), c.plugins.length ? String(fxOn) : null),
     links.has(c.id) ? iconButton("link", `${c.name}: faders move together in every mix`, () => toggleLink(c.id), { pressed: true }) : null);
-  const row = h("div", { class: "mrow ch" + (sel ? " sel" : ""), "data-ch": c.id, style: { "--ch": c.color } }, name);
-  for (const mx of mxs) row.append(h("div", { class: "mcell" }, mixBar(c.id + ":" + mx.id, `${c.name} in ${mx.name}`, c.color, lv(c, mx.id), (db, prev) => channelLevel(c, mx.id, db, prev), () => jm("channel.mute", { id: c.id, mix: mx.id }))));
-  if (mxs.length < 5) row.append(h("div", { class: "mcell addmix" }));
-  row.append(h("div", { class: "mcell last" }, iconButton("dots", `${c.name} options`, (e) => channelMenu(e, c))));
+  const bars = mxs.map((mx) => mixBar(c.id + ":" + mx.id, `${c.name} in ${mx.name}`, c.color, lv(c, mx.id), (db, prev) => channelLevel(c, mx.id, db, prev), () => jm("channel.mute", { id: c.id, mix: mx.id }),
+    strip, strip ? h("span", { class: "vtag", style: { "--mx": mixColor(mx) }, title: mx.name }, mx.name.slice(0, 2)) : null));
+  const more = iconButton("dots", `${c.name} options`, (e) => channelMenu(e, c));
+  const row = strip
+    ? h("div", { class: "vstrip ch" + (sel ? " sel" : ""), "data-ch": c.id, style: { "--ch": c.color } }, name, h("div", { class: "vbars" }, ...bars), h("div", { class: "vfoot" }, more))
+    : h("div", { class: "mrow ch" + (sel ? " sel" : ""), "data-ch": c.id, style: { "--ch": c.color } }, name, ...bars.map((b) => h("div", { class: "mcell" }, b)), h("div", { class: "mcell last" }, more));
   row.addEventListener("pointerdown", (e) => { if (!sel && !e.target.closest("button, .lf, .val, input")) selectChannel(c); });
+  if (strip) name.classList.add("vhead");
   acceptApps(row, c);
   name.addEventListener("dragstart", (e) => { closeAppsPop(); e.dataTransfer.setData("text/x-jm-ch", c.id); e.dataTransfer.effectAllowed = "move"; requestAnimationFrame(() => row.classList.add("dragging")); });
   name.addEventListener("dragend", () => row.classList.remove("dragging"));
-  row.addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("text/x-jm-ch")) { e.preventDefault(); const below = e.clientY > row.getBoundingClientRect().top + row.offsetHeight / 2; row.classList.toggle("dropb", below); row.classList.toggle("dropt", !below); } });
+  const after = (e) => { const r = row.getBoundingClientRect(); return strip ? e.clientX > r.left + r.width / 2 : e.clientY > r.top + r.height / 2; };
+  row.addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("text/x-jm-ch")) { e.preventDefault(); const below = after(e); row.classList.toggle("dropb", below); row.classList.toggle("dropt", !below); } });
   row.addEventListener("dragleave", (e) => { if (!row.contains(e.relatedTarget)) row.classList.remove("dropt", "dropb"); });
   row.addEventListener("drop", (e) => {
     const below = row.classList.contains("dropb");

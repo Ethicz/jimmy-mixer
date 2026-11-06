@@ -398,11 +398,13 @@ export function deckPage(ui) {
         el.draggable = true;
         el.ondragstart = (e) => { e.dataTransfer.setData("text/x-jm-key", String(i)); el.classList.add("dragging"); };
         el.ondragend = () => el.classList.remove("dragging");
-        el.ondragover = (e) => { if (e.dataTransfer.types.includes("text/x-jm-key")) { e.preventDefault(); el.classList.add("drop"); } };
+        el.ondragover = (e) => { if (e.dataTransfer.types.includes("text/x-jm-key") || e.dataTransfer.types.includes("text/x-jm-action")) { e.preventDefault(); el.classList.add("drop"); } };
         el.ondragleave = () => el.classList.remove("drop");
         el.ondrop = (e) => {
           e.preventDefault();
           el.classList.remove("drop");
+          const act = e.dataTransfer.getData("text/x-jm-action");
+          if (act) { select(kind, i); draft.a = defaults(act); choosing = false; commit(); drawEditor(); return; }
           const from = Number(e.dataTransfer.getData("text/x-jm-key"));
           if (Number.isFinite(from) && from !== i) jm("deck.swap", { profile: prof, page: pageId, kind: "key", a: from, b: i }).then(() => { if (sel && sel.kind === "key") sel.index = i; });
         };
@@ -480,7 +482,18 @@ export function deckPage(ui) {
     if (!editBox) return;
     editorFor = editorKey();
     if (!sel) {
-      editBox.replaceChildren(h("div", { class: "de-none" }, icon("pointer"), h("span", { text: "Pick a key" })));
+      // Like the Stream Deck app: the actions, searchable, ready to drag onto a key.
+      const lib = catalog(() => toast("Drag it onto a key, or click a key first"));
+      const q = textInput({ placeholder: "Search actions", label: "Search actions", oninput: (v) => {
+        const t = String(v || "").trim().toLowerCase();
+        for (const g of lib.querySelectorAll(".de-group")) {
+          let any = false;
+          for (const b of g.querySelectorAll(".de-tile")) { const hit = !t || b.textContent.toLowerCase().includes(t); b.hidden = !hit; any = any || hit; }
+          g.hidden = !any;
+        }
+      } });
+      editBox.replaceChildren(h("div", { class: "de-head" }, h("b", { text: "Actions" }), h("span", { class: "grow" })),
+        h("div", { class: "de-body" }, h("div", { class: "de-libtop" }, q, h("small", { class: "de-hint", text: "Drag an action onto a key, or click a key to set it up." })), lib));
       return;
     }
     const dial = sel.kind === "dial";
@@ -515,7 +528,8 @@ export function deckPage(ui) {
   function section(title, ...kids) { return h("section", { class: "de-sec" }, h("h4", { text: title }), ...kids); }
   function catalog(pick) {
     return h("div", { class: "de-cat" }, ...ACTIONS.map((g) => h("div", { class: "de-group" }, h("h4", { text: g.group }),
-      h("div", { class: "de-tiles" }, ...g.items.map(([id, label, ic]) => h("button", { class: "de-tile", "data-action": id, onclick: () => pick(id) }, icon(ic), h("span", { text: label })))))));
+      h("div", { class: "de-tiles" }, ...g.items.map(([id, label, ic]) => h("button", { class: "de-tile", "data-action": id, draggable: "true", onclick: () => pick(id),
+        ondragstart: (e) => { e.dataTransfer.setData("text/x-jm-action", id); e.dataTransfer.effectAllowed = "copy"; } }, icon(ic), h("span", { text: label })))))));
   }
   function actionPicker(a, types, onPick, { turn = false, none = "", label = "" } = {}) {
     const names = { vol: "Volume", bright: "Deck brightness", page: "Scroll pages", light: "Lights", cam: "Camera" };

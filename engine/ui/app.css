@@ -2263,3 +2263,117 @@ body.win .mgrid { --cols: minmax(170px, 250px) repeat(var(--n), minmax(150px, 1f
 body.win .mb { padding-right: 8px; gap: 2px; }
 body.win .mb .val { width: 40px; }
 body.win .mixh .dev { flex: 0 1 auto; min-width: 24px; }
+
+/* ============================================================================================================
+   Build 63 polish, after Elgato's apps (Wave Link, Camera Hub, Stream Deck): round channel icons with a colour
+   ring, pill faders with the meter glowing inside and a value bubble while dragging, mix chips, folding camera
+   sections, a draggable action library on the Deck page. Softer corners and more air everywhere.
+   ============================================================================================================ */
+body.win { --rc: 12px; }
+body.win .mrow, body.win .hp, body.win .fxdev, body.win .cam-group, body.win .cam-pad, body.win .st-lights .lt-light { border-radius: var(--rc); }
+/* channel icons: round, ringed in the channel colour; playing apps stacked like Wave Link */
+body.win .tile { width: 40px; height: 40px; border-radius: 50%; background: color-mix(in srgb, var(--ch) 14%, #121826); box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--ch) 80%, transparent); }
+body.win .tile svg { width: 19px; height: 19px; }
+body.win .who .mapps { gap: 0; }
+body.win .who .mapps .aico { width: 18px; height: 18px; border-radius: 50%; background: #0f1420; box-shadow: 0 0 0 2px var(--card); margin-right: -5px; object-fit: cover; }
+body.win .who .mapps .aico:last-of-type { margin-right: 6px; }
+/* toolbar above the mixer */
+body.win .mtool { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; }
+body.win .mtool .seg { padding: 2px; }
+body.win .mtool .segbtn { width: 34px; height: 28px; padding: 0; display: grid; place-items: center; }
+body.win .mtool .segbtn svg { width: 17px; height: 17px; }
+/* mix chips */
+body.win .mixchip { display: flex; align-items: center; gap: 10px; min-width: 0; }
+body.win .mxic { width: 36px; height: 36px; flex: none; border-radius: 10px; display: grid; place-items: center; background: color-mix(in srgb, var(--mx) 18%, transparent); color: var(--mx); }
+body.win .mxic svg { width: 19px; height: 19px; }
+body.win .mxw { min-width: 0; display: flex; flex-direction: column; }
+body.win .mxw b { font-weight: 600; line-height: 18px; }
+body.win .mxdevs { display: flex; align-items: center; gap: 2px; min-width: 0; }
+body.win .mxdevs .dev { max-width: 160px; height: 22px; padding: 0 4px 0 0; margin-left: -1px; display: inline-flex; align-items: center; gap: 3px; border: 0; border-radius: 4px; background: transparent; color: var(--text-3); font: 400 12px var(--font); box-shadow: none; }
+body.win .mxdevs .dev span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+body.win .mxdevs .dev svg { width: 11px; height: 11px; flex: none; }
+body.win .mxdevs .dev:hover { color: var(--text); }
+body.win .mxdevs .dev.bad { color: var(--warn); }
+body.win .mxdevs .devadd { width: 20px; height: 20px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--text-3); display: grid; place-items: center; cursor: pointer; }
+body.win .mxdevs .devadd:hover { color: var(--teal); background: rgba(255, 255, 255, .06); }
+body.win .mxdevs .devadd svg { width: 12px; height: 12px; }
+body.win .mixh { gap: 10px; }
+body.win .mhead-row { min-height: 0; align-items: end; padding-top: 10px; }
+/* pill faders: the level fills the pill, the meter glows inside, a round knob, a bubble while dragging */
+body.win .mb { height: 36px; border-radius: 18px; padding: 0 10px 0 4px; }
+body.win .mb .mute { width: 28px; height: 28px; border-radius: 14px; }
+body.win .mb .lf.h { height: 28px; }
+body.win .mb .lf.h .groove { left: 0; right: 0; height: 16px; border-radius: 8px; border: 0; background: rgba(255, 255, 255, .06); box-shadow: inset 0 1px 2px rgba(0, 0, 0, .4); }
+body.win .mb .lf.h .glow { border-radius: 8px; background: linear-gradient(90deg, color-mix(in srgb, var(--c) 30%, transparent), color-mix(in srgb, var(--c) 55%, transparent)); }
+body.win .mb .lf.h .meter { left: 3px; right: 3px; height: 6px; }
+body.win .mb .lf.h .leds > .lvl { border-radius: 3px; background: linear-gradient(90deg, color-mix(in srgb, var(--c) 70%, #fff), #fff); opacity: .85; }
+body.win .mb .lf.h .unity { background: rgba(255, 255, 255, .2); }
+body.win .mb .lf.h .fcap { left: calc(var(--p) * (100% - 20px)); width: 20px; height: 20px; border-radius: 50%; border: 0; background: #f4f6fa; box-shadow: 0 1px 4px rgba(0, 0, 0, .55), 0 0 0 3px color-mix(in srgb, var(--c) 45%, transparent); }
+body.win .mb .lf.h .fcap .stripe { display: none; }
+body.win .mb .lf.h.drag .fcap { background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, .55), 0 0 0 5px color-mix(in srgb, var(--c) 55%, transparent); }
+body.win .mb.off .lf .fcap { box-shadow: 0 1px 4px rgba(0, 0, 0, .55), 0 0 0 3px rgba(242, 84, 91, .45); }
+body.win .lf.drag::after { content: attr(data-db); position: absolute; z-index: 5; padding: 2px 8px; border-radius: 10px; background: #f4f6fa; color: #0d1220; font: 600 12px var(--font); white-space: nowrap; pointer-events: none; box-shadow: 0 4px 12px rgba(0, 0, 0, .5); }
+body.win .lf.h.drag::after { left: calc(var(--p) * (100% - 20px) + 10px); bottom: calc(100% + 6px); transform: translateX(-50%); }
+body.win .lf:not(.h).drag::after { bottom: calc(var(--p) * (100% - 20px) + 10px); left: calc(100% + 4px); transform: translateY(50%); }
+/* strips layout: one column per channel, a vertical pill per mix */
+body.win .vboard { display: flex; gap: 14px; align-items: stretch; min-height: 480px; }
+body.win .vstrips { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 4px; flex: 1; min-width: 0; }
+body.win .vouts { display: flex; gap: 10px; flex: none; padding-left: 14px; border-left: 1px solid var(--stroke); }
+body.win .vstrip { flex: none; width: calc(28px + var(--n, 2) * 46px); min-width: 120px; display: flex; flex-direction: column; gap: 10px; padding: 12px 10px 10px; border-radius: var(--rc); border: 1px solid var(--stroke); background: var(--card); position: relative; }
+body.win .vouts .vstrip { --n: 1; width: 150px; }
+body.win .vstrip.sel { background: #1f2a42; border-color: rgba(34, 211, 197, .35); }
+body.win .vstrip.dropt { box-shadow: -3px 0 0 var(--teal); }
+body.win .vstrip.dropb { box-shadow: 3px 0 0 var(--teal); }
+body.win .vstrip.dragging { opacity: .4; }
+body.win .vhead { flex-direction: column; align-items: center; text-align: center; gap: 6px; cursor: grab; }
+body.win .vhead .who { align-items: center; max-width: 100%; }
+body.win .vhead .grow { display: none; }
+body.win .vbars { flex: 1; min-height: 220px; display: flex; justify-content: center; gap: 6px; }
+body.win .vb { width: 40px; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 6px 0; border-radius: 20px; background: var(--well); border: 1px solid rgba(255, 255, 255, .05); }
+body.win .vb.off { background: repeating-linear-gradient(135deg, rgba(242, 84, 91, .07) 0 6px, transparent 6px 12px), var(--well); border-color: rgba(242, 84, 91, .22); }
+body.win .vb .val { width: auto; min-width: 0; font: 600 11.5px var(--font); color: var(--text); text-align: center; }
+body.win .vb.off .val { color: var(--text-3); }
+body.win .vb .lf { flex: 1; width: 28px; min-height: 120px; }
+body.win .vb .lf .groove { width: 14px; top: 0; bottom: 0; border: 0; border-radius: 7px; background: rgba(255, 255, 255, .06); box-shadow: inset 0 1px 2px rgba(0, 0, 0, .4); }
+body.win .vb .lf .glow { border-radius: 7px; background: linear-gradient(0deg, color-mix(in srgb, var(--c) 30%, transparent), color-mix(in srgb, var(--c) 55%, transparent)); }
+body.win .vb .lf .meter { width: 6px; top: 3px; bottom: 3px; }
+body.win .vb .lf .leds > .lvl { background: linear-gradient(0deg, color-mix(in srgb, var(--c) 70%, #fff), #fff); opacity: .85; }
+body.win .vb .lf .fcap { left: 50%; margin-left: -10px; width: 20px; height: 20px; bottom: calc(var(--p) * (100% - 20px)); border-radius: 50%; border: 0; background: #f4f6fa; box-shadow: 0 1px 4px rgba(0, 0, 0, .55), 0 0 0 3px color-mix(in srgb, var(--c) 45%, transparent); }
+body.win .vb .lf .fcap .stripe { display: none; }
+body.win .vb .lf .unity { left: 6px; right: 6px; }
+body.win .vb.off .lf .glow { opacity: .35; filter: saturate(.4); }
+body.win .vb.off .lf .leds { opacity: .5; }
+body.win .vb .mute { width: 30px; height: 30px; border-radius: 15px; border: 0; background: transparent; color: var(--text-2); box-shadow: none; display: grid; place-items: center; padding: 0; }
+body.win .vb .mute:hover { background: rgba(255, 255, 255, .08); }
+body.win .vb .mute.on { color: #ff7b85; background: rgba(242, 84, 91, .16); }
+body.win .vb .mute svg { width: 16px; height: 16px; }
+body.win .vtag { min-width: 22px; height: 18px; padding: 0 4px; border-radius: 9px; display: grid; place-items: center; background: color-mix(in srgb, var(--mx) 22%, transparent); color: var(--mx); font: 700 10.5px var(--font); }
+body.win .vfoot { display: flex; justify-content: center; }
+body.win .vstrip .mfx { align-self: center; }
+body.win .addv { width: 90px; min-width: 90px; align-items: center; justify-content: center; border-style: dashed; background: transparent; color: var(--text-3); font: 400 13px var(--font); cursor: pointer; }
+body.win .addv:hover { color: var(--teal); border-color: rgba(34, 211, 197, .5); }
+body.win .addv svg { width: 18px; height: 18px; }
+body.win .vout .mixchip { flex-direction: column; text-align: center; gap: 6px; }
+body.win .vout .mixchip .grow { display: none; }
+body.win .vout .mxw { align-items: center; }
+body.win .vout .mixchip > fluent-button { position: absolute; top: 6px; right: 6px; }
+/* camera sections fold like Camera Hub */
+body.win details.cam-group { padding: 0 12px; }
+body.win details.cam-group > summary { list-style: none; display: flex; align-items: center; gap: 8px; height: 42px; cursor: pointer; font: 600 13px var(--font); color: var(--text); }
+body.win details.cam-group > summary::-webkit-details-marker { display: none; }
+body.win details.cam-group > summary svg { width: 16px; height: 16px; color: var(--teal); }
+body.win details.cam-group > summary svg:last-child { color: var(--text-3); transition: transform .15s; transform: rotate(-90deg); }
+body.win details.cam-group[open] > summary svg:last-child { transform: none; }
+body.win details.cam-group[open] { padding-bottom: 8px; }
+@media (prefers-reduced-motion: reduce) { body.win details.cam-group > summary svg:last-child { transition: none; } }
+/* Deck page: action library like the Stream Deck app */
+body.win .deck-edit { border-radius: var(--rc); }
+body.win .de-libtop { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+body.win .de-hint { color: var(--text-3); font-size: 12px; }
+body.win .de-tile[draggable="true"] { cursor: grab; }
+body.win .dk.drop { box-shadow: 0 0 0 2px var(--teal); }
+/* more air */
+body.win .mgrid { gap: 6px; }
+body.win .mrow { min-height: 64px; padding: 8px 10px 8px 12px; }
+body.win .home { gap: 14px; }
+body.win .mgrid { --cols: minmax(170px, 250px) repeat(var(--n), minmax(150px, 1fr)) 32px; min-width: calc(200px + var(--n) * 164px + 60px); }

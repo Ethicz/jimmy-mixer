@@ -455,6 +455,14 @@ export function studio(ui) {
     });
     return pad;
   }
+  /** A settings section that folds open and closed (remembered per section). */
+  function camGroup(name, ic, rows) {
+    const key = "camOpen." + name;
+    const d = h("details", { class: "cam-group" }, h("summary", {}, icon(ic), h("span", { text: name }), h("span", { class: "grow" }), icon("chev")), ...rows);
+    d.open = ui.pref.get(key, name !== "More");
+    d.addEventListener("toggle", () => ui.pref.set(key, d.open));
+    return d;
+  }
   /** Camera: looks, positions, AI tracking. full adds the picture (preview or aiming pad) and the grouped settings. */
   function camPanel(full) {
     if (!CM) { load(); return h("div", { class: "st-empty", text: "Loading..." }); }
@@ -522,10 +530,10 @@ export function studio(ui) {
     // Settings, grouped by what they change
     const groups = GROUPS.map(([name, ic, keys]) => {
       const rows = keys.map((k) => c.ctrls.find((x) => x.key === k)).filter(Boolean).map((x) => camRow(c, x));
-      return rows.length ? h("section", { class: "cam-group" }, h("h4", {}, icon(ic), name), ...rows) : null;
+      return rows.length ? camGroup(name, ic, rows) : null;
     }).filter(Boolean);
     const extra = c.ctrls.filter((x) => !PTZ.includes(x.key) && !GROUPS.some(([, , ks]) => ks.includes(x.key)));
-    if (extra.length) groups.push(h("section", { class: "cam-group" }, h("h4", {}, icon("adjust"), "More"), ...extra.map((x) => camRow(c, x))));
+    if (extra.length) groups.push(camGroup("More", "adjust", extra.map((x) => camRow(c, x))));
     return h("div", { class: "st-cam full", "data-cam": c.id },
       h("div", { class: "cam-l" }, ...out),
       h("div", { class: "cam-r" }, groups.length ? groups : h("div", { class: "st-empty", text: "This camera has no picture settings." }),

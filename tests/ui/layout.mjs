@@ -177,7 +177,7 @@ try {
       const perRow = () => page.evaluate(() => [...document.querySelectorAll(".mrow.ch")].map((r) => ({ bars: r.querySelectorAll(".mb").length, mutes: r.querySelectorAll(".mute").length, loose: r.querySelectorAll(".mute:not(.mb .mute)").length })));
       const before = await perRow();
       if (!before.length || before.some((x) => x.bars !== 2 || x.mutes !== 2 || x.loose)) fail(where, `rows should have one bar per mix with its mute inside: ${JSON.stringify(before[0])}`); else pass(`${before.length} channels, one bar per mix, mute inside each bar`);
-      await page.locator(".addmixbtn").click();
+      await page.locator(".mtool fluent-button", { hasText: "Add mix" }).click();
       await page.waitForSelector(".modal fluent-text-input");
       await page.locator(".modal fluent-text-input").click();
       await page.keyboard.type("Chat");
@@ -200,6 +200,14 @@ try {
         if (dock.tiles < 3 || dock.knobs < 3) fail(where, `effects dock: ${dock.tiles} effects, ${dock.knobs} knobs`); else pass(`effects dock shows ${dock.tiles} effects with their main knobs`);
       }
       await fits("mixer: dock open");
+      await page.locator(".mtool .segbtn[aria-label^='Strips']").click();
+      await page.waitForSelector(".vstrip.ch .vb");
+      const strips = await page.evaluate(() => ({ cols: document.querySelectorAll(".vstrip.ch").length, bars: document.querySelector(".vstrip.ch").querySelectorAll(".vb").length, outs: document.querySelectorAll(".vout").length }));
+      if (strips.bars !== 3 || strips.outs !== 3) fail(where, `strips: ${JSON.stringify(strips)}`); else pass(`vertical strips: ${strips.cols} channels with a bar per mix, plus each mix's output`);
+      await fits("mixer: vertical strips");
+      await page.screenshot({ path: path.join(shots, `${tag}-mixer-strips.png`) });
+      await page.locator(".mtool .segbtn[aria-label^='Rows']").click();
+      await page.waitForSelector(".mrow.ch");
       await page.screenshot({ path: path.join(shots, `${tag}-mixer-3mixes.png`) });
       await page.locator(".mixh", { hasText: "Chat" }).locator("fluent-button[aria-label='Chat options'], button[aria-label='Chat options']").first().click();
       await page.getByRole("menuitem", { name: "Remove mix" }).click();
@@ -280,7 +288,7 @@ try {
       await page.waitForSelector(".st-cam.full .cam-row");
       const camRows = await page.$$eval(".cam-row", (els) => els.map((e) => e.dataset.key));
       if (!camRows.includes("focus") || camRows.includes("pan") || camRows.includes("roll")) fail(where, `camera settings shown: ${camRows.join(",")}`); else pass("Studio shows the camera's own settings, grouped (aiming is on the picture)");
-      const groups = await page.$$eval(".cam-group h4", (els) => els.map((e) => e.textContent));
+      const groups = await page.$$eval(".cam-group > summary > span:not(.grow)", (els) => els.map((e) => e.textContent));
       if (groups[0] !== "Light" || !groups.includes("Color") || !groups.includes("Focus")) fail(where, `camera groups: ${groups.join(",")}`); else pass(`camera settings grouped: ${groups.join(", ")}`);
       const camStart = await page.$eval('.cam-row[data-key="brightness"] .cam-slider', (e) => e.value);
       if (camStart !== "50") fail(where, `brightness starts at ${camStart}, not the camera's 50`); else pass("sliders start at the camera's real value");
@@ -338,6 +346,17 @@ try {
       await fits("deck: Stream Deck +");
       const inside = await page.evaluate(() => { const f = document.querySelector(".deck-face").getBoundingClientRect(), s = document.querySelector(".deck-stage").getBoundingClientRect(); return f.width > 200 && f.left >= s.left - 1; });
       if (!inside) fail(where, "the deck face is squashed or off the page"); else pass("the deck face has room");
+      if (!(await page.locator(".deck-edit .de-libtop").count())) fail(where, "no action library before a key is picked"); else pass("the action library shows until a key is picked");
+      await page.evaluate(() => {
+        const dt = new DataTransfer();
+        document.querySelector('.deck-edit .de-tile[data-action="clock"]').dispatchEvent(new DragEvent("dragstart", { bubbles: true, dataTransfer: dt }));
+        const all = document.querySelectorAll(".dk-grid .dk"), key = [...all].reverse().find((k) => !k.classList.contains("empty")) || all[all.length - 1];
+        key.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dt }));
+        key.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt }));
+      });
+      await page.waitForTimeout(400);
+      const dropped = await page.evaluate(() => document.querySelector(".de-action b") && document.querySelector(".de-action b").textContent);
+      if (dropped !== "Clock") fail(where, `dragging Clock onto a key gave: ${dropped}`); else pass("dragging an action onto a key sets it up");
       await page.locator(".dk.empty").first().click();
       await page.waitForSelector(".de-tile");
       await page.locator('.de-tile[data-action="hotkey"]').click();
