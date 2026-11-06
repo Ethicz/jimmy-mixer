@@ -1030,7 +1030,8 @@ function closePanel() { panel = null; insertAt = null; picking = false; boardSig
 function renderPanel() {
   const box = $("inspector");
   const c = selected();
-  if (page !== "mixer" || !c || (!inspOpen && !panel)) { box.classList.add("hidden"); box.classList.remove("wide"); panelSig = ""; watchFx(""); return; }
+  const dockLive = page === "mixer" && c && dockOpen ? c.id : "";
+  if (page !== "mixer" || !c || (!inspOpen && !panel)) { box.classList.add("hidden"); box.classList.remove("wide"); panelSig = ""; watchFx(dockLive); return; }
   box.classList.remove("hidden");
   if (panel && panel.kind === "fx" && panel.id !== c.id) panel = { kind: "fx", id: c.id };
   if (!panel) renderChannelPanel(box, c);
@@ -1039,7 +1040,7 @@ function renderPanel() {
   else renderFxPanel(box);
   const ch = panel && panel.kind === "fx" ? c : null;
   box.classList.toggle("wide", !!(ch && fxOpen && ch.plugins.some((p) => p.uid === fxOpen && p.builtin)));
-  watchFx(ch ? ch.id : "");
+  watchFx(ch ? ch.id : dockLive);
 }
 /** Channel | Effects tabs at the top of the inspector. */
 function inspTabs(c, on) {
@@ -1378,41 +1379,88 @@ function renderDock() {
 }
 function buildDock(box, c) {
   dockKnobs.clear();
+  dockMeters.clear();
   const on = c.plugins.filter((p) => !p.bypass), lat = on.reduce((t, p) => t + (p.latencyMs || 0), 0);
   const head = h("div", { class: "dhead" },
     h("button", { class: "dtog", "aria-expanded": String(dockOpen), title: dockOpen ? "Hide the effects chain" : "Show the effects chain", onclick: () => setDock(!dockOpen) }, icon(dockOpen ? "down" : "up")),
     h("i", { class: "dot", style: { "--ch": c.color } }), h("b", { text: `Effects on ${c.name}` }),
-    h("span", { class: "dsub", text: c.plugins.length ? `${on.length} of ${c.plugins.length} on, left to right${lat ? `, ${lat.toFixed(1)} ms` : ""}` : "None yet" }),
+    h("span", { class: "dsub", text: c.plugins.length ? `${on.length} of ${c.plugins.length} on${lat ? `, adds ${lat.toFixed(1)} ms` : ""}` : "None yet" }),
     h("span", { class: "grow" }),
     c.plugins.length ? button(c.plugins.every((p) => p.bypass) ? "Turn all on" : "Bypass all", () => jm("chain.bypass", { channel: c.id }), { appearance: "subtle", ic: "power" }) : null,
     button("Full editor", () => togglePanel({ kind: "fx", id: c.id }, true), { appearance: "subtle", ic: "fx" }));
   if (!dockOpen) { box.replaceChildren(head); return; }
   const row = h("div", { class: "dchain" });
-  c.plugins.forEach((p, i) => row.append(fxTile(c, p, i)));
+  c.plugins.forEach((p, i) => { if (i) row.append(h("span", { class: "fxflow", "aria-hidden": "true" }, icon("chevr"))); row.append(fxTile(c, p, i)); });
   row.append(h("button", { class: "fxdev add", title: "Add an effect at the end", "aria-label": "Add effect",
     onclick: () => { selId = c.id; panel = { kind: "fx", id: c.id }; picking = true; insertAt = null; panelSig = ""; dockSig = ""; render(); } }, icon("plus"), h("span", { text: c.plugins.length ? "Add" : "Add effect" })));
   box.replaceChildren(head, row);
 }
+// The settings that matter most for each built-in effect (the rest are in the full editor).
+const FX_MAIN = { "builtin:denoise": ["amount", "vad"], "builtin:comp": ["thresh", "ratio"], "builtin:deess": ["thresh", "freq"], "builtin:gate": ["thresh"], "builtin:limiter": ["ceiling"], "builtin:eq": [] };
+const FX_SHORT = { Frequency: "Freq", Threshold: "Threshold", Hysteresis: "Hyst", "Voice gate": "Voice gate", Strength: "Strength" };
+const dockMeters = new Map(); // uid -> { kind, el, v }
+/** What the effect is doing right now: gain reduction, gate open or shut, the EQ's spectrum, or its output. */
+function fxActivity(p) {
+  const id = p.pluginId;
+  if (id === "builtin:eq") {
+    const bars = h("div", { class: "fxspec", "aria-hidden": "true" }, ...Array.from({ length: 24 }, () => h("i")));
+    dockMeters.set(p.uid, { kind: "spec", el: bars, v: 0 });
+    return bars;
+  }
+  if (id === "builtin:gate") {
+    const el = h("div", { class: "fxgate", title: "Open while you talk, shut in the gaps" }, h("i"), h("span", { text: "Shut" }));
+    dockMeters.set(p.uid, { kind: "gate", el, v: 0 });
+    return el;
+  }
+  const gr = ["builtin:comp", "builtin:deess", "builtin:limiter", "builtin:denoise"].includes(id);
+  const el = h("div", { class: "fxmeter" + (gr ? " gr" : ""), title: gr ? "How much it's turning down right now" : "Output level" }, h("div", { class: "fxbar" }, h("i")), h("small", { text: gr ? "0.0" : "" }));
+  dockMeters.set(p.uid, { kind: gr ? "gr" : "out", el, v: 0 });
+  return el;
+}
+function dockMeter(uid, m) {
+  const d = dockMeters.get(uid);
+  if (!d || !d.el.isConnected) return;
+  if (d.kind === "gate") {
+    const open = !(m.gate <= 0.5);
+    d.el.classList.toggle("open", open);
+    d.el.lastChild.textContent = open ? "Open" : "Shut";
+  } else if (d.kind === "spec" && Array.isArray(m.spec)) {
+    const bars = d.el.children, n = bars.length, per = m.spec.length / n;
+    for (let i = 0; i < n; i++) { let v = -90; for (let j = Math.floor(i * per); j < Math.floor((i + 1) * per); j++) v = Math.max(v, m.spec[j]); bars[i].style.height = Math.max(4, Math.min(100, (v + 72) / 72 * 100)).toFixed(0) + "%"; }
+  } else {
+    const v = d.kind === "gr" ? Math.min(24, m.gr || 0) : Math.max(0, Math.min(1, ((m.out > 0 ? 20 * Math.log10(m.out) : -90) + 60) / 60)) * 24;
+    d.v = Math.max(v, d.v * 0.8);
+    d.el.querySelector(".fxbar i").style.height = (d.v / 24 * 100).toFixed(1) + "%";
+    if (d.kind === "gr") d.el.lastChild.textContent = d.v >= 0.1 ? "-" + d.v.toFixed(1) : "0.0";
+  }
+}
 function fxTile(c, p, i) {
   const spec = p.builtin ? builtinSpec(p.pluginId) : null;
   const open = () => { if (p.error) return; if (p.builtin) { fxOpen = p.uid; togglePanel({ kind: "fx", id: c.id }, true); } else jm("plugin.editor", { uid: p.uid }); };
-  const nameEl = h("button", { class: "fxn", text: p.name, title: p.builtin ? `${p.name}: open its settings` : `${p.name}: open the plugin window`, onclick: open });
+  const nameEl = h("button", { class: "fxn", text: p.name, title: p.builtin ? `${p.name}: all its settings` : `${p.name}: open the plugin window`, onclick: open });
   const body = h("div", { class: "fxb" });
   if (p.error) body.append(h("small", { class: "err", text: p.error, title: p.error }));
   else if (spec && p.params) {
-    for (const x of spec.params.filter((q) => !(q.choices && q.choices.length)).slice(0, 3)) {
+    const want = FX_MAIN[p.pluginId];
+    const nums = spec.params.filter((q) => !(q.choices && q.choices.length));
+    const pick = want ? want.map((id) => nums.find((q) => q.id === id)).filter(Boolean) : nums.slice(0, 2);
+    const knobs = h("div", { class: "fxk" });
+    for (const x of pick) {
       let last = 0;
-      const k = knob({ label: x.name, min: x.min, max: x.max, log: x.log, step: x.step, def: x.def, value: p.params[x.id] ?? x.def, size: 34, color: c.color, format: (v) => fmtParam(x, v),
+      const k = knob({ label: FX_SHORT[x.name] || x.name, min: x.min, max: x.max, log: x.log, step: x.step, def: x.def, value: p.params[x.id] ?? x.def, size: 38, color: "var(--teal)", format: (v) => fmtParam(x, v),
         onChange: (v, final) => {
           const d = dockKnobs.get(p.uid + ":" + x.id);
           const now = performance.now();
           if (d) d.at = now;
           if (final || now - last > 50) { last = now; call({ cmd: "fx.set", uid: p.uid, params: { [x.id]: v } }); }
         } });
+      k.el.title = x.name;
       dockKnobs.set(p.uid + ":" + x.id, { k, at: 0 });
-      body.append(k.el);
+      knobs.append(k.el);
     }
-  } else body.append(button("Open window", () => jm("plugin.editor", { uid: p.uid }), { appearance: "subtle", ic: "open" }));
+    if (!pick.length) knobs.append(button("Edit", open, { appearance: "subtle", ic: "eqicon", title: "Edit the EQ curve" }));
+    body.append(knobs, fxActivity(p));
+  } else body.append(button("Open window", () => jm("plugin.editor", { uid: p.uid }), { appearance: "subtle", ic: "open" }), fxActivity(p));
   const fh = h("div", { class: "fxh", draggable: "true", title: "Drag to reorder" },
     h("button", { class: "pwr" + (p.bypass ? "" : " on"), "aria-pressed": String(!p.bypass), title: p.bypass ? `Turn ${p.name} on` : `Turn ${p.name} off`, "aria-label": `${p.name} on`, onclick: () => jm("plugin.bypass", { uid: p.uid, bypass: !p.bypass }) }, icon("power")),
     nameEl, iconButton("dots", `${p.name} options`, (e) => fxMenu(e, c, p, i, nameEl)));
@@ -2657,7 +2705,7 @@ const mock = (() => {
 on("state", (v) => { S = v; render(); });
 on("fxMeters", (d) => {
   if (!d || d.channel !== watched || !d.slots) return;
-  for (const [uid, m] of Object.entries(d.slots)) { const ed = editors.get(uid); if (ed) ed.meters(m); }
+  for (const [uid, m] of Object.entries(d.slots)) { const ed = editors.get(uid); if (ed) ed.meters(m); dockMeter(uid, m); }
 });
 on("profile", (d) => {
   if (!d.ok) return toast(d.error || "That didn't work.", true);
