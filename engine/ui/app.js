@@ -236,7 +236,7 @@ function makeFader({ key, label, horizontal, onSet, scale, variant, meter }) {
     ...SCALE_MARKS.map((d) => h("span", { class: d === 0 ? "u" : "", style: { "--p": dbToPos(d).toFixed(4) }, text: d === -60 ? "\u221E" : d > 0 ? "+" + d : String(d) }))));
   parts.push(h("div", { class: "meter" }, meterEl(meter || baseKey(key), horizontal, variant === "track" ? (pk) => (pk <= 0.000001 ? 0 : dbToPos(20 * Math.log10(pk))) : null)), cap);
   const el = h("div", { class: variant === "track" ? (horizontal ? "lf h" : "lf") : horizontal ? "hf" : "vf", tabindex: 0, role: "slider", "aria-label": label, "aria-orientation": horizontal ? "horizontal" : "vertical", "aria-valuemin": MIN_DB, "aria-valuemax": MAX_DB, title: `${label}\nDrag, scroll or use the arrow keys. Shift for fine moves, double-click for 0 dB.` }, ...parts);
-  const readout = h("div", { class: "val", title: "Click to type a level", role: "button", tabindex: "0", "aria-label": `Type a level for ${label}` });
+  const readout = h("div", { class: "val", title: "Click to type a level", role: "button", tabindex: "0" });
   let value = 0, drag = null, lastSent = 0, timer = null;
   const typeLevel = () => {
     if (readout.querySelector("input")) return;
@@ -262,6 +262,7 @@ function makeFader({ key, label, horizontal, onSet, scale, variant, meter }) {
     const p = dbToPos(db);
     el.style.setProperty("--p", p.toFixed(4));
     if (!readout.querySelector("input")) readout.textContent = fmtVal(db);
+    readout.setAttribute("aria-label", `${fmtVal(db)} dB: type a level for ${label}`);
     el.dataset.db = fmtVal(db); // shown in a bubble while dragging
     el.setAttribute("aria-valuenow", db);
     el.setAttribute("aria-valuetext", fmtDb(db));
@@ -328,7 +329,7 @@ function selectChannel(c, kind) {
   pref.set("selCh", c.id);
   if (kind === "voice") { voiceChannel = c.id; pref.set("voiceChannel", c.id); panel = { kind: "voice" }; }
   if (kind === "fx") return showFx(c);
-  boardSig = ""; panelSig = ""; dockSig = "";
+  panelSig = ""; dockSig = "";
   render();
 }
 function channelLevel(c, mix, db, prev) {
@@ -589,7 +590,7 @@ function openHealth() {
 const appCount = (c) => (c.kind === "apps" || c.kind === "system" ? S.apps.filter((a) => a.channel === c.id).length : 0);
 function mixerSignature() {
   const m = S.model;
-  return JSON.stringify([page, selected() && selected().id, [...links], m.monitorDevice, m.streamDevice, m.monitorAlt, (m.mixes || []).map((x) => [x.id, x.name, x.icon, x.outputs]), S.status.outputs, S.status.monitorDevice, S.status.monitor, S.status.stream,
+  return JSON.stringify([page, [...links], m.monitorDevice, m.streamDevice, m.monitorAlt, (m.mixes || []).map((x) => [x.id, x.name, x.icon, x.outputs]), S.status.outputs, S.status.monitorDevice, S.status.monitor, S.status.stream,
     m.channels.map((c) => [c.id, c.name, c.kind, c.color, c.icon, c.device, c.status, c.plugins.map((p) => [p.uid, p.bypass, !!p.error]), !!c.fxCrashed, appCount(c), channelSub(c), voiceOn(c)]), iconsVersion,
     S.devices.render.map((d) => d.id + d.name), appsPop && appsPop.id]);
 }
@@ -600,7 +601,18 @@ function renderMixer() {
     for (const k of [...faders.keys()]) if (!k.startsWith("ins:")) faders.delete(k);
     $("page").replaceChildren(mixerView());
   }
+  markSelected();
   syncLevels();
+}
+/** Picking a channel only moves the highlight: the strips stay put, so a double-click on a name still renames it. */
+function markSelected() {
+  const id = selected() && selected().id;
+  for (const st of document.querySelectorAll(".strip.ch[data-ch]")) {
+    const on = st.dataset.ch === id;
+    st.classList.toggle("sel", on);
+    const cap = st.querySelector(".cap");
+    if (cap) cap.setAttribute("aria-pressed", String(on));
+  }
 }
 /** Moves every fader, mute button and mix chip on screen to the engine's levels (no rebuilds, so drags survive). */
 function syncLevels() {
@@ -680,11 +692,15 @@ function faderCol(key, label, color, L, onSet, onMute, tagText) {
   const f = makeFader({ key, label, horizontal: false, variant: "track", onSet });
   f.set(L.db);
   return h("div", { class: "fcol" + (L.mute ? " off" : ""), "data-cell": key, style: { "--c": color } },
-    f.readout, f.el, muteButton(key, `Mute ${label}`, onMute, L.mute), tagText ? h("span", { class: "mtag", text: tagText }) : null);
+    f.readout, f.el, muteButton(key, `Mute ${label}`, onMute, L.mute), tagText ? h("span", { class: "mtag", text: tagText, title: tagText }) : null);
 }
 const mixIcon = (mx) => mx.idx === 0 ? "headphones" : mx.idx === 1 ? "broadcast" : mx.icon || "layers";
 const mixRole = (mx) => mx.idx === 0 ? "What you hear" : mx.idx === 1 ? "What OBS and calls get" : "Its own mix";
-/** A VU meter (Universal Audio style): cream face, needle, red zone above 0 VU. 0 VU = -18 dBFS. */
+/**
+ * A VU meter (Universal Audio style): cream face, needle, red zone above 0 VU. It is fed peaks (the engine sends
+ * peaks), so 0 VU sits at -10 dBFS peak: healthy speech and music swing round 0 and only hot audio reaches the red.
+ */
+const VU_REF = 10;
 const VU_MARKS = [-20, -10, -7, -5, -3, -2, -1, 0, 1, 2, 3];
 const vuPos = (vu) => (vu + 20) / 23;
 function vuEl(key) {
@@ -705,7 +721,7 @@ function vuEl(key) {
   const ndl = s.querySelector(".ndl");
   const el = h("div", { class: "vu" }, s);
   if (!meters.has(key)) meters.set(key, new Set());
-  meters.get(key).add({ el, vu: ndl, map: (pk) => (pk <= 0.000001 ? 0 : Math.max(0, Math.min(1.05, vuPos(20 * Math.log10(pk) + 18)))), target: 0, shown: 0, goal: 0, peak: 0, hold: 0 });
+  meters.get(key).add({ el, vu: ndl, map: (pk) => (pk <= 0.000001 ? 0 : Math.max(0, Math.min(1.05, vuPos(20 * Math.log10(pk) + VU_REF)))), target: 0, shown: 0, goal: 0, peak: 0, hold: 0 });
   return el;
 }
 function mixerView() {
@@ -727,7 +743,7 @@ function channelStrip(c, mxs, sel) {
   const sub = channelSub(c) || (hasApps ? "No apps playing" : KIND_TEXT[c.kind] || "");
   const nm = h("b", { class: "nm", text: c.name });
   nm.addEventListener("dblclick", (e) => { e.stopPropagation(); inlineRename(nm, c.name, (v) => jm("channel.update", { id: c.id, name: v })); });
-  const cap = h("div", { class: "cap", role: "button", tabindex: "0", draggable: "true", "aria-pressed": String(sel), "aria-label": `${c.name}: show its effects and settings`,
+  const cap = h("div", { class: "cap", role: "button", tabindex: "0", draggable: "true", "aria-pressed": String(sel),
     title: `${c.name}\nClick for its effects and settings. Drag to move it. Double-click the name to rename it.` },
     h("span", { class: "capi" }, h("span", { class: "cic" }, icon(c.icon)), h("span", { class: "cw" }, nm, h("small", { class: "sub" + (bad ? " bad" : ""), text: sub }))));
   cap.addEventListener("click", (e) => { if (e.target.isContentEditable) return; selectChannel(c); });
@@ -735,7 +751,7 @@ function channelStrip(c, mxs, sel) {
   cap.addEventListener("contextmenu", (e) => { e.preventDefault(); channelMenu(e, c); });
   let info;
   if (hasApps) info = h("button", { type: "button", class: "sapps", "aria-haspopup": "dialog", "aria-expanded": String(!!(appsPop && appsPop.id === c.id)),
-    title: playing.length ? `Playing: ${playing.map((a) => a.name).join(", ")}` : `Apps on ${c.name}`, "aria-label": `Show the apps in ${c.name}`, onclick: (e) => { e.stopPropagation(); openAppsPop(e, c); } },
+    title: playing.length ? `Playing: ${playing.map((a) => a.name).join(", ")}` : `Apps on ${c.name}`, "aria-label": `${playing.length ? `${playing.length} playing` : "Apps"} in ${c.name}`, onclick: (e) => { e.stopPropagation(); openAppsPop(e, c); } },
     ...playing.slice(0, 4).map((a) => appIcon(a.exe) || h("i", { class: "adot" })), h("span", { text: playing.length ? `${playing.length} playing` : "Apps" }));
   else if (voiceOn(c)) info = h("button", { type: "button", class: "sapps vbadge", title: `Voice FX: ${voiceNames()[voiceOn(c)]}`, onclick: (e) => { e.stopPropagation(); voiceChannel = c.id; pref.set("voiceChannel", c.id); togglePanel({ kind: "voice" }, true); } },
     icon(VOICE_ICONS[voiceOn(c)] || "masks"), h("span", { text: voiceNames()[voiceOn(c)] }));
@@ -745,11 +761,11 @@ function channelStrip(c, mxs, sel) {
     () => jm("channel.mute", { id: c.id, mix: mx.id }), mx.name));
   const foot = h("div", { class: "sfoot" },
     h("button", { type: "button", class: "sfx" + (fxOn ? " on" : "") + (fxErr ? " err" : ""), title: fxErr ? "Effects stopped. Click to reload them." : c.plugins.length ? `${fxOn} of ${c.plugins.length} effects on` : "Add effects",
-      "aria-label": `Effects for ${c.name}`, onclick: (e) => { e.stopPropagation(); showFx(c); } }, icon(fxErr ? "alert" : "fx"), h("span", { text: fxErr ? "Stopped" : c.plugins.length ? String(fxOn) : "Add" })),
+      "aria-label": fxErr ? `Stopped: effects on ${c.name}` : c.plugins.length ? `${fxOn} of ${c.plugins.length} effects on, ${c.name}` : `Add effects to ${c.name}`, onclick: (e) => { e.stopPropagation(); showFx(c); } }, icon(fxErr ? "alert" : "fx"), h("span", { text: fxErr ? "Stopped" : c.plugins.length ? String(fxOn) : "Add" })),
     links.has(c.id) ? iconButton("link", `${c.name}: its faders move together in every mix. Click to unlink.`, () => toggleLink(c.id), { pressed: true }) : null,
     h("span", { class: "grow" }),
     iconButton("dots", `${c.name} options`, (e) => channelMenu(e, c)));
-  const strip = h("div", { class: "strip ch" + (sel ? " sel" : ""), role: "listitem", "data-ch": c.id, style: { "--ch": c.color } }, cap, info, h("div", { class: "faders" }, ...cols), foot);
+  const strip = h("div", { class: "strip ch" + (sel ? " sel" : ""), role: "listitem", "data-ch": c.id, style: { "--ch": c.color, "--ch-ink": inkFor(c.color) } }, cap, info, h("div", { class: "faders" }, ...cols), foot);
   strip.addEventListener("pointerdown", (e) => { if (!sel && !e.target.closest("button, .lf, .val, input, .cap")) selectChannel(c); });
   acceptApps(strip, c);
   dragChannel(strip, cap, c);
@@ -757,16 +773,17 @@ function channelStrip(c, mxs, sel) {
 }
 function outCard(mx) {
   const L = masterLv(mx.id), devs = mixDevices(mx), key = "master:" + mx.id;
-  const f = makeFader({ key, label: `${mx.name} output`, variant: "track", onSet: (db) => call({ cmd: "master.level", mix: mx.id, db }) });
+  const f = makeFader({ key, label: `${mx.name} output`, horizontal: true, variant: "track", onSet: (db) => call({ cmd: "master.level", mix: mx.id, db }) });
   f.set(L.db);
   return h("div", { class: "out" + (L.mute ? " off" : ""), role: "listitem", "data-mix": mx.id, "data-cell": key },
-    h("div", { class: "oh" }, h("span", { class: "oic" }, icon(mixIcon(mx))),
-      h("div", { class: "ow" }, h("b", { text: mx.name }), h("small", { text: mixRole(mx) })),
+    // Name, then where it plays (click to change). What the mix is for is its tooltip, so the card stays short.
+    h("div", { class: "oh", title: `${mx.name}: ${mixRole(mx)}` }, h("span", { class: "oic" }, icon(mixIcon(mx))),
+      h("div", { class: "ow" }, h("b", { text: mx.name }),
+        h("div", { class: "odevs" }, ...devs.map((d) => h("button", { type: "button", class: "dev" + (d.bad ? " bad" : ""), title: `${d.title}\nClick to change`, onclick: (e) => outputMenu(e, mx, d) },
+          icon(d.bad ? "alert" : "speaker"), h("span", { text: shortDevice(d.text) || d.text }), icon("chev"))))),
       iconButton("dots", `${mx.name} options`, (e) => mixMenu(e, mx))),
-    h("div", { class: "odevs" }, ...devs.map((d) => h("button", { type: "button", class: "dev" + (d.bad ? " bad" : ""), title: `${d.title}\nClick to change`, onclick: (e) => outputMenu(e, mx, d) },
-      icon(d.bad ? "alert" : "speaker"), h("span", { text: shortDevice(d.text) || d.text }), icon("chev"))),
-    ),
-    h("div", { class: "obody" }, vuEl(key), h("div", { class: "fcol" }, f.readout, f.el, muteButton(key, `Mute ${mx.name}`, () => jm("master.mute", { mix: mx.id }), L.mute))));
+    // The VU shows what leaves this mix; the master fader lies under it, so the card is the same height in any window.
+    vuEl(key), h("div", { class: "orow", style: { "--c": "var(--signal)" } }, f.el, f.readout, muteButton(key, `Mute ${mx.name}`, () => jm("master.mute", { mix: mx.id }), L.mute)));
 }
 /** Puts a channel before position `before` (0 = first, channels.length = last). */
 function moveChannel(id, before) {
@@ -863,7 +880,7 @@ function drawAppsPop() {
   if (!list.length) list.push(h("div", { class: "apempty" }, icon("apps"), h("b", { text: "No apps here yet" }),
     h("span", { text: c.kind === "system" ? "Apps you haven't sent to a channel play here." : "Drag one here from Manage apps, or move one from another channel." })));
   appsPop.el.replaceChildren(
-    h("div", { class: "aphead", style: { "--ch": c.color } }, h("span", { class: "mtile" }, icon(c.icon)),
+    h("div", { class: "aphead", style: { "--ch": c.color, "--ch-ink": inkFor(c.color) } }, h("span", { class: "mtile" }, icon(c.icon)),
       h("div", { class: "aptitle" }, h("b", { text: c.name }), h("small", { text: c.kind === "system" ? "Apps without a channel of their own" : `${playing.filter((a) => a.active).length} playing, ${playing.length + idle.length} in all` })),
       iconButton("x", "Close", closeAppsPop)),
     h("div", { class: "aplist" }, ...list),
@@ -956,9 +973,8 @@ function channelMenu(e, c) {
   const i = S.model.channels.findIndex((x) => x.id === c.id);
   const allMuted = mixList().every((mx) => lv(c, mx.id).mute);
   menu(e, [
-    ["bars", "Channel settings", () => { if (!dockOpen) setDock(true); selectChannel(c); }],
-    ["edit", "Edit name, color, icon...", () => openEditChannel(c)],
-    ["fx", "Effects", () => showFx(c)],
+    ["fx", "Settings and effects", () => showFx(c)],
+    ["edit", "Name, color and icon...", () => openEditChannel(c)],
     ["wand", "Voice assistant", c.kind === "input" ? () => openVoice(c.id) : null], // (a null action hides the item; a null item is a divider)
     c.kind === "apps" || c.kind === "system" ? ["apps", "Apps on this channel", () => openAppsPop({ stopPropagation() {}, currentTarget: document.querySelector(`.strip[data-ch="${c.id}"] .sapps`) || e.currentTarget }, c)] : null,
     null,
@@ -995,7 +1011,7 @@ function showFx(c, uid) {
   pref.set("selCh", c.id);
   if (!dockOpen) { dockOpen = true; pref.set("dock", true); }
   if (uid) { procMode = "advanced"; pref.set("procMode", procMode); advSel = uid; }
-  boardSig = ""; dockSig = "";
+  dockSig = "";
   if (page !== "mixer") go("mixer"); else render();
   requestAnimationFrame(() => { const d = $("dock"); if (d && !d.classList.contains("hidden")) d.scrollIntoView({ block: "nearest" }); });
 }
@@ -1142,9 +1158,9 @@ function identCard(c) {
   const nm = h("h3", { text: c.name, title: "Double-click to rename" });
   nm.addEventListener("dblclick", () => inlineRename(nm, c.name, (v) => jm("channel.update", { id: c.id, name: v })));
   const sub = channelSub(c);
-  const out = [h("div", { class: "who" }, h("span", { class: "tile", style: { "--ch": c.color } }, icon(c.icon)),
+  const out = [h("div", { class: "who" }, h("span", { class: "tile", style: { "--ch": c.color, "--ch-ink": inkFor(c.color) } }, icon(c.icon)),
     h("div", { class: "ww" }, nm, h("p", { text: [KIND_TEXT[c.kind], c.kind === "input" || c.kind === "loopback" ? "" : sub].filter(Boolean).join(". ") })),
-    iconButton("edit", "Name, colour and icon", () => openEditChannel(c)))];
+    iconButton("edit", "Name, color and icon", () => openEditChannel(c)))];
   if (c.kind === "input" || c.kind === "loopback") {
     const device = c.kind === "input" ? devicePicker("capture", c.device, { noneLabel: "No device", label: `${c.name} device` }, (v) => jm("channel.update", { id: c.id, device: v || "" }))
       : devicePicker("render", c.device, { noneLabel: "No device", label: `${c.name} device`, exclude: [S.model.sink, S.status.monitorDevice, S.model.streamDevice] }, (v) => jm("channel.update", { id: c.id, device: v || "" }));
@@ -1182,7 +1198,7 @@ function identCard(c) {
   more.open = pref.get("identMore", false);
   more.addEventListener("toggle", () => pref.set("identMore", more.open));
   out.push(more);
-  return h("section", { class: "ident", style: { "--ch": c.color }, "aria-label": `${c.name} settings` }, ...out);
+  return h("section", { class: "ident", style: { "--ch": c.color, "--ch-ink": inkFor(c.color) }, "aria-label": `${c.name} settings` }, ...out);
 }
 /** Right: the effects. */
 function procCard(c) {
@@ -1192,7 +1208,7 @@ function procCard(c) {
   const summary = c.plugins.length ? `${on.length} of ${c.plugins.length} on${lat ? `, adds ${lat.toFixed(1)} ms` : ""}` : "None yet";
   const head = h("div", { class: "phead" },
     h("button", { type: "button", class: "dtog", "aria-expanded": String(dockOpen), title: dockOpen ? "Hide this panel" : "Show the effects and settings", onclick: () => setDock(!dockOpen) }, icon(dockOpen ? "down" : "up")),
-    dockOpen ? null : h("span", { class: "tile sm", style: { "--ch": c.color } }, icon(c.icon)),
+    dockOpen ? null : h("span", { class: "tile sm", style: { "--ch": c.color, "--ch-ink": inkFor(c.color) } }, icon(c.icon)),
     h("b", { text: dockOpen ? "Effects" : `${c.name}: effects and settings` }),
     c.plugins.length && dockOpen ? fswitch(!allOff, () => jm("chain.bypass", { channel: c.id }), allOff ? "Turn every effect on" : "Bypass every effect") : null,
     h("span", { class: "dsub", text: summary }),
@@ -1503,6 +1519,7 @@ function renderStudioPage() {
 
 // ============================================================================ dialogs
 function modal(...content) {
+  closeMenu(); // a dialog never opens under a menu
   const items = content.filter(Boolean);
   $("modal").classList.remove("voice-win");
   // A dialog's title gets a close button beside it, like every Windows dialog.
@@ -1671,7 +1688,7 @@ function openEditChannel(c) {
   };
   modal(h("h2", { text: "Edit channel" }), field("Name", "", name), field("Color", "", sw), field("Icon", "", ics),
     dev ? field("Device", "", dev) : null,
-    field("Input trim", "Boost or cut the signal before the effects.", h("div", { class: "row-flex" }, trim, trimOut)),
+    field("Input gain", "Boost or cut the signal before the effects.", h("div", { class: "row-flex" }, trim, trimOut)),
     actions(button("Cancel", closeModal), button("Save", save, { appearance: "primary" })));
 }
 // ============================================================================ settings window
@@ -1750,14 +1767,15 @@ function settingsPage(id) {
     const cur = applySignal(pref.get("signal", SIGNALS[0][0]));
     const pick = (hex) => { pref.set("signal", applySignal(hex)); renderSettings(); };
     const low = contrast(cur, PANEL_BG) < 3;
-    const custom = h("input", { type: "color", class: "colorin", value: cur, "aria-label": "Pick any colour", title: "Pick any colour" });
+    const custom = h("input", { type: "color", class: "colorin", value: cur, "aria-label": "Pick any color", title: "Pick any color" });
     custom.addEventListener("input", () => applySignal(custom.value));
     custom.addEventListener("change", () => pick(custom.value));
-    const swatches = h("div", { class: "swatches", role: "radiogroup", "aria-label": "Signal colour" },
+    const swatches = h("div", { class: "swatches", role: "radiogroup", "aria-label": "Signal color" },
       ...SIGNALS.map(([hex, name]) => h("button", { type: "button", class: "swatch", role: "radio", "aria-checked": String(hex === cur), "aria-label": name, title: name, style: { "--sw": hex }, onclick: () => pick(hex) })),
-      h("label", { class: "swatch custom" + (SIGNALS.some(([hex]) => hex === cur) ? "" : " on"), title: "Pick any colour" }, custom, icon("palette")));
+      h("label", { class: "swatch custom" + (SIGNALS.some(([hex]) => hex === cur) ? "" : " on"), title: "Pick any color" }, custom, icon("palette")));
     return [sgroup("Look",
-      srow("Signal colour", low ? "That colour is hard to see on the dark panels. A brighter one works better." : "Means on, live and recording everywhere: mute pads, the Record button, switches.", swatches)),
+      srow("Signal color", "Means on, live and recording everywhere: mute pads, the Record button, switches.", swatches),
+      low ? msgBar("warning", "That color is hard to see on the dark panels. A brighter one works better.", button("Use the red", () => pick(SIGNALS[0][0]))) : null),
       sgroup("Startup",
       srow("Start with Windows", "Opens in the tray when you sign in.", toggle(st.autostart, (v) => jm("autostart", { on: v }), "Start with Windows"))),
       sgroup("Apps",
@@ -2507,7 +2525,7 @@ const mock = (() => {
       const v = base * (0.35 + Math.random() * 0.65);
       out[c.id] = [v, ...model.mixes.map((x) => { const L = lvOf(c, x.id); return L.mute ? 0 : v * Math.pow(10, L.db / 20); })];
     }
-    emit("meters", { ch: out, master: model.mixes.map(() => 0.35 + Math.random() * 0.25) });
+    emit("meters", { ch: out, master: model.mixes.map(() => 0.15 + Math.random() * 0.17) });
     // built-in effect meters for the watched channel: a voice-like spectrum and some gain reduction
     const wc = model.channels.find((x) => x.id === fxWatch);
     if (wc) {

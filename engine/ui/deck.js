@@ -235,7 +235,8 @@ export function deckPage(ui) {
   function toolbar(p, m, page) {
     const opts = profiles().map((x) => ({ value: x.id, text: x.name }));
     const layoutDd = dropdown(opts, p.id, (v) => { prof = v; pref.set("deckProfile", v); pageId = ""; trail = []; sel = null; watchSig = ""; draw(); }, { label: "Layout", cls: "deck-dd" });
-    const tabs = h("div", { class: "deck-tabs", role: "tablist", "aria-label": "Pages" });
+    const tabList = h("div", { class: "deck-tablist", role: "tablist", "aria-label": "Pages" });
+    const tabs = h("div", { class: "deck-tabs" }, tabList);
     const roots = rootPages(p);
     const curRoot = page.parent ? (trail[0] || roots[0].id) : page.id;
     for (const pg of roots) {
@@ -244,7 +245,7 @@ export function deckPage(ui) {
         onclick: () => { pageId = pg.id; trail = []; sel = null; draw(); },
         ondblclick: () => askName("Rename page", "", pg.name, (name) => jm("deck.page.rename", { profile: p.id, page: pg.id, name })),
         oncontextmenu: (e) => { e.preventDefault(); pageMenu(e, p, pg); } }, pg.name, pg.app ? icon("app") : null);
-      tabs.append(t);
+      tabList.append(t);
     }
     tabs.append(iconButton("plus", "Add page", async () => { const r = await jm("deck.page.add", { profile: p.id }); if (r.ok) { pageId = r.id; trail = []; sel = null; await load(); } }));
     const crumbs = page.parent ? h("div", { class: "deck-crumbs" },
@@ -889,9 +890,10 @@ export function deckPage(ui) {
     title.onchange = () => { setTitle(); later.now(); };
     out.push(row("Title", title));
     const cur = draft[K("icon")] || (sfx ? "" : describe(draft, dial).ic);
-    out.push(row("Icon", h("button", { class: "de-iconbtn", "aria-label": sfx ? "Second icon" : "Icon", onclick: (e) => iconMenu(e, K("icon")) },
-      cur ? anyIcon(cur) : h("span", { text: "Pick" }), draft[K("icon")] ? h("small", { text: isPackIcon(draft[K("icon")]) ? draft[K("icon")].replace(/^tf?:/, "") : "Custom" }) : null)));
-    out.push(row("Colour", swatches(COLORS, draft[K("color")] || "", (c) => { if (c) draft[K("color")] = c; else delete draft[K("color")]; commit(); drawEditor(); }, "Colour")));
+    const icText = draft[K("icon")] ? (isPackIcon(draft[K("icon")]) ? draft[K("icon")].replace(/^tf?:/, "") : "Custom") : cur ? "" : "Pick";
+    out.push(row("Icon", h("button", { class: "de-iconbtn", "aria-label": [sfx ? "Second icon" : "Icon", icText].filter(Boolean).join(": "), onclick: (e) => iconMenu(e, K("icon")) },
+      cur ? anyIcon(cur) : h("span", { text: "Pick" }), draft[K("icon")] ? h("small", { text: icText }) : null)));
+    out.push(row("Color", swatches(COLORS, draft[K("color")] || "", (c) => { if (c) draft[K("color")] = c; else delete draft[K("color")]; commit(); drawEditor(); }, "Color")));
     if (!dial) {
       const file = h("input", { type: "file", accept: "image/png,image/jpeg,image/gif,image/webp,image/bmp", class: "hidden", "aria-label": "Picture" });
       file.onchange = () => {
@@ -911,7 +913,7 @@ export function deckPage(ui) {
         const setOr = (k, v, def) => { if (v === def) delete draft[k]; else draft[k] = v; commit(); };
         out.push(row("Title at", seg(draft.tpos || "bottom", [["top", "Top"], ["middle", "Middle"], ["bottom", "Bottom"]], (v) => setOr("tpos", v, "bottom"))),
           row("Title size", seg(draft.tsize || "m", [["s", "Small"], ["m", "Normal"], ["l", "Large"]], (v) => setOr("tsize", v, "m"))),
-          row("Title colour", swatches(TITLE_COLORS, draft.tcolor || "", (c) => { if (c) draft.tcolor = c; else delete draft.tcolor; commit(); drawEditor(); }, "Title colour")));
+          row("Title color", swatches(TITLE_COLORS, draft.tcolor || "", (c) => { if (c) draft.tcolor = c; else delete draft.tcolor; commit(); drawEditor(); }, "Title color")));
       }
     }
     return out;
@@ -926,7 +928,7 @@ export function deckPage(ui) {
   function iconMenu(e, field) {
     e.stopPropagation();
     let set = pref.get("deckIconSet", "jm"), q = "", cat = "", shown = 240, timer = 0;
-    const grid = h("div", { class: "de-icongrid", role: "listbox", "aria-label": "Icons" });
+    const grid = h("div", { class: "de-icongrid", role: "group", "aria-label": "Icons" });
     const more = button("Show more", () => { shown += 240; fill(); });
     const count = h("small", { class: "de-icount" });
     const catSlot = h("span", { class: "de-icat" });

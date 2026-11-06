@@ -40,7 +40,7 @@ Uninstall: `powershell -File "%LOCALAPPDATA%\Programs\JimmyMixer\Install-JimmyMi
 
 ## Build
 
-UI: `engine/ui` is plain HTML/CSS/JS. `fluent.js`, `icons.js` and `iconpack.js` are generated from Microsoft Fluent UI (MIT) and Tabler Icons (MIT) by `cd ui-src && npm ci && npm run build`; the generated files are committed so the app build needs no Node.
+UI: `engine/ui` is plain HTML/CSS/JS with no framework. `kit.js` holds the controls every page uses (buttons, switches, dropdowns, message bars), all native elements. `icons.js`, `iconpack.js` and the Archivo font files (`archivo.woff2`, `archivo2.woff2`) are generated from Tabler Icons (MIT) and Archivo (SIL OFL 1.1) by `cd ui-src && npm ci && npm run build`; the generated files are committed so the app build needs no Node. `tests/ui/layout.mjs` checks every page at common window sizes, runs axe-core (WCAG 2.2 AA) and clicks through the main jobs.
 
 Windows: Visual Studio 2022, CMake 3.22+, and the WebView2 SDK NuGet package (see `.github/workflows/build.yml`). The OBS source builds when `-DJM_OBS_HEADERS=<obs-studio>/libobs` is given.
 Linux (engine tests with fake devices): `cmake -S . -B build -G Ninja -DJM_TESTS=ON && cmake --build build --target EngineTest && xvfb-run build/EngineTest_artefacts/Debug/EngineTest`

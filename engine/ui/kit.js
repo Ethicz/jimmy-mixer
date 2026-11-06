@@ -56,7 +56,10 @@ export function dropdown(options, value, onchange, { label, placeholder, cls } =
     if (o.value === value) opt.selected = true;
     s.append(opt);
   }
-  s.addEventListener("change", () => onchange && onchange(s.value));
+  // A dropdown can't wrap a long name (a device, say), so its full text is always in its tooltip too.
+  const tip = () => { const o = s.options[s.selectedIndex]; if (o) s.title = o.textContent; };
+  tip();
+  s.addEventListener("change", () => { tip(); if (onchange) onchange(s.value); });
   return s;
 }
 

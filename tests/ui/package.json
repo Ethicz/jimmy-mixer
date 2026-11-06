@@ -7,6 +7,7 @@
     "test": "node layout.mjs"
   },
   "devDependencies": {
+    "axe-core": "4.14.0",
     "playwright": "1.63.0"
   }
 }

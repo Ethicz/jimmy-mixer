@@ -113,7 +113,7 @@ export function voiceAssistant(ui) {
       h("div", { class: "va-record" },
         h("div", { class: "va-rechead" }, h("span", { class: "va-dot" }), h("b", { text: "Recording" }), h("span", { class: "grow" }), timeEl),
         progress, cue,
-        h("div", { class: "va-meter", role: "meter", "aria-label": "Mic level", "aria-valuemin": "-60", "aria-valuemax": "0" },
+        h("div", { class: "va-meter", role: "meter", "aria-label": "Mic level", "aria-valuemin": "-60", "aria-valuemax": "0", "aria-valuenow": "-60", "aria-valuetext": "Silent" },
           h("div", { class: "va-mzones" }, h("i", { class: "z1" }), h("i", { class: "z2" }), h("i", { class: "z3" })), meterFill, meterPeak),
         h("div", { class: "va-mlegend" }, h("span", { text: "Too quiet" }), h("span", { text: "Good" }), h("span", { text: "Too loud" })), meterNote),
       ui.actions(button("Cancel", ui.closeModal, { appearance: "secondary" }), stopBtn));
@@ -146,6 +146,8 @@ export function voiceAssistant(ui) {
     const pos = (d) => Math.max(0, Math.min(100, ((d + 60) / 60) * 100));
     rec.meterFill.style.width = pos(rec.shown) + "%";
     rec.meterPeak.style.left = pos(rec.peak) + "%";
+    const mt = rec.meterFill.parentElement;
+    if (mt) { const v = Math.round(Math.max(-60, rec.shown)); mt.setAttribute("aria-valuenow", String(v)); mt.setAttribute("aria-valuetext", v <= -60 ? "Silent" : `${v} dB`); }
     if (secs >= QUIET_SECONDS + 1)
       rec.meterNote.textContent = rec.peak > -1 ? "Too loud. Turn your mic gain down a little." : rec.peak < -40 ? "Too quiet. Turn your mic gain up." : "";
   }
@@ -278,9 +280,9 @@ export function voiceAssistant(ui) {
         g.stroke();
         g.setLineDash([]);
       };
-      line(r.target, col("--violet", "#8b5cf6"), 1.5, [4, 4]);
+      line(r.target, col("--vu", "#ffb547"), 1.5, [4, 4]);
       line(r.tone, "rgba(255,255,255,.55)", 1.5);
-      line(r.after, col("--teal", "#22d3c5"), 2.2);
+      line(r.after, col("--signal", "#f2353b"), 2.2);
     };
     requestAnimationFrame(paint);
     return h("div", { class: "va-graphbox" }, cv, legend);
