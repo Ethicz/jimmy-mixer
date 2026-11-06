@@ -331,16 +331,30 @@ export function studio(ui) {
   }
   const setup = (text, tab, verb) => h("div", { class: "st-setup" }, h("span", { text }), button(verb || "Set up", () => ui.openSettings(tab), { appearance: "secondary", ic: "gear" }));
   /** Top bar: OBS's on-air state and its main buttons, while OBS control is on. */
+  /** In the bar: "Stop recording?" with Stop and Keep going, in place of the buttons, for a few seconds. */
+  function askInBar(box, what, label) {
+    const keep = [...box.childNodes];
+    let timer = 0;
+    const back = () => { clearTimeout(timer); if (box.isConnected) box.replaceChildren(...keep); };
+    const ask = h("span", { class: "air-ask", role: "alertdialog", "aria-label": `Stop ${label}?` }, h("span", { text: `Stop ${label}?` }),
+      button("Stop", () => { back(); obsDo(what, { mode: "off" }); }, { appearance: "primary" }), button("Keep going", back, { appearance: "subtle" }));
+    box.replaceChildren(ask);
+    ask.querySelector("button").focus();
+    ask.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); back(); } });
+    timer = setTimeout(back, 6000);
+  }
   function onAir() {
     if (!OB || !OB.enabled) return null;
     if (!OB.connected) return h("button", { class: "air-off", title: "OBS settings", onclick: () => ui.openSettings("obs") }, h("i"), `OBS: ${OB.status || "not connected"}`);
-    const rec = h("button", { class: "air rec" + (OB.recording ? " on" : "") + (OB.recPaused ? " paused" : ""), "aria-pressed": String(!!OB.recording), title: OB.recording ? "Recording. Click to stop." : "Start recording", onclick: () => obsToggle("record", OB.recording, "recording") }, h("i"), OB.recording ? (OB.recPaused ? "Paused" : "REC") : "Record");
+    let box = null;
+    const toggle = (what, running, label) => (running ? askInBar(box, what, label) : obsDo(what, { mode: "on" }));
+    const rec = h("button", { type: "button", class: "air rec" + (OB.recording ? " on" : "") + (OB.recPaused ? " paused" : ""), "aria-pressed": String(!!OB.recording), title: OB.recording ? "Recording. Click to stop." : "Start recording", onclick: () => toggle("record", OB.recording, "recording") }, h("i"), h("span", { text: OB.recording ? (OB.recPaused ? "Paused" : "REC") : "Record" }));
     const parts = [rec];
     if (OB.recording) parts.push(iconButton(OB.recPaused ? "play" : "pause", OB.recPaused ? "Resume recording" : "Pause recording", () => obsDo("recpause")));
-    parts.push(h("button", { class: "air live" + (OB.streaming ? " on" : ""), "aria-pressed": String(!!OB.streaming), title: OB.streaming ? "Live. Click to stop streaming." : "Start streaming", onclick: () => obsToggle("stream", OB.streaming, "streaming") }, h("i"), OB.streaming ? "LIVE" : "Go live"));
-    parts.push(h("button", { class: "air cam" + (OB.vcam ? " on" : ""), "aria-pressed": String(!!OB.vcam), title: OB.vcam ? "Virtual camera is on" : "Start the virtual camera", onclick: () => obsDo("vcam") }, icon("camera"), "Virtual cam"));
-    if ((OB.scenes || []).length) parts.push(dropdown(OB.scenes.map((x) => ({ value: x, text: x })), OB.scene || "", (v) => v && obsDo("scene", { scene: v }), { label: "OBS scene", cls: "air-scene" }));
-    return h("div", { class: "air-box", role: "group", "aria-label": "OBS" }, ...parts);
+    parts.push(h("button", { class: "air live" + (OB.streaming ? " on" : ""), "aria-pressed": String(!!OB.streaming), title: OB.streaming ? "Live. Click to stop streaming." : "Start streaming", onclick: () => toggle("stream", OB.streaming, "streaming") }, h("i"), h("span", { text: OB.streaming ? "LIVE" : "Go live" })));
+    parts.push(h("button", { class: "air cam" + (OB.vcam ? " on" : ""), "aria-pressed": String(!!OB.vcam), title: OB.vcam ? "Virtual camera is on" : "Start the virtual camera", onclick: () => obsDo("vcam") }, icon("camera"), h("span", { class: "albl", text: "Virtual cam" })));
+    box = h("div", { class: "air-box", role: "group", "aria-label": "OBS" }, ...parts);
+    return box;
   }
   /** OBS: scenes and the main buttons. full adds the sources in the scene and the audio inputs. */
   function obsPanel(full) {

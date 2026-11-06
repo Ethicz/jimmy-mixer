@@ -10,6 +10,15 @@ const SWEEP = 75; // 270 degrees of a 100-unit circle
  * opts: { label, min, max, value, def, log, step, bipolar, color, size, format(v), onChange(v, final) }
  * Returns { el, set(v), get value() }.
  */
+/** A number someone typed: "-6", "\u22126 dB", "4.5k", "4.5 kHz", "3:1", "40 %". null if it isn't one. */
+export function parseTyped(t) {
+  const s = String(t).trim().toLowerCase().replace(/\u2212/g, "-").replace(/,/g, ".");
+  const m = /^([+-]?\d*\.?\d+)\s*(k(hz)?)?/.exec(s);
+  if (!m) return null;
+  const v = Number(m[1]) * (m[2] ? 1000 : 1);
+  return Number.isFinite(v) ? v : null;
+}
+
 export function knob(opts) {
   const { label, min, max, log = false, step = 0, size = 46 } = opts;
   const def = opts.def ?? min;
@@ -66,6 +75,31 @@ export function knob(opts) {
   out.className = "kv";
   el.append(face, out, name);
 
+  // Click the value to type an exact one: "-6", "4.5 kHz", "120". Enter sets it, Esc puts it back.
+  out.title = "Click to type a value";
+  out.addEventListener("pointerdown", (e) => e.stopPropagation());
+  out.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (out.querySelector("input")) return;
+    const inp = document.createElement("input");
+    inp.value = format(value).replace(/\u2212/g, "-");
+    inp.setAttribute("aria-label", `${label}: type a value`);
+    inp.spellcheck = false;
+    let done = false;
+    const finish = (keep) => {
+      if (done) return;
+      done = true;
+      const v = keep ? parseTyped(inp.value) : null;
+      out.textContent = format(value);
+      if (v !== null) change(Math.min(max, Math.max(min, step ? min + Math.round((v - min) / step) * step : v)), true);
+      el.focus();
+    };
+    inp.addEventListener("keydown", (ev) => { ev.stopPropagation(); if (ev.key === "Enter") finish(true); else if (ev.key === "Escape") finish(false); });
+    inp.addEventListener("blur", () => finish(true));
+    out.replaceChildren(inp);
+    inp.focus();
+    inp.select();
+  });
   function show() {
     const t = toT(value);
     // Lit arc: from the minimum, or from the centre for gain-style (bipolar) knobs. Hidden when empty, since a
@@ -131,6 +165,7 @@ export function knob(opts) {
     else if (e.key === "Home") change(min, true);
     else if (e.key === "End") change(max, true);
     else if (e.key === "Delete" || e.key === "Backspace") change(def, true);
+    else if (e.key === "Enter") out.click();
     else return;
     e.preventDefault();
   });
