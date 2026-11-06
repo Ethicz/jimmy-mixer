@@ -32,6 +32,7 @@ const ICONS = {
   eye: "eye", eyeoff: "eye-off", zoom: "zoom-in", layers: "stack-2", stopwatch: "stopwatch", alarm: "alarm", command: "command",
   matrix: "table", studio: "video-plus", eqicon: "wave-saw-tool", zoomout: "zoom-out", aperture: "aperture", palette: "palette", focus: "focus-2", adjust: "adjustments-horizontal", aim: "arrows-move",
   hash: "hash", multi: "list-numbers", deck: "layout-grid-add", micoff: "microphone-off", ptt: "hand-click",
+  menu: "menu-2", activity: "activity", health: "heart-rate-monitor",
 };
 
 const out = {};

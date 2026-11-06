@@ -9,28 +9,30 @@
   <title>Jimmy Mixer</title>
   <link rel="stylesheet" href="app.css">
 </head>
-<body class="fp">
+<body class="wl">
   <div class="app">
-    <header class="bar">
-      <div class="brand" id="mark"></div>
-      <div class="presets" id="presets"></div>
-      <div class="grow"></div>
-      <div class="onair" id="onair"></div>
-      <div class="top-right" id="topRight"></div>
-    </header>
-    <nav class="rail" aria-label="Pages">
+    <nav class="nav" aria-label="Pages">
+      <div class="navhead">
+        <button type="button" class="ibtn" id="navToggle" aria-label="Show or hide page names" title="Show or hide page names"></button>
+        <div class="brand" id="mark"></div>
+      </div>
       <div class="pages" id="pages" role="tablist" aria-label="Pages" aria-orientation="vertical"></div>
       <div class="grow"></div>
-      <div id="pbRight"></div>
+      <div class="navfoot" id="pbRight"></div>
     </nav>
     <div class="shell">
-      <h1 class="sr" id="ptitle"></h1>
+      <header class="phead">
+        <h1 id="ptitle"></h1>
+        <div class="grow"></div>
+        <div class="presets" id="presets"></div>
+        <div class="onair" id="onair"></div>
+        <div class="top-right" id="topRight"></div>
+      </header>
       <div class="banner hidden" id="banner"></div>
+      <div class="discover" id="discover" role="region" aria-label="New apps"></div>
       <div class="body">
-        <div class="center">
-          <main class="page" id="page"></main>
-          <section class="dock hidden" id="dock" aria-label="The selected channel"></section>
-        </div>
+        <main class="page" id="page"></main>
+        <section class="dock hidden" id="dock" aria-label="The selected channel"></section>
         <aside class="inspector hidden" id="inspector" aria-label="Side panel"></aside>
       </div>
     </div>

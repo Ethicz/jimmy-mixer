@@ -131,7 +131,7 @@ export function studio(ui) {
     const list = ticked();
     if (!list.length) return null;
     const on = list.some((l) => l.power);
-    return h("button", { type: "button", class: "pill ltbtn" + (on ? " on" : ""), "aria-pressed": String(on), title: on ? "Lights are on. Click for brightness and warmth." : "Lights are off. Click to switch them on.", onclick: openLights }, icon("bulb"), h("span", { class: "lbt", text: "Lights" }));
+    return h("button", { type: "button", class: "ibtn ltbtn" + (on ? " on" : ""), "aria-pressed": String(on), "aria-label": "Lights", title: on ? "Lights are on. Click for brightness and warmth." : "Lights are off. Click to switch them on.", onclick: openLights }, icon("bulb"));
   }
 
   // ---------------------------------------------------------------------------------------- Settings > OBS
@@ -345,14 +345,16 @@ export function studio(ui) {
   }
   function onAir() {
     if (!OB || !OB.enabled) return null;
-    if (!OB.connected) return h("button", { class: "air-off", title: "OBS settings", onclick: () => ui.openSettings("obs") }, h("i"), `OBS: ${OB.status || "not connected"}`);
+    if (!OB.connected) return h("button", { type: "button", class: "ibtn air-off", "aria-label": `OBS: ${OB.status || "not connected"}`, title: `OBS: ${OB.status || "not connected"}\nClick for OBS settings`, onclick: () => ui.openSettings("obs") }, icon("record"));
     let box = null;
     const toggle = (what, running, label) => (running ? askInBar(box, what, label) : obsDo(what, { mode: "on" }));
-    const rec = h("button", { type: "button", class: "air rec" + (OB.recording ? " on" : "") + (OB.recPaused ? " paused" : ""), "aria-pressed": String(!!OB.recording), title: OB.recording ? "Recording. Click to stop." : "Start recording", onclick: () => toggle("record", OB.recording, "recording") }, h("i"), h("span", { text: OB.recording ? (OB.recPaused ? "Paused" : "REC") : "Record" }));
+    // Icons only, like Wave Link's bar: a dot to record, the broadcast mark to go live, a camera for OBS's virtual camera.
+    const rec = h("button", { type: "button", class: "ibtn air rec" + (OB.recording ? " on" : "") + (OB.recPaused ? " paused" : ""), "aria-pressed": String(!!OB.recording), "aria-label": "Record",
+      title: OB.recording ? (OB.recPaused ? "Recording is paused. Click to stop." : "Recording. Click to stop.") : "Start recording", onclick: () => toggle("record", OB.recording, "recording") }, icon("record"));
     const parts = [rec];
     if (OB.recording) parts.push(iconButton(OB.recPaused ? "play" : "pause", OB.recPaused ? "Resume recording" : "Pause recording", () => obsDo("recpause")));
-    parts.push(h("button", { class: "air live" + (OB.streaming ? " on" : ""), "aria-pressed": String(!!OB.streaming), title: OB.streaming ? "Live. Click to stop streaming." : "Start streaming", onclick: () => toggle("stream", OB.streaming, "streaming") }, h("i"), h("span", { text: OB.streaming ? "LIVE" : "Go live" })));
-    parts.push(h("button", { class: "air cam" + (OB.vcam ? " on" : ""), "aria-pressed": String(!!OB.vcam), title: OB.vcam ? "Virtual camera is on" : "Start the virtual camera", onclick: () => obsDo("vcam") }, icon("camera"), h("span", { class: "albl", text: "Virtual cam" })));
+    parts.push(h("button", { type: "button", class: "ibtn air live" + (OB.streaming ? " on" : ""), "aria-pressed": String(!!OB.streaming), "aria-label": "Go live", title: OB.streaming ? "Live. Click to stop streaming." : "Start streaming", onclick: () => toggle("stream", OB.streaming, "streaming") }, icon("broadcast")));
+    parts.push(h("button", { type: "button", class: "ibtn air cam" + (OB.vcam ? " on" : ""), "aria-pressed": String(!!OB.vcam), "aria-label": "Virtual camera", title: OB.vcam ? "Virtual camera is on" : "Start the virtual camera", onclick: () => obsDo("vcam") }, icon("camera")));
     box = h("div", { class: "air-box", role: "group", "aria-label": "OBS" }, ...parts);
     return box;
   }

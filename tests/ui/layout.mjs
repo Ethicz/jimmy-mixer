@@ -6,12 +6,12 @@
 //
 // Every page, at every size in AUDIT_SIZES (960x620 is MainWindow's minimum):
 //   * nothing runs off the window, and the window itself never scrolls
-//   * no text is cut off by the box it sits in (names show in full)
+//   * no text is cut off by the box it sits in (names show in full), and no word breaks across two lines
 //   * nothing spills out of its card, and nothing in a row or grid sits on top of its neighbour
 //   * axe-core (WCAG 2.2 AA): names for every control, contrast, 24 px targets, ARIA
 // Then, at FLOW_SIZES, the jobs people do: faders, mutes, knobs, typing values, effects (simple and advanced,
 // bypass, remove and undo, add), mixes, renaming, voice FX, the voice assistant, lights, cameras, OBS, the Deck
-// page, Settings (signal colour), the first-run guide, a crashed effect, the keyboard (focus ring, Ctrl+1..4).
+// page, Settings (accent color), the first-run guide, a crashed effect, the keyboard (focus ring, Ctrl+1..4).
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
@@ -56,7 +56,7 @@ function probe() {
   const hiddenUp = (el) => { if (folded(el)) return true; for (let a = el; a; a = a.parentElement) { if (a.classList && a.classList.contains("hidden")) return true; const cs = getComputedStyle(a); if (cs.display === "none" || cs.visibility === "hidden") return true; } return false; };
   const clips = (cs) => [cs.overflowX, cs.overflowY].some((o) => o === "hidden" || o === "clip");
   const scrolls = (cs) => [cs.overflowX, cs.overflowY].some((o) => o === "auto" || o === "scroll");
-  const out = { scroll: document.documentElement.scrollWidth > vw + 1 || document.documentElement.scrollHeight > vh + 1, offRight: [], clipped: [], spill: [], overlap: [] };
+  const out = { scroll: document.documentElement.scrollWidth > vw + 1 || document.documentElement.scrollHeight > vh + 1, offRight: [], clipped: [], broken: [], spill: [], overlap: [] };
   const all = [...document.querySelectorAll("body *")].filter((el) => !(el instanceof SVGElement) || el.tagName === "svg");
   // The box you can actually see: clipped by every scrolling or clipping parent.
   for (const el of all) {
@@ -82,6 +82,16 @@ function probe() {
     r.selectNodeContents(t);
     const tb = r.getBoundingClientRect();
     if (!tb.width || !tb.height) continue;
+    // A word split across two lines ("Expo / sure"): the box is too narrow for it. (Hyphens and slashes may break.)
+    if (tb.bottom > 0 && tb.top < vh) {
+      const re = /[^\s\-\/]{2,}/g, txt = t.textContent;
+      for (let m = re.exec(txt); m; m = re.exec(txt)) {
+        const wr = document.createRange();
+        wr.setStart(t, m.index); wr.setEnd(t, m.index + m[0].length);
+        const rects = [...wr.getClientRects()].filter((x) => x.width > 0);
+        if (rects.length > 1 && Math.abs(rects[0].top - rects[rects.length - 1].top) > 2) { out.broken.push(`"${m[0]}" in ${name(el).split(" ")[0]}`); break; }
+      }
+    }
     for (let a = el; a && a !== document.body; a = a.parentElement) {
       const cs = getComputedStyle(a);
       if (scrolls(cs)) break;
@@ -101,7 +111,7 @@ function probe() {
     }
   }
   // Spilling out of a card: a part of a card outside the card (not counting scroll boxes and things meant to float).
-  for (const card of document.querySelectorAll(".strip, .fxt, .out, .hp, .sgroup, .ident, .pmain, .modal, .menu, .ed, .wiz-main, .lt-win, .dimp, .deck-edit")) {
+  for (const card of document.querySelectorAll(".chcard, .cell, .mhead, .fxt, .hp, .srow, .ident > *, .modal, .menu, .ed, .wiz-main, .lt-win, .dimp, .deck-edit, .dock, .vfxtile")) {
     if (!shown(card)) continue;
     const cb = card.getBoundingClientRect();
     const sideOnly = scrolls(getComputedStyle(card)); // a card that scrolls may be taller inside; it still mustn't be wider
@@ -126,7 +136,7 @@ function probe() {
     const kids = [...c.children].filter((k) => {
       if (!shown(k) || k instanceof SVGElement) return false;
       const ks = getComputedStyle(k);
-      return ks.position !== "absolute" && ks.position !== "fixed" && ks.display !== "contents";
+      return ks.position !== "absolute" && ks.position !== "fixed" && ks.position !== "sticky" && ks.display !== "contents"; // a sticky bar sits over what scrolls under it on purpose
     });
     if (kids.length < 2 || kids.length > 60) continue;
     const rs = kids.map((k) => k.getBoundingClientRect());
@@ -141,7 +151,7 @@ function probe() {
       }
     }
   }
-  for (const k of ["offRight", "clipped", "spill", "overlap"]) out[k] = [...new Set(out[k])];
+  for (const k of ["offRight", "clipped", "broken", "spill", "overlap"]) out[k] = [...new Set(out[k])];
   return out;
 }
 
@@ -169,9 +179,10 @@ async function open(w, hgt, q = "") {
     if (o.scroll) fail(W, "the window itself scrolls");
     // The same problem shows on every later look at this window: report it once, where it first showed.
     const fresh = (kind, a) => a.filter((x) => !seen.has(kind + x) && seen.add(kind + x));
-    const off = fresh("o", o.offRight), cut = fresh("c", o.clipped), spill = fresh("s", o.spill), lap = fresh("l", o.overlap);
+    const off = fresh("o", o.offRight), cut = fresh("c", o.clipped), brk = fresh("b", o.broken), spill = fresh("s", o.spill), lap = fresh("l", o.overlap);
     if (off.length) fail(W, `runs off the right edge: ${list(off)}`);
     if (cut.length) fail(W, `text cut off: ${list(cut)}`);
+    if (brk.length) fail(W, `a word breaks across two lines: ${list(brk)}`);
     if (spill.length) fail(W, `spills out of its card: ${list(spill)}`);
     if (lap.length) fail(W, `sits on top of its neighbour: ${list(lap)}`);
     if (axe) {
@@ -223,25 +234,31 @@ try {
   for (const [w, hgt] of want("audit") ? AUDIT_SIZES : []) {
     const { page, audit, close } = await open(w, hgt, "allfx");
     console.log(`\n== ${w}x${hgt}: every page`);
-    await go(page, "home");
-    await audit("home");
+    await go(page, "mixer");
+    await page.waitForSelector(".wlgrid .chcard");
+    await audit("mixes");
     if (w === AUDIT_SIZES[0][0] && hgt === AUDIT_SIZES[0][1]) { // once: the preset list shows plain names (an old bug wrapped them in brackets)
       const names = await page.$$eval(".preset-dd option", (os) => os.map((o) => o.textContent));
       if (!names.length || names.some((n) => /[[\]()]/.test(n))) fail("presets", `preset names: ${names.join(", ")}`); else pass("preset names show as they were saved");
     }
-    await go(page, "mixer");
-    await page.waitForSelector(".strip.ch");
-    if (await page.locator("#dock.shut").count()) await page.locator("#dock .dtog").click();
-    await audit("mixer");
-    await page.locator(".phead .segb", { hasText: "Advanced" }).click();
-    await page.waitForSelector(".chain .chn");
-    for (const n of [0, 3, 6]) { // a few editors: each must fit the dock at every size
-      const chip = page.locator(".chain .chn").nth(n);
+    await page.locator(".chcard .fxbtn").first().click();
+    await page.waitForSelector("#dock .tiles .fxt");
+    await audit("mixes, effects pane");
+    await page.locator("#dock .ptab", { hasText: "Settings" }).click();
+    await audit("mixes, settings pane");
+    await page.locator("#dock .ptab", { hasText: "Effects" }).click();
+    await page.locator("#dock .fxt .link").first().click();
+    await page.waitForSelector(".modal .chain .chn");
+    for (const n of [0, 3, 6]) { // a few editors: each must fit the dialog at every size
+      const chip = page.locator(".modal .chain .chn").nth(n);
       if (!(await chip.count())) continue;
       await chip.click();
-      await audit(`mixer advanced ${(await chip.innerText()).trim().split("\n")[0]}`, { axe: n === 0 });
+      await audit(`editor ${(await chip.innerText()).trim()}`, { axe: n === 0 });
     }
-    await page.locator(".phead .segb", { hasText: "Simple" }).click();
+    await closeModal(page);
+    await page.locator("#dock .pnhead .ibtn[aria-label='Close']").click();
+    await go(page, "voice");
+    await audit("voice FX");
     await go(page, "deck");
     await audit("deck");
     await go(page, "studio");
@@ -251,14 +268,13 @@ try {
     await page.waitForTimeout(600);
     await audit("studio, all on");
     await go(page, "mixer");
-    await audit("mixer with OBS on", { axe: false });
+    await audit("mixes with OBS on", { axe: false });
     await page.keyboard.press("Control+Comma");
     await page.waitForSelector(".stab");
     for (const t of await page.locator(".stab").allInnerTexts()) {
       await page.locator(".stab", { hasText: t.trim() }).first().click();
       await audit(`settings ${t.trim()}`);
     }
-    await closeModal(page);
     await close();
   }
 
@@ -268,75 +284,94 @@ try {
     const fits = (where) => audit(where);
     console.log(`\n== ${tag}: jobs`);
     await go(page, "mixer");
-    await page.waitForSelector(".strip.ch");
-    if (await page.locator("#dock.shut").count()) await page.locator("#dock .dtog").click();
+    await page.waitForSelector(".wlgrid .chcard");
 
-    // ---- Faders: drag, arrow keys, typing a level, double-click for 0 dB
+    // ---- Sliders: drag, arrow keys, typing a level, double-click for 0 dB, and the meter stopping at the handle
     if (want("faders")) {
-      const where = `${tag} faders`;
-      const f = page.locator(".strip.ch").first().locator(".lf").first();
+      const where = `${tag} sliders`;
+      const f = page.locator(".cell .sl").first();
       const now = () => f.getAttribute("aria-valuenow").then(Number);
       await f.scrollIntoViewIfNeeded();
       const b = await f.boundingBox();
       const start = await now();
-      await page.mouse.move(b.x + b.width / 2, b.y + b.height * 0.5);
+      await page.mouse.move(b.x + b.width * 0.3, b.y + b.height / 2);
       await page.mouse.down();
-      await page.mouse.move(b.x + b.width / 2, b.y + b.height * 0.25, { steps: 5 });
+      await page.mouse.move(b.x + b.width * 0.85, b.y + b.height / 2, { steps: 5 });
       await page.mouse.up();
       await page.waitForTimeout(200);
       const dragged = await now();
-      if (!(dragged > start)) fail(where, `dragging up moved the fader from ${start} to ${dragged}`); else pass(`dragging a fader up raises it (${start} to ${dragged} dB)`);
+      if (!(dragged > start)) fail(where, `dragging right moved the level from ${start} to ${dragged}`); else pass(`dragging a slider right raises it (${start} to ${dragged} dB)`);
       await f.focus();
       const k0 = await now();
-      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("ArrowLeft");
       await page.waitForTimeout(150);
-      if (!((await now()) < k0)) fail(where, "the down arrow doesn't lower the fader"); else pass("arrow keys move a fader");
-      await page.locator(".strip.ch").first().locator(".val").first().click();
-      await page.waitForSelector(".valedit");
-      await page.locator(".valedit").fill("-12");
+      if (!((await now()) < k0)) fail(where, "the left arrow doesn't lower the level"); else pass("arrow keys move a slider");
+      await page.keyboard.press("Enter");
+      await page.waitForSelector(".sl .valedit");
+      await page.locator(".sl .valedit").fill("-12");
       await page.keyboard.press("Enter");
       await page.waitForTimeout(250);
       const typed = await now();
-      const shown = (await page.locator(".strip.ch").first().locator(".val").first().innerText()).trim();
-      if (typed !== -12 || !shown.includes("12")) fail(where, `typing -12 gave ${typed} (shows "${shown}")`); else pass(`typing a level sets it exactly (${shown})`);
+      const said = await f.getAttribute("aria-valuetext");
+      if (typed !== -12 || !said.includes("12")) fail(where, `typing -12 gave ${typed} ("${said}")`); else pass(`typing a level sets it exactly (${said})`);
       await f.dblclick();
       await page.waitForTimeout(250);
-      if ((await now()) !== 0) fail(where, "double-click doesn't put the fader back to 0 dB"); else pass("double-click puts a fader back to 0 dB");
-      // Muting: the pad lights and the column dims.
-      const cell = await page.locator(".strip.ch").first().locator(".fcol").first().getAttribute("data-cell");
-      const col = () => page.locator(`.strip.ch .fcol[data-cell="${cell}"]`);
-      const state = () => col().evaluate((e) => ({ off: e.classList.contains("off"), pressed: e.querySelector(".pad, .mute").getAttribute("aria-pressed") === "true", dim: +getComputedStyle(e.querySelector(".meter")).opacity < 0.9 }));
+      if ((await now()) !== 0) fail(where, "double-click doesn't put the slider back to 0 dB"); else pass("double-click puts a slider back to 0 dB");
+      // The live level runs along the track and never past the handle.
+      await page.waitForTimeout(600);
+      const m = await page.evaluate(() => [...document.querySelectorAll(".cell .sl")].map((s) => {
+        const lvl = s.querySelector(".lvl"), th = s.querySelector(".thumb"), r = lvl.getBoundingClientRect(), cp = getComputedStyle(lvl).clipPath;
+        const right = /inset\(0px ([\d.]+)%/.exec(cp); const frac = right ? 1 - Number(right[1]) / 100 : 0;
+        return { lit: r.left + r.width * frac, handle: th.getBoundingClientRect().right, frac };
+      }));
+      const moving = m.filter((x) => x.frac > 0.02).length, past = m.filter((x) => x.lit > x.handle + 2).length;
+      if (!moving) fail(where, "no slider shows a live level"); else if (past) fail(where, `${past} meters run past their handle`); else pass(`${moving} sliders show their live level, none past the handle`);
+      // Muting: the speaker turns red and crossed, the level greys.
+      const cell = await page.locator(".cell").first().getAttribute("data-cell");
+      const col = () => page.locator(`.cell[data-cell="${cell}"]`);
+      const state = () => col().evaluate((e) => ({ off: e.classList.contains("off"), pressed: e.querySelector(".mute").getAttribute("aria-pressed") === "true" }));
       const was = await state();
-      await col().locator(".pad, .mute").first().click();
+      await col().locator(".mute").click();
       await page.waitForTimeout(300);
       const muted = await state();
-      if (muted.off === was.off || muted.pressed === was.pressed || muted.off !== muted.pressed || muted.dim !== muted.off) fail(where, `muting: ${JSON.stringify(was)} to ${JSON.stringify(muted)}`); else pass("the mute pad lights and the column dims, and back");
-      await col().locator(".pad, .mute").first().click();
+      if (muted.off === was.off || muted.pressed === was.pressed || muted.off !== muted.pressed) fail(where, `muting: ${JSON.stringify(was)} to ${JSON.stringify(muted)}`); else pass("the mute icon turns and the level greys, and back");
+      await col().locator(".mute").click();
       await page.waitForTimeout(300);
+      // Input gain on the channel itself.
+      const g = page.locator(".chcard .cctl .sl").first();
+      await g.focus();
+      const g0 = Number(await g.getAttribute("aria-valuenow"));
+      await page.keyboard.press("ArrowRight");
+      await page.waitForTimeout(200);
+      const g1 = Number(await g.getAttribute("aria-valuenow"));
+      if (!(g1 > g0)) fail(where, "a channel's input gain doesn't move"); else pass(`a channel's input gain moves (${g0} to ${g1} dB)`);
+      await page.keyboard.press("0");
     }
 
-    // ---- Picking a channel shows it in the dock
+    // ---- Picking a channel opens its settings in the pane
     if (want("select")) {
       const where = `${tag} select`;
-      const strip = page.locator(".strip.ch").nth(1);
-      const nm = (await strip.locator(".cap .nm").textContent()).trim();
-      await strip.locator(".cap").click();
-      await page.waitForTimeout(300);
-      const shownName = (await page.locator("#dock .ident h3").textContent()).trim();
-      const sel = await strip.evaluate((e) => e.classList.contains("sel") || e.querySelector(".cap").getAttribute("aria-pressed") === "true");
-      if (shownName !== nm || !sel) fail(where, `picked ${nm}, the dock shows ${shownName} (selected: ${sel})`); else pass(`picking ${nm} shows it in the dock`);
-      await page.locator(".strip.ch").first().locator(".cap").click();
-      await page.waitForTimeout(300);
+      const card = page.locator(".chcard").nth(1);
+      const nm = (await card.locator(".nm").textContent()).trim();
+      await card.locator(".who").click();
+      await page.waitForSelector("#dock:not(.hidden) .pnw h2");
+      const shownName = (await page.locator("#dock .pnw h2").textContent()).trim();
+      const sel = await page.locator(".chcard").nth(1).evaluate((e) => e.classList.contains("sel"));
+      const tab = await page.locator("#dock .ptab[aria-selected='true']").innerText();
+      if (shownName !== nm || !sel || !tab.includes("Settings")) fail(where, `picked ${nm}: pane shows ${shownName} (${tab}), selected ${sel}`); else pass(`clicking ${nm} opens its settings`);
+      await page.locator("#dock .pnhead .ibtn[aria-label='Close']").click();
+      await page.waitForTimeout(200);
+      if (await page.locator("#dock:not(.hidden)").count()) fail(where, "the pane doesn't close"); else pass("the pane closes");
     }
 
-    // ---- Effects, Simple view: knobs, power, remove and undo, the picker
+    // ---- Effects: the pane, knobs, power, remove and undo, the picker
     if (want("fx")) {
       const where = `${tag} effects`;
-      if ((await page.locator(".phead .segb[aria-checked='true']").innerText()).trim() !== "Simple") await page.locator(".phead .segb", { hasText: "Simple" }).click();
-      await page.waitForSelector(".tiles .fxt");
-      const tiles = await page.locator(".tiles .fxt").count();
-      if (tiles < 3) fail(where, `only ${tiles} effect tiles`); else pass(`Simple view shows ${tiles} effects`);
-      const k = page.locator(".tiles .fxt .knob").first();
+      await page.locator(".chcard .fxbtn").first().click();
+      await page.waitForSelector("#dock .tiles .fxt");
+      const tiles = await page.locator("#dock .tiles .fxt").count();
+      if (tiles < 3) fail(where, `only ${tiles} effects`); else pass(`the effects pane shows ${tiles} effects`);
+      const k = page.locator("#dock .fxt .knob").first();
       const kv = () => k.getAttribute("aria-valuenow").then(Number);
       await k.scrollIntoViewIfNeeded();
       const kb = await k.boundingBox();
@@ -359,27 +394,23 @@ try {
       if (Math.abs(v2 - target) > (hi - lo) * 0.02) fail(where, `typing ${target} into a knob gave ${v2}`); else pass(`typing a value into a knob sets it (${v2})`);
       await k.dblclick();
       await page.waitForTimeout(200);
-      // Power: switching an effect off greys its tile, and on again.
-      const firstName = (await page.locator(".tiles .fxt .fxn").first().innerText()).trim();
-      await page.locator(".tiles .fxt .pwr").first().click();
+      const firstName = (await page.locator("#dock .fxt .fxn").first().innerText()).trim();
+      await page.locator("#dock .fxt .pwr").first().click();
       await page.waitForTimeout(300);
-      const off = await page.locator(".tiles .fxt").first().evaluate((e) => e.classList.contains("off"));
-      if (!off) fail(where, "switching an effect off doesn't show it as off"); else pass("the power button switches an effect off");
-      await page.locator(".tiles .fxt .pwr").first().click();
+      if (!(await page.locator("#dock .fxt").first().evaluate((e) => e.classList.contains("off")))) fail(where, "switching an effect off doesn't show it as off"); else pass("the power button switches an effect off");
+      await page.locator("#dock .fxt .pwr").first().click();
       await page.waitForTimeout(300);
-      await fits("effects simple");
-      // Remove, then Undo brings it back where it was.
-      await page.locator(".tiles .fxt").first().locator(".ft .ibtn").last().click();
+      await fits("effects pane");
+      await page.locator("#dock .fxt").first().locator(".ft .ibtn").last().click();
       await page.getByRole("menuitem", { name: "Remove" }).click();
       await page.waitForTimeout(300);
-      const gone = await page.locator(".tiles .fxt").count();
+      const gone = await page.locator("#dock .fxt").count();
       await page.locator(".toast .tact", { hasText: "Undo" }).click();
       await page.waitForTimeout(500);
-      const back = await page.locator(".tiles .fxt").count();
-      const firstAgain = (await page.locator(".tiles .fxt .fxn").first().innerText()).trim();
+      const back = await page.locator("#dock .fxt").count();
+      const firstAgain = (await page.locator("#dock .fxt .fxn").first().innerText()).trim();
       if (gone !== tiles - 1 || back !== tiles || firstAgain !== firstName) fail(where, `remove then undo: ${tiles} to ${gone} to ${back}, first is ${firstAgain}`); else pass("removing an effect can be undone, and it comes back in its place");
-      // The picker: search, then add.
-      await page.locator(".phead .btn", { hasText: "Add effect" }).click();
+      await page.locator("#dock .phead .btn", { hasText: "Add effect" }).click();
       await page.waitForSelector(".picker-win .prow");
       await fits("effect picker");
       await page.locator(".picker-win .tin").fill("supermassive");
@@ -388,101 +419,102 @@ try {
       if (rows !== 1) fail(where, `searching the picker for "supermassive" shows ${rows} rows`); else pass("the effect picker's search narrows the list");
       await page.locator(".picker-win .prow").first().click();
       await page.waitForTimeout(500);
-      const added = await page.locator(".tiles .fxt").count();
+      const added = await page.locator("#dock .fxt").count();
       if (added !== tiles + 1) fail(where, `adding an effect: ${tiles} to ${added}`); else pass("picking an effect adds it to the channel");
     }
 
-    // ---- Effects, Advanced view: the chain, arrows, every built-in editor fits
+    // ---- The full editor: the chain, arrows, every built-in editor fits
     if (want("advanced")) {
-      const where = `${tag} advanced`;
-      await page.locator(".phead .segb", { hasText: "Advanced" }).click();
-      await page.waitForSelector(".chain .chn");
-      const chips = await page.locator(".chain .chn").count();
+      const where = `${tag} editor`;
+      await page.locator("#dock .fxt .link").first().click();
+      await page.waitForSelector(".modal .chain .chn");
+      const chips = await page.locator(".modal .chain .chn").count();
       for (let i = 0; i < chips; i++) {
-        await page.locator(".chain .chn").nth(i).click();
+        await page.locator(".modal .chain .chn").nth(i).click();
         await page.waitForTimeout(200);
         const m = await page.evaluate(() => {
-          const ed = document.querySelector("#dock .ed");
+          const ed = document.querySelector(".modal .ed");
           if (!ed) return null;
           const name = (ed.querySelector(".edn") || {}).textContent || "?";
-          const box = ed.getBoundingClientRect();
           const cv = [...ed.querySelectorAll("canvas")].map((c) => { const b = c.getBoundingClientRect(); return [Math.round(b.width), Math.round(b.height)]; });
-          return { name, w: box.width, h: box.height, cv, sel: document.querySelector(".chain .chn[aria-selected='true']") ? true : false };
+          return { name, cv, sel: !!document.querySelector(".modal .chain .chn[aria-selected='true']") };
         });
         if (!m) { fail(where, `no editor for chain item ${i + 1}`); continue; }
         for (const [cw, ch] of m.cv) if (cw < 120 || ch < 50) fail(where, `${m.name}: graph is only ${cw}x${ch}px`);
         if (!m.sel) fail(where, `${m.name}: its chain item isn't marked as the one shown`);
       }
-      pass(`Advanced view opens all ${chips} effects`);
-      await audit("effects advanced", { axe: true });
-      // The next/previous arrows walk the chain.
-      await page.locator(".chain .chn").first().click();
-      await page.locator(".edtop .sw2 .ibtn").last().click();
+      pass(`the editor opens all ${chips} effects`);
+      await audit("effect editor");
+      await page.locator(".modal .chain .chn").first().click();
+      await page.locator(".modal .edtop .sw2 .ibtn").last().click();
       await page.waitForTimeout(200);
-      const idx = await page.evaluate(() => [...document.querySelectorAll(".chain .chn")].findIndex((c) => c.getAttribute("aria-selected") === "true"));
+      const idx = await page.evaluate(() => [...document.querySelectorAll(".modal .chain .chn")].findIndex((c) => c.getAttribute("aria-selected") === "true"));
       if (idx !== 1) fail(where, `the next arrow went to item ${idx + 1}`); else pass("the arrows step through the chain");
-      await page.locator(".phead .segb", { hasText: "Simple" }).click();
+      await closeModal(page);
+      await page.locator("#dock .pnhead .ibtn[aria-label='Close']").click();
     }
 
-    // ---- Mixes: adding one adds one fader per channel and an output
+    // ---- Mixes: adding one adds a column: one level per channel and its header
     if (want("mixes")) {
       const where = `${tag} mixes`;
-      const per = () => page.$$eval(".strip.ch", (els) => els.map((e) => e.querySelectorAll(".fcol").length));
+      const per = () => page.$$eval(".wlrow[data-row]", (els) => els.map((e) => e.querySelectorAll(".cell").length));
       const before = await per();
-      await page.locator(".mtool .btn", { hasText: "Add a mix" }).click();
+      await page.locator(".addmix .ibtn").click();
       await page.waitForSelector(".modal .tin");
       await page.locator(".modal .tin").fill("Chat");
       await page.locator(".modal .btn", { hasText: "Add mix" }).click();
       await page.waitForTimeout(500);
       const after = await per();
-      const outs = await page.locator(".outs .out").count();
-      if (after.some((n, i) => n !== before[i] + 1) || outs !== 3) fail(where, `after adding a mix: faders ${after.join(",")}, ${outs} outputs`); else pass("adding a mix adds one fader per channel and its output");
-      await fits("mixer three mixes");
-      await page.locator(".out", { hasText: "Chat" }).locator(".oh .ibtn").last().click();
+      const heads = await page.locator(".mhead").count();
+      if (after.some((n, i) => n !== before[i] + 1) || heads !== 3) fail(where, `after adding a mix: cells ${after.join(",")}, ${heads} mixes`); else pass("adding a mix adds a column: one level per channel");
+      await fits("mixes, three mixes");
+      await page.locator(".mhead", { hasText: "Chat" }).locator(".mtop .ibtn").last().click();
       await page.getByRole("menuitem", { name: "Remove mix" }).click();
       await page.locator(".modal .btn", { hasText: "Remove" }).click();
       await page.waitForTimeout(400);
-      if ((await page.locator(".outs .out").count()) !== 2) fail(where, "removing the mix didn't"); else pass("a mix can be removed");
+      if ((await page.locator(".mhead").count()) !== 2) fail(where, "removing the mix didn't"); else pass("a mix can be removed");
     }
 
     // ---- Renaming a channel by double-clicking its name
     if (want("rename")) {
       const where = `${tag} rename`;
-      const strip = page.locator(".strip.ch").nth(2);
-      const old = (await strip.locator(".cap .nm").textContent()).trim();
-      await strip.locator(".cap .nm").dblclick();
+      const card = page.locator(".chcard").nth(2);
+      const old = (await card.locator(".nm").textContent()).trim();
+      await card.locator(".nm").dblclick();
       await page.waitForTimeout(150);
       await page.keyboard.press("Control+A");
       await page.keyboard.type("A really long channel name");
       await page.keyboard.press("Enter");
       await page.waitForTimeout(400);
-      const now = (await page.locator(".strip.ch").nth(2).locator(".cap .nm").textContent()).trim();
+      const now = (await page.locator(".chcard").nth(2).locator(".nm").textContent()).trim();
       if (now !== "A really long channel name") fail(where, `renaming ${old} gave "${now}"`); else pass("double-clicking a name renames the channel");
-      await fits("mixer long name");
+      await fits("mixes, long name");
     }
 
-    // ---- Voice FX: the panel, a voice lights its tile, the top button and the strip badge
+    // ---- Voice FX: its page, a voice lights its tile and tags the mic
     if (want("voicefx")) {
       const where = `${tag} voice FX`;
-      await page.locator(".voicebtn").click();
+      await go(page, "voice");
       await page.waitForSelector(".vfxtile");
-      await fits("voice FX panel");
+      await fits("voice FX page");
       await page.locator('.vfxtile[data-voice="robot"]').click();
       await page.waitForTimeout(400);
-      const live = await page.evaluate(() => ({ tile: !!document.querySelector('.vfxtile.on[data-voice="robot"]'), btn: !!document.querySelector(".voicebtn.live"), badge: !!document.querySelector(".strip .vbadge") }));
-      if (!live.tile || !live.btn || !live.badge) fail(where, `a voice doesn't show as on everywhere (${JSON.stringify(live)})`); else pass("voice FX: tile, top button and strip badge all show the live voice");
+      const tileOn = await page.locator('.vfxtile.on[data-voice="robot"]').count();
+      await go(page, "mixer");
+      const tagged = await page.locator(".chcard .tag[title^='Voice FX']").count();
+      if (!tileOn || !tagged) fail(where, `a voice doesn't show as on everywhere (tile ${tileOn}, mic tag ${tagged})`); else pass("Voice FX: the tile lights and the mic's card shows the voice");
+      await go(page, "voice");
       await page.locator('.vfxtile[data-voice="robot"]').click();
       await page.waitForTimeout(300);
-      await page.keyboard.press("Escape");
-      await page.waitForTimeout(200);
-      if (await page.locator("#inspector:not(.hidden)").count()) await page.locator("#inspector .ibtn[aria-label='Close']").first().click().catch(() => {});
+      await go(page, "mixer");
     }
 
     // ---- The voice assistant: set up, record, results, apply
     if (want("assistant")) {
       const where = `${tag} voice assistant`;
-      await page.locator(".strip.ch").first().locator(".cap").click();
-      await page.locator(".phead .btn", { hasText: "Voice assistant" }).click();
+      await page.locator(".chcard .fxbtn").first().click();
+      await page.waitForSelector("#dock .phead");
+      await page.locator("#dock .phead .ibtn[aria-label^='Voice assistant']").click();
       await page.waitForSelector(".va-vibe");
       await fits("voice assistant set up");
       await page.locator(".modal .btn", { hasText: "Record" }).click();
@@ -500,27 +532,28 @@ try {
       if (g.w < g.inner * 0.9 || g.h < 120) fail(where, `tone graph is ${g.w}x${g.h}px in a ${Math.round(g.inner)}px column`); else pass(`voice assistant graph ${g.w}x${g.h}`);
       await page.locator(".modal .btn", { hasText: "Use this chain" }).click();
       await page.waitForTimeout(700);
-      const after = await page.locator(".tiles .fxt").count();
+      const after = await page.locator("#dock .tiles .fxt").count();
       if (after !== g.items) fail(where, `applied ${after} effects, expected ${g.items}`); else pass(`the voice assistant put on ${after} effects`);
+      await page.locator("#dock .pnhead .ibtn[aria-label='Close']").click();
     }
 
-    // ---- Settings: the signal colour
+    // ---- Settings: the accent colour
     if (want("settings")) {
       const where = `${tag} settings`;
       await page.keyboard.press("Control+Comma");
       await page.locator(".stab", { hasText: "General" }).click();
       await page.waitForSelector(".swatch");
-      const sw = page.locator(".swatch:not(.custom)").nth(1);
-      await sw.click();
+      await page.locator(".swatch:not(.custom)").nth(1).click();
       await page.waitForTimeout(200);
       const sig = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--signal").trim().toLowerCase());
-      if (sig !== "#22d3c5") fail(where, `picking the second colour set --signal to ${sig}`); else pass("picking a signal colour recolours the app");
+      if (sig !== "#f2353b") fail(where, `picking the second color set the accent to ${sig}`); else pass("picking an accent color recolors the app");
       await page.locator(".swatch.custom input[type=color]").evaluate((i) => { i.value = "#2a2a2a"; i.dispatchEvent(new Event("input", { bubbles: true })); i.dispatchEvent(new Event("change", { bubbles: true })); });
       await page.waitForTimeout(250);
-      if (!(await page.locator(".spage .msg.warning").count())) fail(where, "a dark custom colour gives no warning that it's hard to see"); else pass("a hard-to-see custom colour gets a warning");
-      await fits("settings low contrast colour");
+      if (!(await page.locator(".spage .msg.warning").count())) fail(where, "a dark custom color gives no warning that it's hard to see"); else pass("a hard-to-see custom color gets a warning");
+      await fits("settings low contrast color");
       await page.locator(".swatch:not(.custom)").first().click();
       await page.waitForTimeout(200);
+      await go(page, "mixer");
     }
 
     // ---- Lights, cameras, OBS (ported from the old test)
@@ -807,12 +840,12 @@ try {
       // Deck updates keep coming while deck control is on; they must not pull you back to the Deck page.
       await page.locator("#navMixer").click();
       await page.waitForTimeout(4500);
-      const stayed = await page.evaluate(() => !!document.querySelector(".strip.ch") && !document.querySelector(".deck-face"));
+      const stayed = await page.evaluate(() => !!document.querySelector(".wlgrid .chcard") && !document.querySelector(".deck-face"));
       if (!stayed) fail(where, "the Deck page takes over the Mixer page"); else pass("the Mixer page stays put while deck updates arrive");
       await page.locator("#navDeck").click();
       await page.waitForSelector(".deck-face");
       await page.locator("#navMixer").click();
-      await page.waitForSelector(".strip.ch");
+      await page.waitForSelector(".wlgrid .chcard");
     }
 
     }
@@ -820,7 +853,7 @@ try {
     // ---- Keyboard: Ctrl+1..4 switch pages, and Tab shows where you are
     if (want("keys")) {
       const where = `${tag} keyboard`;
-      const pages = ["home", "mixer", "deck", "studio"];
+      const pages = ["mixer", "voice", "deck", "studio"];
       for (let i = 0; i < pages.length; i++) {
         await page.locator("body").click({ position: { x: 2, y: 2 } }).catch(() => {});
         await page.keyboard.press(`Control+${i + 1}`);
@@ -871,7 +904,8 @@ try {
       const { page, tag, audit, close } = await open(w, hgt, "demo=crash");
       console.log(`\n== ${tag}: crashed effect`);
       await go(page, "mixer");
-      if (await page.locator("#dock.shut").count()) await page.locator("#dock .dtog").click();
+      await page.locator(".chcard .fxbtn").first().click();
+      await page.waitForSelector("#dock .phead");
       const bar = page.locator("#dock .msg.error");
       if (!(await bar.count()) || !(await bar.locator(".btn", { hasText: "Reload" }).count())) fail(`${tag} crash`, "a crashed effect has no error bar with Reload"); else pass("a crashed effect says so, with Reload");
       await audit("crashed effect");

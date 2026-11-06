@@ -1,5 +1,6 @@
-// Jimmy Mixer window (the Faceplate design): a status bar on top, the pages down the left, the Mixer's strips and
-// outputs, and the selected channel's processing underneath. Controls come from kit.js, styled by app.css.
+// Jimmy Mixer window, laid out like Wave Link 2 and 3: the navigation pane on the left, the page header (preset,
+// where you listen, what's live), the Mixes table (channels down, mixes across), and a channel's effects and
+// settings in a pane on the right. Controls come from kit.js, styled by app.css.
 // Talks to the engine through one native function (jm) and two events (state, meters).
 // Rule for this file: text from the engine is only ever set with textContent, never parsed as HTML.
 import { h, icon, SVGNS, button, iconButton, dropdown, fswitch, fcheck, textInput, msgBar, segmented, inkFor, contrast } from "./kit.js";
@@ -124,9 +125,10 @@ function parseDb(t) {
 const peakToPos = (pk) => (pk <= 0.000001 ? 0 : Math.min(1, Math.max(0, (20 * Math.log10(pk) + 60) / 60)));
 
 // ============================================================================ the signal colour
-// One colour means "on", "live" and "recording" everywhere. RØDE red unless you pick another in Settings, General.
-const SIGNALS = [["#f2353b", "RØDE red"], ["#22d3c5", "Teal"], ["#ffb547", "Amber"], ["#6c8cff", "Blue"], ["#3ddc84", "Green"]];
-const PANEL_BG = "#151516";
+// One accent colour: slider handles, the selected page, buttons that do the main thing, switches that are on.
+// Wave Link's blue unless you pick another in Settings, General. (Recording and muting stay red whatever it is.)
+const SIGNALS = [["#60cdff", "Blue"], ["#f2353b", "Red"], ["#22d3c5", "Teal"], ["#ffb547", "Amber"], ["#3ddc84", "Green"]];
+const PANEL_BG = "#2b2b2b";
 function applySignal(hex) {
   const c = /^#[0-9a-f]{6}$/i.test(String(hex)) ? String(hex).toLowerCase() : SIGNALS[0][0];
   const r = document.documentElement.style;
@@ -139,11 +141,13 @@ applySignal(pref.get("signal", SIGNALS[0][0]));
 
 // ============================================================================ state
 let S = null;                        // latest view from the engine
-const PAGES = [["home", "Home", "home"], ["mixer", "Mixer", "sliders"], ["deck", "Deck", "deck"], ["studio", "Studio", "camera"]];
-let page = PAGES.some(([id]) => id === pref.get("page", "home")) ? pref.get("page", "home") : ["routing", "effects"].includes(pref.get("page", "")) ? "mixer" : "home";
+// The navigation pane, grouped like Wave Link's: [id, name, icon, group heading it starts]. Settings sits at the bottom.
+const PAGES = [["mixer", "Mixes", "sliders", "Mixes & effects"], ["voice", "Voice FX", "masks"], ["deck", "Stream Deck", "deck", "Devices"], ["studio", "Studio", "camera"]];
+const ALL_PAGES = [...PAGES.map(([id]) => id), "settings"];
+let page = ALL_PAGES.includes(pref.get("page", "mixer")) ? pref.get("page", "mixer") : "mixer"; // an old Home, Mixer or Effects page opens Mixes
 let panel = null;                    // side panel: { kind: "voice" | "apps" } | null
 let selId = pref.get("selCh", "");   // the channel the dock under the Mixer shows
-let dockOpen = pref.get("dock", innerHeight >= 760);
+let dockOpen = pref.get("dock", false);
 let appFilter = "";
 let chainClip = null;
 const editors = new Map();             // uid -> editor (kept alive across re-renders so drags survive)
@@ -166,7 +170,7 @@ function editorFor(p) {
 const links = new Set(pref.get("links", []));
 let boardSig = "", panelSig = "";
 let setupShown = false;
-let settingsOpen = false, settingsSig = "", settingsTab = pref.get("settingsTab", "devices"); // the settings window (see "settings window" below)
+let settingsOpen = page === "settings", settingsSig = "", settingsTab = pref.get("settingsTab", "devices"); // the settings window (see "settings window" below)
 let appIcons = {}, iconsVersion = -1; // exe -> PNG data URI (from the engine, which reads them from the .exe)
 function appIcon(exe, cls = "aico") {
   const uri = appIcons[exe];
@@ -221,51 +225,59 @@ function animate(t) {
 }
 requestAnimationFrame(animate);
 
-// ============================================================================ faders
-const SCALE_MARKS = [12, 6, 0, -6, -12, -20, -30, -40, -60];
+// ============================================================================ sliders
+/** A level in dB: Windows' volume taper, -inf to +12, 0 dB three quarters along. */
+const DB_RANGE = { toPos: dbToPos, toVal: posToDb, exact: posToDbExact, clamp: clampDb, min: MIN_DB, max: MAX_DB, def: 0, step: 0.5, big: 3, fmt: fmtVal, text: fmtDb, parse: parseDb };
+/** Input gain: -24 to +24 dB, evenly spread, 0 dB in the middle. */
+const clampTrim = (v) => Math.min(24, Math.max(-24, Math.round(v * 2) / 2));
+const TRIM_RANGE = { toPos: (v) => (v + 24) / 48, toVal: (p) => clampTrim(p * 48 - 24), exact: (p) => Math.min(24, Math.max(-24, p * 48 - 24)), clamp: clampTrim, min: -24, max: 24, def: 0, step: 0.5, big: 3,
+  fmt: signed, text: (v) => signed(v) + " dB", parse: (t) => { const v = parseDb(t); return v === null || v <= MIN_DB ? null : clampTrim(v); } };
 /**
- * Hardware-style fader: recessed slot, dB scale, metal cap with a colored stripe, LED meter alongside.
- * Grab the cap to move it from where it is (no jump); click the slot to jump. Shift: fine. Double-click: 0 dB.
+ * Wave Link's slider: a rounded track, the live level running along it in green (it never passes the handle,
+ * because what you hear can't be louder than where the handle is), a small peak mark, and a round handle.
+ * Grab the handle to move it from where it is (no jump); click the track to jump. Shift: fine. Double-click:
+ * back to 0 dB. Arrow keys, Page Up/Down, Home/End and the wheel work too. Enter or F2 types an exact value.
  */
-function makeFader({ key, label, horizontal, onSet, scale, variant, meter }) {
-  const glow = h("i", { class: "glow" });
-  const groove = h("div", { class: "groove" }, glow, h("i", { class: "unity" }));
-  const cap = h("div", { class: "fcap" }, h("i", { class: "stripe" }));
-  const parts = [groove];
-  if (!horizontal && scale) parts.unshift(h("div", { class: "scale", "aria-hidden": "true" },
-    ...SCALE_MARKS.map((d) => h("span", { class: d === 0 ? "u" : "", style: { "--p": dbToPos(d).toFixed(4) }, text: d === -60 ? "\u221E" : d > 0 ? "+" + d : String(d) }))));
-  parts.push(h("div", { class: "meter" }, meterEl(meter || baseKey(key), horizontal, variant === "track" ? (pk) => (pk <= 0.000001 ? 0 : dbToPos(20 * Math.log10(pk))) : null)), cap);
-  const el = h("div", { class: variant === "track" ? (horizontal ? "lf h" : "lf") : horizontal ? "hf" : "vf", tabindex: 0, role: "slider", "aria-label": label, "aria-orientation": horizontal ? "horizontal" : "vertical", "aria-valuemin": MIN_DB, "aria-valuemax": MAX_DB, title: `${label}\nDrag, scroll or use the arrow keys. Shift for fine moves, double-click for 0 dB.` }, ...parts);
-  const readout = h("div", { class: "val", title: "Click to type a level", role: "button", tabindex: "0" });
-  let value = 0, drag = null, lastSent = 0, timer = null;
+function makeFader({ key, label, onSet, meter, range }) {
+  const R = range || DB_RANGE;
+  let value = R.def, drag = null, lastSent = 0, timer = null, typing = false;
+  // The level on the same scale as the handle (a level slider), or scaled to end at the handle (input gain), so
+  // the green never runs past the handle, like Wave Link's.
+  const map = R === DB_RANGE ? (pk) => (pk <= 0.000001 ? 0 : dbToPos(20 * Math.log10(pk))) : (pk) => peakToPos(pk) * R.toPos(value);
+  const trk = h("div", { class: "trk" }, h("div", { class: "meter" }, meterEl(meter || baseKey(key), true, map)));
+  const thumb = h("div", { class: "thumb" });
+  const readout = h("div", { class: "bub", "aria-hidden": "true" });
+  const el = h("div", { class: "sl", tabindex: 0, role: "slider", "aria-label": label, "aria-orientation": "horizontal", "aria-valuemin": R.min, "aria-valuemax": R.max,
+    title: `${label}\nDrag, scroll or use the arrow keys. Double-click for 0 dB. Enter to type a value.` }, trk, thumb, readout);
   const typeLevel = () => {
-    if (readout.querySelector("input")) return;
-    const inp = h("input", { class: "valedit", value: value <= MIN_DB ? "-inf" : value.toFixed(1), "aria-label": `Level for ${label} in dB`, spellcheck: "false" });
+    if (typing) return;
+    typing = true;
+    el.classList.add("typing");
+    const inp = h("input", { class: "valedit", value: value <= R.min && R === DB_RANGE ? "-inf" : value.toFixed(1), "aria-label": `${label} in dB`, spellcheck: "false" });
     let done = false;
     const finish = (keep) => {
       if (done) return;
       done = true;
-      const v = keep ? parseDb(inp.value) : null;
-      readout.textContent = fmtVal(value); // the text box goes first, so the new value can show
+      typing = false;
+      el.classList.remove("typing");
+      const v = keep ? R.parse(inp.value) : null;
+      inp.remove();
       if (v !== null) send(v, true);
-      else if (keep && inp.value.trim()) toast("Type a level like -6 or +3");
+      else if (keep && inp.value.trim() && inp.value.trim() !== value.toFixed(1)) toast("Type a level like -6 or +3");
+      show(value);
     };
-    inp.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") { finish(true); readout.focus(); } if (e.key === "Escape") { finish(false); readout.focus(); } });
+    inp.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") { finish(true); el.focus(); } if (e.key === "Escape") { finish(false); el.focus(); } });
     inp.addEventListener("blur", () => finish(true));
-    readout.replaceChildren(inp);
+    inp.addEventListener("pointerdown", (e) => e.stopPropagation());
+    el.append(inp);
     inp.focus();
     inp.select();
   };
-  readout.addEventListener("click", typeLevel);
-  readout.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); typeLevel(); } });
   function show(db) {
-    const p = dbToPos(db);
-    el.style.setProperty("--p", p.toFixed(4));
-    if (!readout.querySelector("input")) readout.textContent = fmtVal(db);
-    readout.setAttribute("aria-label", `${fmtVal(db)} dB: type a level for ${label}`);
-    el.dataset.db = fmtVal(db); // shown in a bubble while dragging
+    el.style.setProperty("--p", R.toPos(db).toFixed(4));
+    readout.textContent = R.text(db);
     el.setAttribute("aria-valuenow", db);
-    el.setAttribute("aria-valuetext", fmtDb(db));
+    el.setAttribute("aria-valuetext", R.text(db));
   }
   function send(db, final) {
     const prev = value;
@@ -276,38 +288,41 @@ function makeFader({ key, label, horizontal, onSet, scale, variant, meter }) {
     if (final || now - lastSent > 45) { lastSent = now; onSet(db, prev); }
     else timer = setTimeout(() => { lastSent = performance.now(); onSet(value, prev); }, 50);
   }
-  const travel = () => { const r = groove.getBoundingClientRect(); return horizontal ? { a: r.left, len: r.width } : { a: r.bottom, len: r.height }; };
-  const posAt = (e) => { const t = travel(); return horizontal ? (e.clientX - t.a) / t.len : (t.a - e.clientY) / t.len; };
+  // The handle's centre travels the track less one handle width.
+  const travel = () => { const r = trk.getBoundingClientRect(), t = thumb.offsetWidth || 18; return { a: r.left + t / 2, len: Math.max(1, r.width - t) }; };
+  const posAt = (e) => { const t = travel(); return (e.clientX - t.a) / t.len; };
   el.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || typing) return;
     el.setPointerCapture(e.pointerId);
     el.focus();
-    const onCap = !!e.target.closest(".fcap");
-    drag = { start: horizontal ? e.clientX : e.clientY, p0: onCap ? dbToPos(value) : posAt(e), shift: e.shiftKey };
+    const onCap = !!e.target.closest(".thumb");
+    drag = { start: e.clientX, p0: onCap ? R.toPos(value) : posAt(e), shift: e.shiftKey };
     el.classList.add("drag");
-    if (!onCap) send(posToDb(drag.p0), false);
+    if (!onCap) send(R.toVal(Math.min(1, Math.max(0, drag.p0))), false);
   });
   el.addEventListener("pointermove", (e) => {
     if (!drag) return;
-    const cur = horizontal ? e.clientX : e.clientY;
-    if (e.shiftKey !== drag.shift) { drag = { start: cur, p0: dbToPos(value), shift: e.shiftKey }; return; }
-    const d = (horizontal ? cur - drag.start : drag.start - cur) / travel().len * (e.shiftKey ? 0.2 : 1);
-    send(e.shiftKey ? clampDb(Math.round(posToDbExact(drag.p0 + d) * 10) / 10) : posToDb(drag.p0 + d), false);
+    if (e.shiftKey !== drag.shift) { drag = { start: e.clientX, p0: R.toPos(value), shift: e.shiftKey }; return; }
+    const p = Math.min(1, Math.max(0, drag.p0 + (e.clientX - drag.start) / travel().len * (e.shiftKey ? 0.2 : 1)));
+    send(e.shiftKey ? R.clamp(Math.round(R.exact(p) * 10) / 10) : R.toVal(p), false);
   });
   const end = () => { if (!drag) return; drag = null; el.classList.remove("drag"); send(value, true); };
   el.addEventListener("pointerup", end);
   el.addEventListener("pointercancel", end);
-  el.addEventListener("dblclick", () => send(0, true));
-  el.addEventListener("wheel", (e) => { e.preventDefault(); const up = (horizontal ? -e.deltaY - e.deltaX : -e.deltaY) > 0; send(clampDb(value + (up ? 0.5 : -0.5)), true); }, { passive: false });
+  el.addEventListener("dblclick", (e) => { if (!e.target.closest("input")) send(R.def, true); });
+  el.addEventListener("wheel", (e) => { e.preventDefault(); const up = -e.deltaY - e.deltaX > 0; send(R.clamp(value + (up ? R.step : -R.step)), true); }, { passive: false });
   el.addEventListener("keydown", (e) => {
-    const step = { ArrowUp: 0.5, ArrowRight: 0.5, ArrowDown: -0.5, ArrowLeft: -0.5, PageUp: 3, PageDown: -3 }[e.key];
-    if (step) { e.preventDefault(); send(clampDb(value + step), true); }
-    else if (e.key === "Home") send(MIN_DB, true);
-    else if (e.key === "End") send(MAX_DB, true);
-    else if (e.key === "0") send(0, true);
+    if (typing) return;
+    const step = { ArrowUp: R.step, ArrowRight: R.step, ArrowDown: -R.step, ArrowLeft: -R.step, PageUp: R.big, PageDown: -R.big }[e.key];
+    if (step) { e.preventDefault(); send(R.clamp(value + step), true); }
+    else if (e.key === "Home") { e.preventDefault(); send(R.min, true); }
+    else if (e.key === "End") { e.preventDefault(); send(R.max, true); }
+    else if (e.key === "0") send(R.def, true);
+    else if (e.key === "Enter" || e.key === "F2") { e.preventDefault(); typeLevel(); }
   });
-  const ctl = { el, readout, get value() { return value; }, set(db) { if (!drag) { value = db; show(db); } } };
+  const ctl = { el, readout, typeLevel, get value() { return value; }, set(db) { if (!drag) { value = db; show(db); } } };
   faders.set(key, ctl);
+  show(value);
   return ctl;
 }
 /** "ins:ch1:monitor" -> "ch1:monitor": the same level shown in another place (inspector, Home). */
@@ -316,6 +331,7 @@ const baseKey = (key) => key.replace(/^(ins|home):/, "");
 function levelOf(key) {
   const k = baseKey(key);
   if (k.startsWith("master:")) return masterLv(k.slice(7));
+  if (k.startsWith("trim:")) { const c = S.model.channels.find((x) => x.id === k.slice(5)); return c ? { db: c.trim || 0, mute: false } : null; }
   const i = k.lastIndexOf(":");
   const c = S.model.channels.find((x) => x.id === k.slice(0, i));
   return c ? lv(c, k.slice(i + 1)) : null;
@@ -327,7 +343,7 @@ function selected() { const cs = S.model.channels; return cs.find((c) => c.id ==
 function selectChannel(c, kind) {
   selId = c.id;
   pref.set("selCh", c.id);
-  if (kind === "voice") { voiceChannel = c.id; pref.set("voiceChannel", c.id); panel = { kind: "voice" }; }
+  if (kind === "voice") { voiceChannel = c.id; pref.set("voiceChannel", c.id); return go("voice"); }
   if (kind === "fx") return showFx(c);
   panelSig = ""; dockSig = "";
   render();
@@ -369,8 +385,9 @@ function render() {
   renderTop();
   renderBanner();
   if (page === "mixer") renderMixer();
-  else if (page === "home") renderHome();
+  else if (page === "voice") renderVoicePage();
   else if (page === "studio") renderStudioPage();
+  else if (page === "settings") { if (boardSig !== "settings") { boardSig = "settings"; settingsSig = ""; renderSettings(); } }
   else renderDeckPage();
   renderPanel();
   renderDock();
@@ -392,8 +409,7 @@ function render() {
 // ---- new app prompt: "Discovered VALORANT. Send it to Game?" ----------------------------------
 let discoverSig = "";
 function renderDiscover() {
-  let box = $("discover");
-  if (!box) { box = h("div", { id: "discover", class: "discover", role: "region", "aria-label": "New apps" }); document.body.append(box); }
+  const box = $("discover");
   const list = S.model.setupDone ? (S.newApps || []) : [];
   const targets = S.model.channels.filter((c) => c.kind === "apps");
   const sig = JSON.stringify([list, targets.map((c) => [c.id, c.name, c.color])]);
@@ -402,35 +418,45 @@ function renderDiscover() {
   box.replaceChildren(...list.map((a) => {
     const sug = targets.find((c) => c.id === a.suggest);
     const others = targets.filter((c) => c !== sug).map((c) => ["", c.name, () => jm("app.assign", { exe: a.exe, channel: c.id })]);
+    // An InfoBar across the top of the page, like Windows' own: it never covers anything you're working on.
     return h("div", { class: "disc", role: "group", "aria-label": `New app ${a.name}` },
-      h("div", { class: "dh" }, h("b", { text: a.name }), h("span", { class: "grow" }),
-        iconButton("x", `Keep ${a.name} on System`, () => jm("app.dismiss", { exe: a.exe }))),
-      h("div", { class: "dt", text: sug ? `New app. Send it to ${sug.name}?` : "New app. It's playing on System. Pick a channel for it?" }),
+      h("span", { class: "dic", "aria-hidden": "true" }, appIcon(a.exe, "aico") || icon("app")),
+      h("div", { class: "dt" }, h("b", { text: a.name }), h("span", { text: sug ? ` is new. Send it to ${sug.name}?` : " is new. It's playing on System. Pick a channel for it?" })),
       h("div", { class: "row-flex" },
         sug ? button(`Send to ${sug.name}`, () => jm("app.assign", { exe: a.exe, channel: sug.id }), { appearance: "primary" }) : null,
         others.length ? button(sug ? "Other" : "Pick channel", (e) => menu(e, [{ header: `Send ${a.name} to` }, ...others]), { ic: "chev" }) : null,
-        button("Keep on System", () => jm("app.dismiss", { exe: a.exe }), { appearance: "subtle" })));
+        button("Keep on System", () => jm("app.dismiss", { exe: a.exe }), { appearance: "subtle" })),
+      iconButton("x", `Keep ${a.name} on System`, () => jm("app.dismiss", { exe: a.exe })));
   }));
 }
 
 function renderNav() {
   if (!$("mark").firstChild) {
-    $("mark").append(h("span", { class: "logo", "aria-hidden": "true", text: "JM" }), h("b", { class: "brandname", text: "Jimmy Mixer" }));
-    $("pages").replaceChildren(...PAGES.map(([id, name, ic], i) => h("button", { type: "button", class: "pgbtn", id: "nav" + id[0].toUpperCase() + id.slice(1), role: "tab", "data-page": id,
-      title: `${name} (Ctrl+${i + 1})`, onclick: () => go(id) }, icon(ic), h("span", { text: name }))));
-    $("pbRight").replaceChildren(h("button", { type: "button", class: "pgbtn", id: "navSettings", title: "Settings (Ctrl+,)", onclick: () => openSettings() }, icon("gear"), h("span", { text: "Settings" })));
+    $("mark").append(h("span", { class: "logo", "aria-hidden": "true" }, icon("bars")), h("b", { class: "brandname", text: "Jimmy Mixer" }));
+    const items = [];
+    PAGES.forEach(([id, name, ic, group], i) => {
+      if (group) items.push(h("div", { class: "navgroup", role: "presentation", text: group }));
+      items.push(h("button", { type: "button", class: "pgbtn", id: "nav" + id[0].toUpperCase() + id.slice(1), role: "tab", "data-page": id, "aria-label": name,
+        title: `${name} (Ctrl+${i + 1})`, onclick: () => go(id) }, icon(ic), h("span", { class: "pgl", text: name })));
+    });
+    $("pages").replaceChildren(...items);
+    $("pbRight").replaceChildren(h("button", { type: "button", class: "pgbtn", id: "navSettings", "data-page": "settings", "aria-label": "Settings", title: "Settings (Ctrl+,)", onclick: () => openSettings() }, icon("gear"), h("span", { class: "pgl", text: "Settings" })));
+    $("navToggle").replaceChildren(icon("menu"));
+    $("navToggle").addEventListener("click", () => { const wide = !document.body.classList.contains("nav-wide") && !document.body.classList.contains("nav-narrow") ? innerWidth < 1100 : document.body.classList.contains("nav-narrow"); document.body.classList.toggle("nav-wide", wide); document.body.classList.toggle("nav-narrow", !wide); pref.set("navWide", wide); });
+    const w = pref.get("navWide", null);
+    if (w !== null) document.body.classList.add(w ? "nav-wide" : "nav-narrow");
   }
-  for (const b of $("pages").children) { const on = b.dataset.page === page; b.classList.toggle("on", on); b.setAttribute("aria-selected", String(on)); b.tabIndex = on ? 0 : -1; }
-  const t = (PAGES.find(([id]) => id === page) || [])[1] || "";
+  for (const b of [...$("pages").querySelectorAll(".pgbtn"), $("navSettings")]) { const on = b.dataset.page === page; b.classList.toggle("on", on); if (b.getAttribute("role") === "tab") { b.setAttribute("aria-selected", String(on)); b.tabIndex = on ? 0 : -1; } else b.setAttribute("aria-current", on ? "page" : "false"); }
+  const t = page === "settings" ? "Settings" : (PAGES.find(([id]) => id === page) || [])[1] || "";
   if ($("ptitle").textContent !== t) $("ptitle").textContent = t;
 }
-// The rail is a tab list: arrow keys move between pages, like Windows' own navigation.
+// The pane is a tab list: arrow keys move between pages, like Windows' own navigation.
 document.addEventListener("keydown", (e) => {
   if (!e.target.closest || !e.target.closest("#pages")) return;
   const d = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
   if (!d) return;
   e.preventDefault();
-  const i = PAGES.findIndex(([id]) => id === page);
+  const i = Math.max(0, PAGES.findIndex(([id]) => id === page));
   const next = PAGES[(i + d + PAGES.length) % PAGES.length][0];
   go(next);
   const b = $("nav" + next[0].toUpperCase() + next.slice(1));
@@ -451,8 +477,8 @@ let studioObj = null;
 function studioUi() {
   if (!studioObj) studioObj = studio({ h, icon, button, iconButton, dropdown, fswitch, textInput, msgBar, segmented, toast, modal, closeModal, actions, call, jm, srow, sgroup, askName, confirmBox, pref,
     settingsShowing: (tab) => settingsOpen && settingsTab === tab, rerender: () => renderSettings(), openSettings: (tab) => openSettings(tab), goStudio: () => { closeModal(); go("studio"); },
-    leaveSettings: () => { settingsOpen = false; $("modal").classList.remove("settings-win"); },
-    changed: () => { if (S) { topSig = ""; renderTop(); if (page === "home") renderHome(); else if (page === "studio") renderStudioPage(); } } });
+    leaveSettings: () => {},
+    changed: () => { if (S) { topSig = ""; renderTop(); if (page === "studio") renderStudioPage(); } } });
   return studioObj;
 }
 let deckSig = "";
@@ -463,10 +489,12 @@ function renderDeckPage() {
   else if (sig !== deckSig) { deckSig = sig; deckUi().refresh(); }
 }
 function go(p) {
-  if (!PAGES.some(([id]) => id === p)) return;
+  if (!ALL_PAGES.includes(p)) return;
+  if (page === "settings" && p !== "settings") leaveSettingsPage();
   page = p;
   pref.set("page", p);
   if (p !== "mixer") panel = null;
+  settingsOpen = p === "settings";
   boardSig = ""; panelSig = ""; topSig = ""; dockSig = "";
   closeAppsPop();
   render();
@@ -474,42 +502,41 @@ function go(p) {
 }
 function deviceName(list, id) { const d = (S.devices[list] || []).find((x) => x.id === id); return d ? d.name : ""; }
 
-// ---------------------------------------------------------------------------- status bar
-// Everything that's live, on every page: the preset, OBS (record, live, virtual cam), lights, apps, Voice FX,
-// the sound's health and the mic. Stopping something that's running asks first, right there in the bar.
+// ---------------------------------------------------------------------------- page header
+// Wave Link's header, right of the page title: the preset, where you listen (the ear), then icons for what's live:
+// OBS (record, live, virtual camera), the lights, the apps, the sound's health and the mic. No words where an
+// icon says it; every icon has its name as a tooltip and for Narrator.
 let topSig = "";
 function renderTop() {
   const active = S.presets.find((p) => p.id === S.model.activePreset);
-  const vt = voiceTarget(), vOn = voiceOn(vt);
   const st = studioObj;
   const lt = st && st.lights(), ob = st && st.obs();
   const lightsSig = lt && lt.enabled ? lt.lights.filter((l) => l.ticked).map((l) => l.power) : [];
   const obsSig = ob ? [ob.enabled, ob.connected, ob.status, ob.scenes, ob.scene, ob.recording, ob.recPaused, ob.streaming, ob.vcam, ob.replay] : null;
-  const sig = JSON.stringify([S.presets, S.model.activePreset, S.presetModified, page, panel && panel.kind, S.apps.length, vOn, (S.builtins || []).length, lightsSig, obsSig, S.health && S.health.dropouts, S.model.latency]);
+  const sig = JSON.stringify([S.presets, S.model.activePreset, S.presetModified, page, panel && panel.kind, S.apps.length, lightsSig, obsSig, S.health && S.health.dropouts,
+    S.model.monitorDevice, S.status.monitorDevice, S.status.monitor, S.devices.render.map((d) => d.id + d.name), S.model.sink, S.model.streamDevice]);
   if (sig === topSig) return;
   topSig = sig;
   const opts = [{ value: "", text: S.presets.length ? "No preset" : "No presets yet" }, ...S.presets.map((p) => ({ value: p.id, text: p.name }))];
   $("presets").replaceChildren(...[
-    h("label", { class: "pset" }, h("span", { class: "lbl", text: "Preset" }),
-      dropdown(opts, S.model.activePreset || "", (v) => v && jm("preset.apply", { id: v }), { label: "Preset", cls: "preset-dd" })),
-    S.presetModified && active ? h("span", { class: "edited", title: `Changed since ${active.name} was saved` }, h("i"), h("span", { class: "lbt", text: "Unsaved" })) : null,
-    active && S.presetModified ? button("Save", savePreset, { appearance: "secondary", title: "Save (Ctrl+S)" }) : null,
+    h("label", { class: "combo", title: "Preset" }, icon("layers"), dropdown(opts, S.model.activePreset || "", (v) => v && jm("preset.apply", { id: v }), { label: "Preset", cls: "preset-dd" })),
+    active && S.presetModified ? h("button", { type: "button", class: "ibtn save", "aria-label": `Save ${active.name}`, title: `${active.name} has unsaved changes.\nClick to save them (Ctrl+S)`, onclick: savePreset }, icon("save"), h("i", { class: "dot" })) : null,
     iconButton("dots", "Preset options", (e) => presetMenu(e, active)),
   ].filter(Boolean));
+  // Where you listen: the Me mix's device, picked right here like Wave Link's monitoring dropdown.
+  const mon = devicePicker("render", S.model.monitorDevice, { noneLabel: "Windows default", label: "You listen on", exclude: [S.model.sink, S.model.streamDevice] }, (v) => jm("device.set", { role: "monitor", id: v || "" }));
+  mon.classList.add("mon-dd");
+  const monBox = h("label", { class: "combo" + (S.status.monitor !== "ok" ? " bad" : ""), title: S.status.monitor !== "ok" ? S.status.monitor : "You listen on" }, icon("ear"), mon);
   const air = st ? st.onAir() : null;
   $("onair").replaceChildren(...(air ? [air] : []));
-  const right = [];
+  const right = [monBox];
   const lightsBtn = st && st.lightsButton();
   if (lightsBtn) right.push(lightsBtn);
   const appsOpen = panel && panel.kind === "apps";
-  right.push(h("button", { type: "button", class: "pill appsbtn", "aria-pressed": String(!!appsOpen), title: "Apps: what's playing and which channel it's on", onclick: () => togglePanel({ kind: "apps" }) },
-    icon("apps"), h("span", { class: "lbt", text: "Apps" }), h("span", { class: "badge", text: String(S.apps.length) })));
-  const voiceOpen = panel && panel.kind === "voice";
-  right.push(h("button", { type: "button", class: "pill voicebtn" + (vOn ? " live" : ""), "aria-pressed": String(!!voiceOpen),
-    title: vOn ? `Voice FX: ${voiceNames()[vOn]} is on${vt ? " (" + vt.name + ")" : ""}` : "Voice FX: fun voices you can switch instantly", onclick: () => togglePanel({ kind: "voice" }) },
-    icon(vOn ? VOICE_ICONS[vOn] || "masks" : "masks"), h("span", { class: "lbt", text: vOn ? voiceNames()[vOn] : "Voice FX" })));
+  right.push(h("button", { type: "button", class: "ibtn appsbtn", "aria-pressed": String(!!appsOpen), "aria-label": `Apps, ${S.apps.length}`, title: "Apps: what's playing and which channel it's on", onclick: () => togglePanel({ kind: "apps" }) },
+    icon("apps"), S.apps.length ? h("span", { class: "badge", text: String(S.apps.length) }) : null));
   right.push(healthButton());
-  right.push(h("button", { type: "button", class: "micbtn", id: "micBtn", onclick: toggleMic }, icon("mic"), h("span", { class: "mt" })));
+  right.push(h("button", { type: "button", class: "ibtn micbtn", id: "micBtn", onclick: toggleMic }, icon("mic")));
   $("topRight").replaceChildren(...right);
   updateMicBtn();
 }
@@ -528,9 +555,9 @@ function updateMicBtn() {
   b.classList.toggle("muted", muted);
   b.classList.toggle("none", !c);
   b.setAttribute("aria-pressed", String(muted));
+  b.setAttribute("aria-label", !c ? "No mic" : "Mute mic");
   b.title = !c ? "No mic channel" : muted ? `${c.name} is muted everywhere. Click to unmute.` : `${c.name} is live. Click to mute it everywhere.`;
-  b.querySelector(".mt").textContent = !c ? "No mic" : muted ? "Mic muted" : "Mic live";
-  b.replaceChild(icon(muted ? "micoff" : "mic"), b.firstChild);
+  if (b.dataset.st !== String(muted)) { b.dataset.st = String(muted); b.replaceChildren(icon(muted ? "micoff" : "mic")); }
 }
 function presetMenu(e, p) {
   const saveAs = () => askName("Save as a new preset", "Everything as it is now: channels, levels, mutes and effects.", "", (name) => jm("preset.save", { name }).then((r) => r.ok && toast(`Saved ${name}`)));
@@ -568,8 +595,8 @@ function renderBanner() {
 // ---- dropout monitor (status bar) -----------------------------------------------------------------
 function healthButton() {
   const n = (S.health && S.health.dropouts) || 0;
-  return h("button", { class: "health" + (n ? " bad" : ""), onclick: openHealth, title: "Audio dropouts" },
-    h("i", { class: "hdot" }), h("span", { class: "lbt", text: n ? `${n} dropout${n === 1 ? "" : "s"}` : "No dropouts" }));
+  return h("button", { type: "button", class: "ibtn health" + (n ? " bad" : ""), onclick: openHealth, "aria-label": "Audio dropouts", title: n ? `${n} audio dropout${n === 1 ? "" : "s"}. Click for what happened.` : "No audio dropouts" },
+    icon("health"), n ? h("span", { class: "badge", text: String(n) }) : null);
 }
 const HEALTH_TIPS = {
   output: "Set Latency to Safe in Settings, Audio.",
@@ -606,12 +633,12 @@ function renderMixer() {
 }
 /** Picking a channel only moves the highlight: the strips stay put, so a double-click on a name still renames it. */
 function markSelected() {
-  const id = selected() && selected().id;
-  for (const st of document.querySelectorAll(".strip.ch[data-ch]")) {
-    const on = st.dataset.ch === id;
-    st.classList.toggle("sel", on);
-    const cap = st.querySelector(".cap");
-    if (cap) cap.setAttribute("aria-pressed", String(on));
+  const id = dockOpen && selected() ? selected().id : null;
+  for (const card of document.querySelectorAll(".chcard[data-ch]")) {
+    const on = card.dataset.ch === id;
+    card.classList.toggle("sel", on);
+    const who = card.querySelector(".who");
+    if (who) who.setAttribute("aria-pressed", String(on));
   }
 }
 /** Moves every fader, mute button and mix chip on screen to the engine's levels (no rebuilds, so drags survive). */
@@ -676,114 +703,91 @@ function shortDevice(name) {
   const m = /^(.*?)\s*\((.+)\)\s*$/.exec(name);
   return (m ? m[2] : name).replace(/^\d+-\s*/, "").trim();
 }
-// ---------------------------------------------------------------------------- Mixer page
-// RØDE UNIFY's layout with every mix side by side: one strip per channel (its colour cap with the full name, its
-// apps, one fader per mix with the mute under it), then each mix's output with a VU meter. The strips share the
-// width, so nothing scrolls sideways. The selected channel's effects and settings sit underneath (the dock).
-/** One mix's bar for a channel lying on its side (Home's mix cards). */
-function mixBar(key, label, color, L, onSet, onMute) {
-  const f = makeFader({ key, label, horizontal: true, variant: "track", onSet });
-  f.set(L.db);
-  return h("div", { class: "mb" + (L.mute ? " off" : ""), "data-cell": key, style: { "--c": color } },
-    muteButton(key, `Mute ${label}`, onMute, L.mute, true), f.el, f.readout);
-}
-/** A fader standing up: value on top, the fader (level, meter and cap in one), the mute pad, the mix's name. */
-function faderCol(key, label, color, L, onSet, onMute, tagText) {
-  const f = makeFader({ key, label, horizontal: false, variant: "track", onSet });
-  f.set(L.db);
-  return h("div", { class: "fcol" + (L.mute ? " off" : ""), "data-cell": key, style: { "--c": color } },
-    f.readout, f.el, muteButton(key, `Mute ${label}`, onMute, L.mute), tagText ? h("span", { class: "mtag", text: tagText, title: tagText }) : null);
-}
+// ---------------------------------------------------------------------------- Mixes page
+// Wave Link 3's routing table: channels down the left, mixes along the top, and one level (with its meter and
+// mute) where each channel meets each mix. A channel's own card holds its mute-everywhere, its input gain and
+// its effects. Click a channel for its settings and effects, in the pane on the right.
 const mixIcon = (mx) => mx.idx === 0 ? "headphones" : mx.idx === 1 ? "broadcast" : mx.icon || "layers";
 const mixRole = (mx) => mx.idx === 0 ? "What you hear" : mx.idx === 1 ? "What OBS and calls get" : "Its own mix";
-/**
- * A VU meter (Universal Audio style): cream face, needle, red zone above 0 VU. It is fed peaks (the engine sends
- * peaks), so 0 VU sits at -10 dBFS peak: healthy speech and music swing round 0 and only hot audio reaches the red.
- */
-const VU_REF = 10;
-const VU_MARKS = [-20, -10, -7, -5, -3, -2, -1, 0, 1, 2, 3];
-const vuPos = (vu) => (vu + 20) / 23;
-function vuEl(key) {
-  const s = document.createElementNS(SVGNS, "svg");
-  s.setAttribute("viewBox", "0 0 120 64");
-  s.setAttribute("class", "vusvg");
-  s.setAttribute("aria-hidden", "true");
-  const at = (p, r) => { const a = (-48 + p * 96) * Math.PI / 180; return [60 + r * Math.sin(a), 60 - r * Math.cos(a)]; };
-  let marks = "";
-  for (const vu of VU_MARKS) {
-    const p = vuPos(vu), big = vu === -20 || vu === -10 || vu === 0 || vu === 3 || vu === -5;
-    const [x1, y1] = at(p, 50), [x2, y2] = at(p, big ? 42 : 45);
-    marks += `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" class="${vu > 0 ? "hot" : ""}" stroke-width="${big ? 1.6 : 1}"/>`;
-  }
-  const [r0x, r0y] = at(vuPos(0), 52), [r1x, r1y] = at(1, 52);
-  // Built from numbers only (no text from anywhere), so innerHTML is safe here.
-  s.innerHTML = `<path class="zone" d="M${r0x.toFixed(1)} ${r0y.toFixed(1)} A52 52 0 0 1 ${r1x.toFixed(1)} ${r1y.toFixed(1)}"/><g class="ticks">${marks}</g><text x="60" y="38" class="vut">VU</text><line class="ndl" x1="60" y1="60" x2="60" y2="14"/><circle cx="60" cy="60" r="4" class="hub"/>`;
-  const ndl = s.querySelector(".ndl");
-  const el = h("div", { class: "vu" }, s);
-  if (!meters.has(key)) meters.set(key, new Set());
-  meters.get(key).add({ el, vu: ndl, map: (pk) => (pk <= 0.000001 ? 0 : Math.max(0, Math.min(1.05, vuPos(20 * Math.log10(pk) + VU_REF)))), target: 0, shown: 0, goal: 0, peak: 0, hold: 0 });
-  return el;
-}
 function mixerView() {
-  const mxs = mixList(), cur = selected();
-  const bar = h("div", { class: "mtool" },
-    h("h2", { class: "mth", text: "Channels" }), h("span", { class: "dim", text: `${S.model.channels.length} channels, ${mxs.length} mixes` }), h("span", { class: "grow" }),
-    button("Add channel", openAddChannel, { appearance: "subtle", ic: "plus" }),
-    mxs.length < 5 ? button("Add a mix", addMixDialog, { appearance: "subtle", ic: "plus" }) : null);
-  const strips = h("div", { class: "strips", style: { "--n": String(mxs.length) }, role: "list", "aria-label": "Channels" },
-    ...S.model.channels.map((c) => channelStrip(c, mxs, !!cur && cur.id === c.id)));
-  const outs = h("div", { class: "outs", role: "list", "aria-label": "Mixes" }, ...mxs.map(outCard));
-  return h("div", { class: "mixer" }, bar, h("div", { class: "mboard" }, strips, outs));
+  const mxs = mixList(), cur = dockOpen ? selected() : null;
+  const grid = h("div", { class: "wlgrid", style: { "--n": String(mxs.length) }, role: "table", "aria-label": "Channels and mixes", "aria-rowcount": String(S.model.channels.length + 1) },
+    h("div", { class: "wlrow head", role: "row" },
+      h("div", { class: "corner", role: "columnheader" }, h("span", { class: "sr", text: "Channel" })),
+      ...mxs.map(mixHead),
+      mxs.length < 5 ? h("div", { class: "addmix", role: "columnheader" }, iconButton("plus", "Add a mix", addMixDialog)) : h("div", { class: "addmix", role: "columnheader" })),
+    ...S.model.channels.map((c) => h("div", { class: "wlrow", role: "row", "data-row": c.id }, channelCard(c, !!cur && cur.id === c.id), ...mxs.map((mx) => cellEl(c, mx)), h("div", { class: "rowend", "aria-hidden": "true" }))),
+    h("div", { class: "wlrow foot", role: "row" }, h("div", { class: "createcell", role: "cell" }, h("button", { type: "button", class: "create", onclick: openAddChannel }, icon("plus"), h("span", { text: "Create channel" })))));
+  return h("div", { class: "mixes" }, grid);
 }
-function channelStrip(c, mxs, sel) {
+/** A mix along the top: its icon, name and where it plays; its volume, meter and mute under them. */
+function mixHead(mx) {
+  const L = masterLv(mx.id), key = "master:" + mx.id, devs = mixDevices(mx), main = devs[0];
+  const f = makeFader({ key, label: `${mx.name} volume`, onSet: (db) => call({ cmd: "master.level", mix: mx.id, db }) });
+  f.set(L.db);
+  const nm = h("b", { class: "mn", text: mx.name, title: mx.idx >= 2 ? "Double-click to rename" : null });
+  if (mx.idx >= 2) nm.addEventListener("dblclick", () => inlineRename(nm, mx.name, (v) => jm("mix.rename", { mix: mx.id, name: v })));
+  const devText = main ? (shortDevice(main.text) || main.text) + (devs.length > 1 ? `, +${devs.length - 1}` : "") : "No device";
+  return h("div", { class: "mhead" + (L.mute ? " off" : ""), role: "columnheader", "data-mix": mx.id, "data-cell": key, title: `${mx.name}: ${mixRole(mx)}` },
+    h("div", { class: "mtop" },
+      h("span", { class: "mic" }, mx.idx >= 2 && !mx.icon ? h("b", { text: String(mx.idx + 1) }) : icon(mixIcon(mx))),
+      h("div", { class: "mw" }, nm,
+        h("button", { type: "button", class: "mdev" + (main && main.bad ? " bad" : ""), title: main ? `${devText}\n${main.title}. Click to change.` : "Pick where this mix plays", onclick: (e) => outputMenu(e, mx, main) },
+          main && main.bad ? icon("alert") : null, h("span", { text: devText }), icon("chev"))),
+      mx.idx === 0 ? h("span", { class: "ear", role: "img", title: "You hear this mix", "aria-label": "You hear this mix" }, icon("ear")) : null,
+      iconButton("dots", `${mx.name} options`, (e) => mixMenu(e, mx))),
+    h("div", { class: "mrow" }, muteButton(key, `Mute ${mx.name}`, () => jm("master.mute", { mix: mx.id }), L.mute, true), f.el));
+}
+/** Where a channel meets a mix: mute and level, with the level's meter in the track. */
+function cellEl(c, mx) {
+  const key = c.id + ":" + mx.id, L = lv(c, mx.id);
+  const f = makeFader({ key, label: `${c.name} in ${mx.name}`, onSet: (db, prev) => channelLevel(c, mx.id, db, prev) });
+  f.set(L.db);
+  return h("div", { class: "cell" + (L.mute ? " off" : ""), role: "cell", "data-cell": key },
+    muteButton(key, `Mute ${c.name} in ${mx.name}`, () => jm("channel.mute", { id: c.id, mix: mx.id }), L.mute, true), f.el);
+}
+/** The picture on a channel: the apps playing on it, else its own icon on its colour. */
+function channelPic(c) {
+  const playing = (c.kind === "apps" || c.kind === "system") ? S.apps.filter((a) => a.channel === c.id && a.active).map((a) => appIcon(a.exe, "aico")).filter(Boolean) : [];
+  if (playing.length) return h("span", { class: "cpic apps n" + Math.min(4, playing.length), "aria-hidden": "true" }, ...playing.slice(0, 4));
+  return h("span", { class: "cpic", style: { "--ch": c.color, "--ch-ink": inkFor(c.color) }, "aria-hidden": "true" }, icon(c.icon));
+}
+/** A channel down the left: its picture and name, mute everywhere, input gain and its effects. */
+function channelCard(c, sel) {
   const fxOn = c.plugins.filter((p) => !p.bypass).length, fxErr = c.fxCrashed || c.plugins.some((p) => p.error);
-  const hasApps = c.kind === "apps" || c.kind === "system";
-  const playing = S.apps.filter((a) => a.channel === c.id && a.active);
   const bad = (c.kind === "input" || c.kind === "loopback") && c.status !== "ok";
-  const sub = channelSub(c) || (hasApps ? "No apps playing" : KIND_TEXT[c.kind] || "");
+  const sub = bad ? c.status : channelSub(c);
   const nm = h("b", { class: "nm", text: c.name });
   nm.addEventListener("dblclick", (e) => { e.stopPropagation(); inlineRename(nm, c.name, (v) => jm("channel.update", { id: c.id, name: v })); });
-  const cap = h("div", { class: "cap", role: "button", tabindex: "0", draggable: "true", "aria-pressed": String(sel),
-    title: `${c.name}\nClick for its effects and settings. Drag to move it. Double-click the name to rename it.` },
-    h("span", { class: "capi" }, h("span", { class: "cic" }, icon(c.icon)), h("span", { class: "cw" }, nm, h("small", { class: "sub" + (bad ? " bad" : ""), text: sub }))));
-  cap.addEventListener("click", (e) => { if (e.target.isContentEditable) return; selectChannel(c); });
-  cap.addEventListener("keydown", (e) => { if ((e.key === "Enter" || e.key === " ") && !e.target.isContentEditable) { e.preventDefault(); selectChannel(c); } });
-  cap.addEventListener("contextmenu", (e) => { e.preventDefault(); channelMenu(e, c); });
-  let info;
-  if (hasApps) info = h("button", { type: "button", class: "sapps", "aria-haspopup": "dialog", "aria-expanded": String(!!(appsPop && appsPop.id === c.id)),
-    title: playing.length ? `Playing: ${playing.map((a) => a.name).join(", ")}` : `Apps on ${c.name}`, "aria-label": `${playing.length ? `${playing.length} playing` : "Apps"} in ${c.name}`, onclick: (e) => { e.stopPropagation(); openAppsPop(e, c); } },
-    ...playing.slice(0, 4).map((a) => appIcon(a.exe) || h("i", { class: "adot" })), h("span", { text: playing.length ? `${playing.length} playing` : "Apps" }));
-  else if (voiceOn(c)) info = h("button", { type: "button", class: "sapps vbadge", title: `Voice FX: ${voiceNames()[voiceOn(c)]}`, onclick: (e) => { e.stopPropagation(); voiceChannel = c.id; pref.set("voiceChannel", c.id); togglePanel({ kind: "voice" }, true); } },
-    icon(VOICE_ICONS[voiceOn(c)] || "masks"), h("span", { text: voiceNames()[voiceOn(c)] }));
-  else if (bad) info = h("button", { type: "button", class: "sapps bad", title: c.status, onclick: () => selectChannel(c) }, icon("alert"), h("span", { text: "Check device" }));
-  else info = h("span", { class: "sapps none", "aria-hidden": "true" });
-  const cols = mxs.map((mx) => faderCol(c.id + ":" + mx.id, `${c.name} in ${mx.name}`, c.color, lv(c, mx.id), (db, prev) => channelLevel(c, mx.id, db, prev),
-    () => jm("channel.mute", { id: c.id, mix: mx.id }), mx.name));
-  const foot = h("div", { class: "sfoot" },
-    h("button", { type: "button", class: "sfx" + (fxOn ? " on" : "") + (fxErr ? " err" : ""), title: fxErr ? "Effects stopped. Click to reload them." : c.plugins.length ? `${fxOn} of ${c.plugins.length} effects on` : "Add effects",
-      "aria-label": fxErr ? `Stopped: effects on ${c.name}` : c.plugins.length ? `${fxOn} of ${c.plugins.length} effects on, ${c.name}` : `Add effects to ${c.name}`, onclick: (e) => { e.stopPropagation(); showFx(c); } }, icon(fxErr ? "alert" : "fx"), h("span", { text: fxErr ? "Stopped" : c.plugins.length ? String(fxOn) : "Add" })),
-    links.has(c.id) ? iconButton("link", `${c.name}: its faders move together in every mix. Click to unlink.`, () => toggleLink(c.id), { pressed: true }) : null,
-    h("span", { class: "grow" }),
-    iconButton("dots", `${c.name} options`, (e) => channelMenu(e, c)));
-  const strip = h("div", { class: "strip ch" + (sel ? " sel" : ""), role: "listitem", "data-ch": c.id, style: { "--ch": c.color, "--ch-ink": inkFor(c.color) } }, cap, info, h("div", { class: "faders" }, ...cols), foot);
-  strip.addEventListener("pointerdown", (e) => { if (!sel && !e.target.closest("button, .lf, .val, input, .cap")) selectChannel(c); });
-  acceptApps(strip, c);
-  dragChannel(strip, cap, c);
-  return strip;
-}
-function outCard(mx) {
-  const L = masterLv(mx.id), devs = mixDevices(mx), key = "master:" + mx.id;
-  const f = makeFader({ key, label: `${mx.name} output`, horizontal: true, variant: "track", onSet: (db) => call({ cmd: "master.level", mix: mx.id, db }) });
-  f.set(L.db);
-  return h("div", { class: "out" + (L.mute ? " off" : ""), role: "listitem", "data-mix": mx.id, "data-cell": key },
-    // Name, then where it plays (click to change). What the mix is for is its tooltip, so the card stays short.
-    h("div", { class: "oh", title: `${mx.name}: ${mixRole(mx)}` }, h("span", { class: "oic" }, icon(mixIcon(mx))),
-      h("div", { class: "ow" }, h("b", { text: mx.name }),
-        h("div", { class: "odevs" }, ...devs.map((d) => h("button", { type: "button", class: "dev" + (d.bad ? " bad" : ""), title: `${d.title}\nClick to change`, onclick: (e) => outputMenu(e, mx, d) },
-          icon(d.bad ? "alert" : "speaker"), h("span", { text: shortDevice(d.text) || d.text }), icon("chev"))))),
-      iconButton("dots", `${mx.name} options`, (e) => mixMenu(e, mx))),
-    // The VU shows what leaves this mix; the master fader lies under it, so the card is the same height in any window.
-    vuEl(key), h("div", { class: "orow", style: { "--c": "var(--signal)" } }, f.el, f.readout, muteButton(key, `Mute ${mx.name}`, () => jm("master.mute", { mix: mx.id }), L.mute)));
+  const vo = voiceOn(c);
+  const who = h("div", { class: "who", role: "button", tabindex: "0", draggable: "true", "aria-pressed": String(sel),
+    title: `${c.name}\nClick for its settings and effects. Drag to move it. Double-click the name to rename it.` },
+    channelPic(c), h("span", { class: "cw" }, nm, sub ? h("small", { class: "sub" + (bad ? " bad" : ""), text: sub, title: sub }) : null),
+    vo ? h("span", { class: "tag", title: `Voice FX: ${voiceNames()[vo]}` }, icon(VOICE_ICONS[vo] || "masks")) : null,
+    links.has(c.id) ? h("span", { class: "tag", title: "Its levels move together in every mix" }, icon("link")) : null);
+  // A click on the name waits a moment, in case it's the first half of a double-click to rename (opening the pane
+  // folds the navigation pane, which would move the name out from under the second click).
+  let clickT = 0;
+  who.addEventListener("click", (e) => {
+    if (e.target.isContentEditable) return;
+    clearTimeout(clickT);
+    if (e.target.closest(".nm")) clickT = setTimeout(() => openPane(c, "settings"), 260); else openPane(c, "settings");
+  });
+  nm.addEventListener("dblclick", () => clearTimeout(clickT));
+  who.addEventListener("keydown", (e) => { if ((e.key === "Enter" || e.key === " ") && !e.target.isContentEditable) { e.preventDefault(); openPane(c, "settings"); } });
+  const allMuted = mixList().every((mx) => lv(c, mx.id).mute);
+  const muteAll = h("button", { type: "button", class: "mute", "data-muteall": c.id, title: allMuted ? `Unmute ${c.name} everywhere` : `Mute ${c.name} in every mix`, "aria-label": `Mute ${c.name} in every mix`,
+    onclick: () => jm("channel.mute", { id: c.id, mix: "all", mute: !mixList().every((mx) => lv(S.model.channels.find((x) => x.id === c.id) || c, mx.id).mute) }) }, icon(allMuted ? "muted" : "speaker"));
+  const gain = makeFader({ key: "trim:" + c.id, label: `${c.name} input gain`, range: TRIM_RANGE, meter: c.id + ":in", onSet: (v) => call({ cmd: "channel.update", id: c.id, trim: v }) });
+  gain.set(c.trim || 0);
+  const fx = h("button", { type: "button", class: "fxbtn" + (fxOn ? " on" : "") + (fxErr ? " err" : ""),
+    title: fxErr ? "Effects stopped. Click to see why and reload them." : c.plugins.length ? `Effects: ${fxOn} of ${c.plugins.length} on` : "Effects: none yet. Click to add some.",
+    "aria-label": fxErr ? `Effects on ${c.name} stopped` : `Effects on ${c.name}`, onclick: (e) => { e.stopPropagation(); showFx(c); } }, icon(fxErr ? "alert" : "activity"));
+  const card = h("div", { class: "chcard" + (sel ? " sel" : ""), role: "rowheader", "data-ch": c.id, style: { "--ch": c.color } }, who, h("div", { class: "cctl" }, muteAll, gain.el, fx));
+  card.addEventListener("contextmenu", (e) => { if (e.target.closest("input")) return; e.preventDefault(); channelMenu(e, c); });
+  acceptApps(card, c);
+  dragChannel(card, who, c);
+  return card;
 }
 /** Puts a channel before position `before` (0 = first, channels.length = last). */
 function moveChannel(id, before) {
@@ -792,41 +796,40 @@ function moveChannel(id, before) {
   const index = from < before ? before - 1 : before;
   if (index !== from) jm("channel.move", { id, index });
 }
-/** Drag a strip by its header to move it; the line shows where it lands. Alt+Left/Right does the same. */
-function dragChannel(strip, head, c) {
+/** Drag a channel by its name to move it up or down; the line shows where it lands. Alt+Up/Down does the same. */
+function dragChannel(card, head, c) {
   head.addEventListener("dragstart", (e) => {
-    if (e.target.closest && e.target.closest(".lf")) return e.preventDefault();
     closeAppsPop();
     e.dataTransfer.setData("text/x-jm-ch", c.id);
     e.dataTransfer.effectAllowed = "move";
-    try { e.dataTransfer.setDragImage(strip, 40, 30); } catch { /* fine without it */ }
-    requestAnimationFrame(() => { strip.classList.add("dragging"); document.body.classList.add("chdrag"); });
+    try { e.dataTransfer.setDragImage(card, 40, 24); } catch { /* fine without it */ }
+    requestAnimationFrame(() => { card.classList.add("dragging"); document.body.classList.add("chdrag"); });
   });
-  head.addEventListener("dragend", () => { strip.classList.remove("dragging"); document.body.classList.remove("chdrag"); document.querySelectorAll(".dropl, .dropr").forEach((x) => x.classList.remove("dropl", "dropr")); });
-  const side = (e) => { const r = strip.getBoundingClientRect(); return e.clientX > r.left + r.width / 2; };
-  strip.addEventListener("dragover", (e) => {
+  head.addEventListener("dragend", () => { card.classList.remove("dragging"); document.body.classList.remove("chdrag"); document.querySelectorAll(".dropt, .dropb").forEach((x) => x.classList.remove("dropt", "dropb")); });
+  const below = (e) => { const r = card.getBoundingClientRect(); return e.clientY > r.top + r.height / 2; };
+  card.addEventListener("dragover", (e) => {
     if (!e.dataTransfer.types.includes("text/x-jm-ch")) return;
     e.preventDefault();
-    const right = side(e);
-    strip.classList.toggle("dropr", right);
-    strip.classList.toggle("dropl", !right);
+    const b = below(e);
+    card.classList.toggle("dropb", b);
+    card.classList.toggle("dropt", !b);
   });
-  strip.addEventListener("dragleave", (e) => { if (!strip.contains(e.relatedTarget)) strip.classList.remove("dropl", "dropr"); });
-  strip.addEventListener("drop", (e) => {
+  card.addEventListener("dragleave", (e) => { if (!card.contains(e.relatedTarget)) card.classList.remove("dropt", "dropb"); });
+  card.addEventListener("drop", (e) => {
     const id = e.dataTransfer.getData("text/x-jm-ch");
-    strip.classList.remove("dropl", "dropr");
+    card.classList.remove("dropt", "dropb");
     if (!id) return;
     e.preventDefault();
     const i = S.model.channels.findIndex((x) => x.id === c.id);
-    if (id !== c.id) moveChannel(id, side(e) ? i + 1 : i);
+    if (id !== c.id) moveChannel(id, below(e) ? i + 1 : i);
   });
-  strip.addEventListener("keydown", (e) => {
-    if (!e.altKey || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
+  card.addEventListener("keydown", (e) => {
+    if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown") || e.target.closest(".sl")) return;
     e.preventDefault();
     const i = S.model.channels.findIndex((x) => x.id === c.id);
-    const to = e.key === "ArrowLeft" ? i - 1 : i + 1;
+    const to = e.key === "ArrowUp" ? i - 1 : i + 1;
     if (to < 0 || to >= S.model.channels.length) return;
-    jm("channel.move", { id: c.id, index: to }).then(() => setTimeout(() => { const n = document.querySelector(`.strip[data-ch="${c.id}"] .cap`); if (n) n.focus(); }, 60));
+    jm("channel.move", { id: c.id, index: to }).then(() => setTimeout(() => { const n = document.querySelector(`.chcard[data-ch="${c.id}"] .who`); if (n) n.focus(); }, 60));
   });
 }
 
@@ -889,7 +892,7 @@ function drawAppsPop() {
 }
 function placeAppsPop() {
   if (!appsPop) return;
-  const a = appsPop.anchor && appsPop.anchor.isConnected ? appsPop.anchor : document.querySelector(`.strip[data-ch="${appsPop.id}"] .sapps`);
+  const a = appsPop.anchor && appsPop.anchor.isConnected ? appsPop.anchor : document.querySelector(`.chcard[data-ch="${appsPop.id}"] .who`);
   if (a) appsPop.anchor = a;
   const r = a ? a.getBoundingClientRect() : { left: 80, bottom: 80, top: 80 };
   const m = appsPop.el.getBoundingClientRect();
@@ -898,7 +901,7 @@ function placeAppsPop() {
   appsPop.el.style.left = Math.max(8, Math.min(r.left - 8, innerWidth - m.width - 8)) + "px";
   appsPop.el.style.top = y + "px";
 }
-document.addEventListener("mousedown", (e) => { if (appsPop && !appsPop.el.contains(e.target) && !(openMenuEl && openMenuEl.contains(e.target)) && !(e.target.closest && e.target.closest(".sapps"))) closeAppsPop(); });
+document.addEventListener("mousedown", (e) => { if (appsPop && !appsPop.el.contains(e.target) && !(openMenuEl && openMenuEl.contains(e.target)) && !(e.target.closest && e.target.closest(".who"))) closeAppsPop(); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && appsPop && !openMenuEl) { e.stopPropagation(); closeAppsPop(); } }, true);
 addEventListener("resize", () => placeAppsPop());
 
@@ -933,7 +936,7 @@ function addMixDialog() {
   drawIcons();
   const submit = async () => {
     const r = await jm("mix.add", { name: String(name.value || "").trim(), icon: ic });
-    if (r.ok) { closeModal(); toast("Mix added. Pick where it plays on its output strip, at the right of the Mixer."); }
+    if (r.ok) { closeModal(); toast("Mix added. Pick where it plays under its name, at the top."); }
   };
   modal(h("h2", { text: "Add a mix" }),
     field("Name", "", name), field("Icon", "", icons),
@@ -973,16 +976,17 @@ function channelMenu(e, c) {
   const i = S.model.channels.findIndex((x) => x.id === c.id);
   const allMuted = mixList().every((mx) => lv(c, mx.id).mute);
   menu(e, [
-    ["fx", "Settings and effects", () => showFx(c)],
+    ["fx", "Effects", () => showFx(c)],
+    ["gear", "Settings", () => openPane(c, "settings")],
     ["edit", "Name, color and icon...", () => openEditChannel(c)],
     ["wand", "Voice assistant", c.kind === "input" ? () => openVoice(c.id) : null], // (a null action hides the item; a null item is a divider)
-    c.kind === "apps" || c.kind === "system" ? ["apps", "Apps on this channel", () => openAppsPop({ stopPropagation() {}, currentTarget: document.querySelector(`.strip[data-ch="${c.id}"] .sapps`) || e.currentTarget }, c)] : null,
+    c.kind === "apps" || c.kind === "system" ? ["apps", "Apps on this channel", () => openAppsPop({ stopPropagation() {}, currentTarget: document.querySelector(`.chcard[data-ch="${c.id}"] .who`) || e.currentTarget }, c)] : null,
     null,
     [allMuted ? "speaker" : "muted", allMuted ? "Unmute everywhere" : "Mute in every mix", () => jm("channel.mute", { id: c.id, mix: "all", mute: !allMuted })],
     ["link", links.has(c.id) ? "Unlink faders" : "Link faders (one move changes every mix)", () => toggleLink(c.id)],
     null,
-    ["chevl", "Move left", i > 0 ? () => jm("channel.move", { id: c.id, index: i - 1 }) : null],
-    ["chevr", "Move right", i < S.model.channels.length - 1 ? () => jm("channel.move", { id: c.id, index: i + 1 }) : null],
+    ["up", "Move up", i > 0 ? () => jm("channel.move", { id: c.id, index: i - 1 }) : null],
+    ["down", "Move down", i < S.model.channels.length - 1 ? () => jm("channel.move", { id: c.id, index: i + 1 }) : null],
     null,
     c.kind === "system" ? null : ["trash", "Remove channel...", () => removeChannel(c), "danger"],
   ]);
@@ -1005,15 +1009,10 @@ function renderPanel() {
   if (panel.kind === "apps") renderAppsPanel(box);
   else renderVoicePanel(box);
 }
-/** Show a channel's effects under the Mixer; with a uid, Advanced opens on that effect. */
+/** Show a channel's effects in the pane; with a uid, the full editor opens on that effect. */
 function showFx(c, uid) {
-  selId = c.id;
-  pref.set("selCh", c.id);
-  if (!dockOpen) { dockOpen = true; pref.set("dock", true); }
-  if (uid) { procMode = "advanced"; pref.set("procMode", procMode); advSel = uid; }
-  dockSig = "";
-  if (page !== "mixer") go("mixer"); else render();
-  requestAnimationFrame(() => { const d = $("dock"); if (d && !d.classList.contains("hidden")) d.scrollIntoView({ block: "nearest" }); });
+  openPane(c, "effects");
+  if (uid) openFxEditor(c, uid);
 }
 /** Re-render without losing focus in a search box. */
 function keepFocus(box, fn) {
@@ -1024,24 +1023,29 @@ function keepFocus(box, fn) {
 }
 
 // ---- Voice FX ----------------------------------------------------------------------------------
-function renderVoicePanel(box) {
+let voicePageSig = "";
+function renderVoicePage() {
+  if (boardSig !== "voice") { boardSig = "voice"; voicePageSig = ""; }
+  renderVoicePanel($("page"), true);
+}
+function renderVoicePanel(box, asPage) {
   const c = voiceTarget();
   const names = voiceNames();
   const on = voiceOn(c);
   const hear = c ? !lv(c, "monitor").mute : false;
   const sig = JSON.stringify(["voice", c && c.id, on, hear, names, voiceChannels().map((x) => [x.id, x.name])]);
-  if (sig === panelSig) return;
-  panelSig = sig;
-  const head = h("div", { class: "ph" }, icon("masks"), h("span", { class: "t", text: "Voice FX" }), h("span", { class: "grow" }), iconButton("x", "Close", closePanel));
-  const body = h("div", { class: "pbody vfx" });
+  if (asPage ? sig === voicePageSig : sig === panelSig) return;
+  if (asPage) voicePageSig = sig; else panelSig = sig;
+  const head = asPage ? null : h("div", { class: "ph" }, icon("masks"), h("span", { class: "t", text: "Voice FX" }), h("span", { class: "grow" }), iconButton("x", "Close", closePanel));
+  const body = h("div", { class: "pbody vfx" + (asPage ? " vfxpage" : "") });
   if (!c) {
     body.append(h("div", { class: "pempty", text: "Add a mic channel to use Voice FX." }));
-    return keepFocus(box, () => box.replaceChildren(head, body));
+    return keepFocus(box, () => box.replaceChildren(...[head, body].filter(Boolean)));
   }
   const pick = (id) => jm("voicefx.set", { channel: c.id, voice: id, toggle: true });
   const chans = voiceChannels();
   body.append(h("div", { class: "vfxtop" },
-    chans.length > 1 ? dropdown(chans.map((x) => ({ value: x.id, text: x.name })), c.id, (v) => { voiceChannel = v; pref.set("voiceChannel", v); panelSig = ""; renderPanel(); topSig = ""; renderTop(); }, { label: "Mic", cls: "vfxch" }) : h("span", { class: "vfxmic" }, icon(c.icon), c.name),
+    chans.length > 1 ? dropdown(chans.map((x) => ({ value: x.id, text: x.name })), c.id, (v) => { voiceChannel = v; pref.set("voiceChannel", v); panelSig = ""; voicePageSig = ""; render(); }, { label: "Mic", cls: "vfxch" }) : h("span", { class: "vfxmic" }, icon(c.icon), c.name),
     h("span", { class: "grow" }),
     h("span", { class: "vfxhear" }, fswitch(hear, (v) => jm("channel.mute", { id: c.id, mix: "monitor", mute: !v }), "Hear myself"), h("span", { text: "Hear myself" }))));
   body.append(h("div", { class: "vfxnow" + (on ? " live" : "") }, h("i", { class: "vdot" }),
@@ -1054,7 +1058,7 @@ function renderVoicePanel(box) {
       h("span", { class: "vfxic" }, icon(VOICE_ICONS[i] || "masks")), h("span", { class: "vfxname", text: names[i] || id })));
   });
   body.append(grid);
-  keepFocus(box, () => box.replaceChildren(head, body));
+  keepFocus(box, () => box.replaceChildren(...[head, body].filter(Boolean)));
 }
 
 // ---- apps ------------------------------------------------------------------------------------
@@ -1117,50 +1121,60 @@ function watchFx(id) {
   watched = id;
   call({ cmd: "fx.watch", channel: id });
 }
-// ============================================================================ the dock: the selected channel
-// RØDE's channel set-up screen: who it is and how loud it comes in on the left; its effects on the right, either
-// Simple (every effect on screen, each with the setting that matters and what it's doing right now) or Advanced
-// (the chain in order, then one effect with every setting and its live picture, like the RØDECaster's editor).
+// ============================================================================ the pane: one channel's effects and settings
+// Opens on the right when you click a channel (Settings) or its effects button (Effects). Effects shows every
+// effect as a card with the knobs that matter and what it's doing right now; "All settings" opens the full editor.
 let dockSig = "";
 const dockKnobs = new Map(); // "uid:param" -> { k, at } (and "trim")
-let procMode = pref.get("procMode", "simple") === "advanced" ? "advanced" : "simple";
-let advSel = null;              // uid of the effect Advanced shows
-function setDock(open) { dockOpen = open; pref.set("dock", open); dockSig = ""; renderDock(); }
-function setProcMode(v) { procMode = v; pref.set("procMode", v); dockSig = ""; renderDock(); }
+let paneTab = pref.get("paneTab", "effects") === "settings" ? "settings" : "effects";
+let advSel = null;              // uid of the effect the full editor shows
+function setDock(open) { dockOpen = open; pref.set("dock", open); dockSig = ""; render(); }
+function openPane(c, tab) {
+  selId = c.id;
+  pref.set("selCh", c.id);
+  if (tab) { paneTab = tab; pref.set("paneTab", tab); }
+  dockOpen = true; pref.set("dock", true);
+  dockSig = ""; panel = null;
+  if (page !== "mixer") go("mixer"); else render();
+}
+function setPaneTab(t) { paneTab = t; pref.set("paneTab", t); dockSig = ""; renderDock(); }
 function renderDock() {
   const box = $("dock"), c = selected();
-  if (page !== "mixer" || !c) { box.classList.add("hidden"); dockSig = ""; watchFx(""); return; }
+  document.body.classList.toggle("pane-open", page === "mixer" && !!c && dockOpen);
+  if (page !== "mixer" || !c || !dockOpen) { box.classList.add("hidden"); dockSig = ""; watchFx(""); drawFxEditor(); return; }
   box.classList.remove("hidden");
-  box.classList.toggle("shut", !dockOpen);
   if (!c.plugins.some((p) => p.uid === advSel)) advSel = c.plugins[0] ? c.plugins[0].uid : null;
   // Built-in editors update in place; their settings stay out of the signature so a drag isn't interrupted.
   for (const p of c.plugins) if (p.builtin && editors.has(p.uid)) editors.get(p.uid).update(p);
   const dev = (S.devices[c.kind === "input" ? "capture" : "render"] || []).map((d) => [d.id, d.name, d.channels]);
   const sig = JSON.stringify([c.id, c.name, c.color, c.icon, c.kind, c.device, c.status, c.inputs, c.channels, c.invert, c.apps, c.sources, c.sourcesLive, c.fxLate, links.has(c.id),
-    c.plugins.map((p) => [p.uid, p.name, p.bypass, p.error, p.pluginId, p.latencyMs, p.mono]), c.fxCrashed, c.fxCulprit, dockOpen, procMode, advSel, chainClip, (S.builtins || []).length, dev,
-    S.apps.filter((a) => a.channel === c.id), iconsVersion, mixList().map((m) => m.id), S.model.sink, S.status.monitorDevice, S.model.streamDevice]);
+    c.plugins.map((p) => [p.uid, p.name, p.bypass, p.error, p.pluginId, p.latencyMs, p.mono]), c.fxCrashed, c.fxCulprit, paneTab, chainClip, (S.builtins || []).length, dev,
+    S.apps.filter((a) => a.channel === c.id), iconsVersion, mixList().map((m) => m.id), S.model.sink, S.status.monitorDevice, S.model.streamDevice, voiceOn(c)]);
   if (sig !== dockSig) { dockSig = sig; buildDock(box, c); }
   const now = performance.now(); // follow changes made elsewhere (an editor, a deck dial), but not while turning here
   for (const p of c.plugins) if (p.params) for (const [id, v] of Object.entries(p.params)) { const d = dockKnobs.get(p.uid + ":" + id); if (d && now - d.at > 600) d.k.set(v); }
   const t = dockKnobs.get("trim");
   if (t && now - t.at > 600) t.k.set(c.trim);
-  watchFx(dockOpen ? c.id : "");
+  watchFx(paneTab === "effects" || fxEd ? c.id : "");
+  drawFxEditor();
 }
 function buildDock(box, c) {
   dockKnobs.clear();
   dockMeters.clear();
-  const main = procCard(c);
-  box.replaceChildren(...(dockOpen ? [identCard(c), main] : [main]));
+  const fxCount = c.plugins.length;
+  const tab = (id, label) => h("button", { type: "button", class: "ptab", role: "tab", id: "ptab-" + id, "aria-selected": String(paneTab === id), "aria-controls": "pbody", tabindex: paneTab === id ? "0" : "-1", onclick: () => setPaneTab(id) }, label);
+  const tabs = h("div", { class: "ptabs", role: "tablist", "aria-label": `${c.name}` }, tab("effects", fxCount ? `Effects (${fxCount})` : "Effects"), tab("settings", "Settings"));
+  tabs.addEventListener("keydown", (e) => { const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (!d) return; e.preventDefault(); setPaneTab(paneTab === "effects" ? "settings" : "effects"); requestAnimationFrame(() => { const b = $("ptab-" + paneTab); if (b) b.focus(); }); });
+  const nm = h("h2", { text: c.name, title: "Double-click to rename" });
+  nm.addEventListener("dblclick", () => inlineRename(nm, c.name, (v) => jm("channel.update", { id: c.id, name: v })));
+  const head = h("div", { class: "pnhead" }, channelPic(c), h("div", { class: "pnw" }, nm, h("small", { text: KIND_TEXT[c.kind] || "" })),
+    iconButton("edit", "Name, color and icon", () => openEditChannel(c)), iconButton("x", "Close", () => setDock(false)));
+  box.replaceChildren(head, tabs, h("div", { class: "pbody", id: "pbody", role: "tabpanel", "aria-labelledby": "ptab-" + paneTab }, paneTab === "settings" ? identCard(c) : procCard(c)));
 }
 /** Left: the channel itself. Its name, where it comes from, how loud it comes in, and its settings. */
 function identCard(c) {
   const myApps = (S.apps || []).filter((a) => a.channel === c.id);
-  const nm = h("h3", { text: c.name, title: "Double-click to rename" });
-  nm.addEventListener("dblclick", () => inlineRename(nm, c.name, (v) => jm("channel.update", { id: c.id, name: v })));
-  const sub = channelSub(c);
-  const out = [h("div", { class: "who" }, h("span", { class: "tile", style: { "--ch": c.color, "--ch-ink": inkFor(c.color) } }, icon(c.icon)),
-    h("div", { class: "ww" }, nm, h("p", { text: [KIND_TEXT[c.kind], c.kind === "input" || c.kind === "loopback" ? "" : sub].filter(Boolean).join(". ") })),
-    iconButton("edit", "Name, color and icon", () => openEditChannel(c)))];
+  const out = [];
   if (c.kind === "input" || c.kind === "loopback") {
     const device = c.kind === "input" ? devicePicker("capture", c.device, { noneLabel: "No device", label: `${c.name} device` }, (v) => jm("channel.update", { id: c.id, device: v || "" }))
       : devicePicker("render", c.device, { noneLabel: "No device", label: `${c.name} device`, exclude: [S.model.sink, S.status.monitorDevice, S.model.streamDevice] }, (v) => jm("channel.update", { id: c.id, device: v || "" }));
@@ -1198,7 +1212,7 @@ function identCard(c) {
   more.open = pref.get("identMore", false);
   more.addEventListener("toggle", () => pref.set("identMore", more.open));
   out.push(more);
-  return h("section", { class: "ident", style: { "--ch": c.color, "--ch-ink": inkFor(c.color) }, "aria-label": `${c.name} settings` }, ...out);
+  return h("section", { class: "ident", "aria-label": `${c.name} settings` }, ...out);
 }
 /** Right: the effects. */
 function procCard(c) {
@@ -1207,19 +1221,13 @@ function procCard(c) {
   const pasteFrom = chainClip && chainClip !== c.id && S.model.channels.find((x) => x.id === chainClip);
   const summary = c.plugins.length ? `${on.length} of ${c.plugins.length} on${lat ? `, adds ${lat.toFixed(1)} ms` : ""}` : "None yet";
   const head = h("div", { class: "phead" },
-    h("button", { type: "button", class: "dtog", "aria-expanded": String(dockOpen), title: dockOpen ? "Hide this panel" : "Show the effects and settings", onclick: () => setDock(!dockOpen) }, icon(dockOpen ? "down" : "up")),
-    dockOpen ? null : h("span", { class: "tile sm", style: { "--ch": c.color, "--ch-ink": inkFor(c.color) } }, icon(c.icon)),
-    h("b", { text: dockOpen ? "Effects" : `${c.name}: effects and settings` }),
-    c.plugins.length && dockOpen ? fswitch(!allOff, () => jm("chain.bypass", { channel: c.id }), allOff ? "Turn every effect on" : "Bypass every effect") : null,
-    h("span", { class: "dsub", text: summary }),
+    c.plugins.length ? h("label", { class: "onoff" }, fswitch(!allOff, () => jm("chain.bypass", { channel: c.id }), allOff ? "Turn every effect on" : "Bypass every effect"), h("span", { text: summary })) : h("span", { class: "dsub", text: summary }),
     h("span", { class: "grow" }),
-    dockOpen && c.plugins.length ? segmented("Effects view", [{ value: "simple", label: "Simple" }, { value: "advanced", label: "Advanced" }], procMode, setProcMode, { small: true }) : null,
-    dockOpen ? iconButton("copy", "Copy these effects", () => { chainClip = c.id; toast(`Copied ${c.plugins.length} effect${c.plugins.length === 1 ? "" : "s"}. Paste them on another channel.`); dockSig = ""; renderDock(); }, { disabled: !c.plugins.length }) : null,
-    dockOpen ? iconButton("paste", pasteFrom ? `Paste the effects from ${pasteFrom.name}` : "Paste effects (copy them from another channel first)", (e) => pasteMenu(e, c, pasteFrom), { disabled: !pasteFrom }) : null,
-    dockOpen && c.kind === "input" ? button("Voice assistant", () => openVoice(c.id), { appearance: "subtle", ic: "wand" }) : null,
-    dockOpen ? button("Add effect", () => openFxPicker(c, null), { appearance: "primary", ic: "plus" }) : null);
+    c.kind === "input" ? iconButton("wand", "Voice assistant: builds effects for your voice", () => openVoice(c.id)) : null,
+    iconButton("copy", "Copy these effects", () => { chainClip = c.id; toast(`Copied ${c.plugins.length} effect${c.plugins.length === 1 ? "" : "s"}. Paste them on another channel.`); dockSig = ""; renderDock(); }, { disabled: !c.plugins.length }),
+    iconButton("paste", pasteFrom ? `Paste the effects from ${pasteFrom.name}` : "Paste effects (copy them from another channel first)", (e) => pasteMenu(e, c, pasteFrom), { disabled: !pasteFrom }),
+    button("Add effect", () => openFxPicker(c, null), { appearance: "primary", ic: "plus" }));
   const out = [head];
-  if (!dockOpen) return h("section", { class: "pmain", "aria-label": `${c.name} effects` }, ...out);
   if (c.fxCrashed) {
     const culprit = c.plugins.find((p) => p.uid === c.fxCulprit);
     out.push(msgBar("error", culprit ? `${culprit.name} crashed. Your audio kept playing without effects.` : "The effects on this channel stopped. Your audio kept playing without them.",
@@ -1230,8 +1238,7 @@ function procCard(c) {
       h("p", { text: c.kind === "input" ? "The voice assistant listens for 30 seconds and builds a chain for your voice. Or pick effects yourself." : "Add an effect, like an EQ or a limiter." }),
       h("div", { class: "row-flex" }, c.kind === "input" ? button("Voice assistant", () => openVoice(c.id), { appearance: "primary", ic: "wand" }) : null,
         button("Add effect", () => openFxPicker(c, null), { appearance: c.kind === "input" ? "secondary" : "primary", ic: "plus" }))));
-  } else if (procMode === "advanced") out.push(...advancedView(c));
-  else out.push(h("div", { class: "tiles" }, ...c.plugins.map((p, i) => fxTile(c, p, i))));
+  } else out.push(h("div", { class: "tiles" }, ...c.plugins.map((p, i) => fxTile(c, p, i))));
   return h("section", { class: "pmain", "aria-label": `${c.name} effects` }, ...out);
 }
 // The settings that matter most for each core effect (Simple shows these; Advanced shows the rest).
@@ -1304,7 +1311,7 @@ function fxPower(p) {
 /** Simple: one tile per effect with its main settings and what it's doing right now. */
 function fxTile(c, p, i) {
   const spec = p.builtin ? builtinSpec(p.pluginId) : null;
-  const open = () => { if (p.error) return; if (p.builtin) { advSel = p.uid; setProcMode("advanced"); } else jm("plugin.editor", { uid: p.uid }); };
+  const open = () => { if (p.error) return; if (p.builtin) openFxEditor(c, p.uid); else jm("plugin.editor", { uid: p.uid }); };
   const nameEl = h("button", { type: "button", class: "fxn", text: p.name, title: p.builtin ? `${p.name}: all its settings` : `${p.name}: open the plugin's window`, onclick: open });
   const body = h("div", { class: "fxb" });
   if (p.error) body.append(h("p", { class: "err", text: p.error }));
@@ -1329,7 +1336,7 @@ function fxTile(c, p, i) {
     body.append(fxActivity(p));
   } else body.append(h("p", { class: "fxvst", text: p.mono ? "VST3 plugin, mono" : "VST3 plugin" }), fxActivity(p));
   const top = h("div", { class: "ft" }, fxPower(p), nameEl, iconButton("dots", `${p.name} options`, (e) => fxMenu(e, c, p, i, nameEl)));
-  const tile = h("div", { class: "fxt" + (p.bypass ? " off" : "") + (p.error ? " err" : "") + (ANALOG.has(p.pluginId) ? " cream" : ""), "data-uid": p.uid },
+  const tile = h("div", { class: "fxt" + (p.bypass ? " off" : "") + (p.error ? " err" : ""), "data-uid": p.uid },
     top, body, h("button", { type: "button", class: "link", onclick: open, disabled: !!p.error }, p.builtin ? "All settings" : "Open plugin window"));
   fxDrag(top, tile, p);
   fxDrop(tile, c, i);
@@ -1339,15 +1346,15 @@ function fxTile(c, p, i) {
 function advancedView(c) {
   const p = c.plugins.find((x) => x.uid === advSel) || c.plugins[0];
   const idx = c.plugins.indexOf(p);
-  const go = (d) => { advSel = c.plugins[(idx + d + c.plugins.length) % c.plugins.length].uid; dockSig = ""; renderDock(); };
+  const go = (d) => { advSel = c.plugins[(idx + d + c.plugins.length) % c.plugins.length].uid; drawFxEditor(true); };
   const chain = h("div", { class: "chain", role: "tablist", "aria-label": "Effects, in the order they run" }, ...c.plugins.flatMap((x, i) => {
     const chip = h("button", { type: "button", class: "chn" + (x.bypass ? " off" : "") + (x.error ? " err" : ""), role: "tab", "aria-selected": String(x === p), tabindex: x === p ? "0" : "-1",
-      title: x.bypass ? `${x.name} (off)` : x.name, onclick: () => { advSel = x.uid; dockSig = ""; renderDock(); } }, h("i", { class: "led" }), h("span", { text: x.name }));
+      title: x.bypass ? `${x.name} (off)` : x.name, onclick: () => { advSel = x.uid; drawFxEditor(true); } }, h("i", { class: "led" }), h("span", { text: x.name }));
     fxDrag(chip, chip, x);
     fxDrop(chip, c, i);
     return [i ? h("span", { class: "arr", "aria-hidden": "true" }, icon("chevr")) : null, chip];
   }));
-  chain.addEventListener("keydown", (e) => { const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (!d) return; e.preventDefault(); go(d); requestAnimationFrame(() => { const s = $("dock").querySelector('.chn[aria-selected="true"]'); if (s) s.focus(); }); });
+  chain.addEventListener("keydown", (e) => { const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (!d) return; e.preventDefault(); go(d); requestAnimationFrame(() => { const s = $("modal").querySelector('.chn[aria-selected="true"]'); if (s) s.focus(); }); });
   const nameEl = h("b", { class: "edn", text: p.name });
   const top = h("div", { class: "edtop" },
     h("div", { class: "sw2" }, iconButton("chevl", "Previous effect", () => go(-1), { disabled: c.plugins.length < 2 }), nameEl, iconButton("chevr", "Next effect", () => go(1), { disabled: c.plugins.length < 2 })),
@@ -1360,11 +1367,35 @@ function advancedView(c) {
   else if (p.builtin) { const ed = editorFor(p); body = ed ? ed.el : h("p", { class: "dim", text: "Loading..." }); }
   else body = h("div", { class: "vstbox" }, icon("plug"), h("div", {}, h("b", { text: p.name }), h("p", { text: "This plugin has its own window. Its settings open there." })),
     button("Open plugin window", () => jm("plugin.editor", { uid: p.uid }), { appearance: "primary", ic: "open" }));
-  return [chain, h("div", { class: "ed" + (p.bypass ? " off" : "") + (ANALOG.has(p.pluginId) ? " cream" : ""), "data-uid": p.uid }, top, body)];
+  return [chain, h("div", { class: "ed" + (p.bypass ? " off" : ""), "data-uid": p.uid }, top, body)];
+}
+// ---- the full editor: every setting of one effect, with the chain across the top to step through
+let fxEd = null, fxEdDrawing = false; // { ch, sig }: the full editor, while it's the dialog showing
+function openFxEditor(c, uid) {
+  advSel = uid || (c.plugins[0] && c.plugins[0].uid);
+  fxEd = { ch: c.id, sig: "" };
+  drawFxEditor(true);
+}
+function drawFxEditor(force) {
+  if (!fxEd) return;
+  const c = S.model.channels.find((x) => x.id === fxEd.ch);
+  if (!c || !c.plugins.length) { fxEd = null; closeModal(); return; }
+  if (!c.plugins.some((p) => p.uid === advSel)) advSel = c.plugins[0].uid;
+  for (const p of c.plugins) if (p.builtin && editors.has(p.uid)) editors.get(p.uid).update(p);
+  const sig = JSON.stringify([c.id, c.name, c.plugins.map((p) => [p.uid, p.name, p.bypass, p.error, p.latencyMs, p.mono]), advSel]);
+  if (!force && sig === fxEd.sig) return;
+  fxEd.sig = sig;
+  const keepFocus = document.activeElement && $("modal").contains(document.activeElement) && document.activeElement.classList.contains("chn");
+  fxEdDrawing = true;
+  modal(h("h2", { text: `${c.name} effects` }), ...advancedView(c));
+  fxEdDrawing = false;
+  $("modal").classList.add("fxed-win");
+  modalCleanup = () => { fxEd = null; };
+  if (keepFocus) { const n = $("modal").querySelector('.chn[aria-selected="true"]'); if (n) n.focus(); }
 }
 function fxMenu(e, c, p, i, nameEl) {
   menu(e, [
-    p.builtin ? ["sliders", "All settings", p.error ? null : () => { advSel = p.uid; setProcMode("advanced"); }]
+    p.builtin ? ["sliders", "All settings", p.error ? null : () => openFxEditor(c, p.uid)]
       : ["open", "Open plugin window", p.error ? null : () => jm("plugin.editor", { uid: p.uid })],
     ["edit", "Rename", () => inlineRename(nameEl, p.name, (v) => jm("plugin.rename", { uid: p.uid, newName: v }))],
     ["plus", "Add an effect before this one", () => openFxPicker(c, i)],
@@ -1433,73 +1464,13 @@ function removeChannel(c) {
   confirmBox(`Remove ${c.name}?`, c.kind === "apps" ? "Its apps go back to System. Its effects and levels are removed." : "Its effects and levels are removed.", "Remove", () => jm("channel.remove", { id: c.id }));
 }
 
-// ============================================================================ Home: everything at a glance
+// ============================================================================ page cards (Studio)
 let homeSig = "";
 function panelBox(title, ic, opts, ...kids) {
   const { span = 4, extra = null, cls = "" } = opts || {};
   return h("section", { class: "hp " + cls, style: { "--span": String(span) }, "aria-label": title },
     h("div", { class: "hp-h" }, icon(ic), h("b", { text: title }), h("span", { class: "grow" }), extra), h("div", { class: "hp-b" }, ...kids));
 }
-function renderHome() {
-  const st = studioUi();
-  const mic = micChannel();
-  const sig = JSON.stringify(["home", S.presets, S.model.activePreset, S.presetModified, mixList().map((m) => [m.id, m.name, m.outputs, m.icon]), S.status.monitorDevice, S.status.monitor, S.model.streamDevice, S.status.stream,
-    mic && { ...mic, monitor: 0, stream: 0, levels: 0, plugins: mic.plugins.map((p) => [p.name, p.bypass]) }, S.apps.filter((a) => a.active), S.model.channels.map((c) => [c.id, c.name, c.color]), iconsVersion, st.shape(), S.health, S.model.latency]);
-  const pg = $("page");
-  if (sig !== homeSig || boardSig !== "home") {
-    boardSig = "home"; homeSig = sig;
-    for (const k of [...faders.keys()]) if (!k.startsWith("ins:")) faders.delete(k);
-    pg.replaceChildren(h("div", { class: "home" }, ...homePanels(st, mic)));
-  }
-  st.updateLights(pg);
-  syncLevels();
-}
-function homePanels(st, mic) {
-  const out = [];
-  // My mic: level, effects chain, voice
-  if (mic) {
-    const vOn = voiceOn(mic);
-    out.push(panelBox("My mic", "mic", { span: 5, extra: button("Open in Mixer", () => { selId = mic.id; pref.set("selCh", mic.id); go("mixer"); }, { appearance: "subtle" }) },
-      h("div", { class: "hm-mic" }, h("div", { class: "hm-who" }, h("b", { text: mic.name }), h("small", { text: channelSub(mic) })), h("div", { class: "meter hm-meter" }, meterEl(mic.id + ":in", true))),
-      h("div", { class: "hm-chain" }, ...(mic.plugins.length ? mic.plugins.map((p, i) => [i ? h("span", { class: "arr", text: "›" }) : null, h("button", { class: "chipbtn sm" + (p.bypass ? " dim" : " on"), title: p.bypass ? `${p.name} (off)` : p.name,
-        onclick: () => showFx(mic, p.uid), text: p.name })]).flat().filter(Boolean) : [h("span", { class: "st-empty", text: "No effects yet" })])),
-      h("div", { class: "st-chips" },
-        button(vOn ? `Voice FX: ${voiceNames()[vOn]}` : "Voice FX: off", () => { voiceChannel = mic.id; pref.set("voiceChannel", mic.id); togglePanel({ kind: "voice" }, true); }, { ic: VOICE_ICONS[vOn] || "masks", appearance: vOn ? "primary" : "secondary" }),
-        button("Voice assistant", () => openVoice(mic.id), { ic: "wand", appearance: "subtle" }))));
-  }
-  // Mixes: every mix's output level and mute
-  out.push(panelBox("Mixes", "headphones", { span: mic ? 7 : 12, extra: mixList().length < 5 ? button("Add mix", addMixDialog, { appearance: "subtle", ic: "plus" }) : null },
-    ...mixList().map((mx) => {
-      const L = masterLv(mx.id), devs = mixDevices(mx);
-      return h("div", { class: "hm-mix" },
-        h("i", { class: "msw" }),
-        h("button", { class: "hm-mixname", title: "Open the Mixer", onclick: () => go("mixer") }, h("b", { text: mx.name }), h("small", { text: devs.map((d) => shortDevice(d.text) || d.text).join(", ") })),
-        mixBar("home:master:" + mx.id, `${mx.name} output`, "var(--signal)", L, (db) => call({ cmd: "master.level", mix: mx.id, db }), () => jm("master.mute", { mix: mx.id })));
-    })));
-  // Presets
-  out.push(panelBox("Presets", "layers", { span: 3 },
-    h("div", { class: "hm-presets" }, ...S.presets.map((p) => h("button", { class: "chipbtn wide" + (p.id === S.model.activePreset ? " on" : ""), "aria-pressed": String(p.id === S.model.activePreset), onclick: () => jm("preset.apply", { id: p.id }) },
-      h("span", { text: p.name }), p.id === S.model.activePreset ? h("small", { text: S.presetModified ? "Unsaved changes" : "On" }) : null)),
-      h("button", { class: "chipbtn wide ghost", onclick: () => askName("Save as new preset", "", "", (name) => jm("preset.save", { name }).then((r) => r.ok && toast(`Saved ${name}`))) }, icon("plus"), "Save current as..."))));
-  out.push(panelBox("OBS", "record", { span: 5, extra: button("Studio", () => go("studio"), { appearance: "subtle" }) }, st.obsPanel(false)));
-  out.push(panelBox("Lights", "bulb", { span: 4 }, st.lightsPanel()));
-  out.push(panelBox("Camera", "camera", { span: 5, extra: button("Studio", () => go("studio"), { appearance: "subtle" }) }, st.camPanel(false)));
-  // Playing now
-  const playing = S.apps.filter((a) => a.active);
-  out.push(panelBox("Playing now", "music", { span: 4, extra: button("Apps", openApps, { appearance: "subtle" }) },
-    playing.length ? h("div", { class: "st-list" }, ...playing.map((a) => { const ch = S.model.channels.find((c) => c.id === a.channel); return h("div", { class: "st-li" }, h("span", { class: "hm-app" }, appIcon(a.exe) || icon("app"), h("span", { text: a.name })), h("span", { class: "bch static", style: { "--ch": ch ? ch.color : "#5f6b82" } }, h("i"), h("span", { text: ch ? ch.name : "" }))); }))
-      : h("div", { class: "st-empty", text: "Nothing is playing" })));
-  // Sound health
-  const n = (S.health && S.health.dropouts) || 0;
-  out.push(panelBox("Sound", "wave", { span: 3 },
-    h("div", { class: "st-list" },
-      h("div", { class: "st-li" }, h("span", { text: "Dropouts" }), h("button", { class: "chipbtn sm" + (n ? " bad" : " on"), onclick: openHealth, text: n ? String(n) : "None" })),
-      h("div", { class: "st-li" }, h("span", { text: "Latency" }), h("b", { text: ["Low", "Normal", "Safe"][S.model.latency] || "Normal" })),
-      h("div", { class: "st-li" }, h("span", { text: "Format" }), h("b", { text: "48 kHz" }))),
-    button("Audio settings", () => openSettings("audio"), { appearance: "subtle", ic: "gear" })));
-  return out;
-}
-
 // ============================================================================ Studio: camera, lights, OBS
 function renderStudioPage() {
   const st = studioUi();
@@ -1508,10 +1479,10 @@ function renderStudioPage() {
   if (sig !== homeSig || boardSig !== "studio") {
     boardSig = "studio"; homeSig = sig;
     pg.replaceChildren(h("div", { class: "home studio-pg" },
-      panelBox("Camera", "camera", { span: 8, extra: button("Camera settings", () => openSettings("cams"), { appearance: "subtle", ic: "gear" }) }, st.camPanel(true)),
+      panelBox("Camera", "camera", { span: 8, extra: iconButton("gear", "Camera settings", () => openSettings("cams")) }, st.camPanel(true)),
       h("div", { class: "hp-col", style: { "--span": "4" } },
-        panelBox("Lights", "bulb", { span: 12, extra: button("Light settings", () => openSettings("lights"), { appearance: "subtle", ic: "gear" }) }, st.lightsPanel()),
-        panelBox("OBS", "record", { span: 12, extra: button("OBS settings", () => openSettings("obs"), { appearance: "subtle", ic: "gear" }) }, st.obsPanel(true)))));
+        panelBox("Lights", "bulb", { span: 12, extra: iconButton("gear", "Light settings", () => openSettings("lights")) }, st.lightsPanel()),
+        panelBox("OBS", "record", { span: 12, extra: iconButton("gear", "OBS settings", () => openSettings("obs")) }, st.obsPanel(true)))));
   }
   st.updateLights(pg);
   st.updateCams(pg);
@@ -1520,8 +1491,9 @@ function renderStudioPage() {
 // ============================================================================ dialogs
 function modal(...content) {
   closeMenu(); // a dialog never opens under a menu
+  if (!fxEdDrawing) fxEd = null; // another dialog took over from the effect editor
   const items = content.filter(Boolean);
-  $("modal").classList.remove("voice-win");
+  $("modal").className = "modal";
   // A dialog's title gets a close button beside it, like every Windows dialog.
   if (items[0] && items[0].tagName === "H2") items[0] = h("div", { class: "mtitlebar" }, items[0], iconButton("x", "Close (Esc)", closeModal));
   $("modal").replaceChildren(...items);
@@ -1530,10 +1502,8 @@ function modal(...content) {
 }
 let modalCleanup = null; // set by a dialog that holds something open (the voice assistant's recording)
 function closeModal() {
-  if (typeof ctl !== "undefined" && ctl) { ctl = null; call({ cmd: "midi.monitor", on: false }); call({ cmd: "midi.learn", on: false }); }
-  settingsOpen = false;
   if (modalCleanup) { const f = modalCleanup; modalCleanup = null; f(); }
-  $("modal").classList.remove("settings-win", "voice-win");
+  $("modal").className = "modal";
   $("modalBack").classList.add("hidden");
   $("modal").replaceChildren();
 }
@@ -1556,12 +1526,12 @@ document.addEventListener("keydown", (e) => {
   const k = e.key.toLowerCase();
   // shortcuts
   if (e.ctrlKey && !e.shiftKey && !e.altKey && k === "s") { e.preventDefault(); if (S && S.presetModified) savePreset(); return; }
-  if (e.ctrlKey && !e.shiftKey && !e.altKey && k === ",") { e.preventDefault(); if (!settingsOpen) openSettings(); return; }
+  if (e.ctrlKey && !e.shiftKey && !e.altKey && k === ",") { e.preventDefault(); if (page !== "settings") openSettings(); return; }
   if (e.ctrlKey && !e.shiftKey && !e.altKey && new RegExp(`^[1-${PAGES.length}]$`).test(e.key) && $("modalBack").classList.contains("hidden")) { e.preventDefault(); go(PAGES[Number(e.key) - 1][0]); return; }
   // browser keys that make no sense here: reload, print, find, zoom, save page, view source, history
   if (e.key === "F5" || e.key === "F7" || e.key === "F12" && !e.ctrlKey ||
       e.ctrlKey && ["r", "p", "f", "g", "u", "h", "j", "=", "+", "-", "0"].includes(k) ||
-      e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight") && !e.target.closest(".strip") && !editable(e.target) ||
+      e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight") && !editable(e.target) ||
       e.key === "BrowserBack" || e.key === "BrowserForward") e.preventDefault();
 }, true);
 // no browser menu (Back, Reload, Inspect...) on right-click; text fields keep cut/copy/paste
@@ -1713,11 +1683,15 @@ function srow(label, hint, control, { wide = false } = {}) {
     control ? h("div", { class: "sctl" }, control) : null);
 }
 const sgroup = (title, ...rows) => h("section", { class: "sgroup" }, title ? h("h4", { text: title }) : null, ...rows.filter(Boolean));
+// Settings is a page (Wave Link's are): the list of topics on the left, the topic on the right.
 function openSettings(tab) {
-  if (typeof tab === "string") settingsTab = tab;
-  settingsOpen = true;
-  $("modal").classList.add("settings-win");
-  renderSettings();
+  if (typeof tab === "string") { settingsTab = tab; pref.set("settingsTab", tab); }
+  closeModal();
+  if (page !== "settings") go("settings"); else renderSettings();
+}
+function leaveSettingsPage() {
+  settingsOpen = false;
+  if (ctl) { ctl = null; call({ cmd: "midi.monitor", on: false }); call({ cmd: "midi.learn", on: false }); }
 }
 function renderSettings() {
   if (!settingsOpen) return;
@@ -1725,17 +1699,16 @@ function renderSettings() {
   // Hardware controls listens to your devices only while its page is showing.
   if (settingsTab === "controls" && !ctl) { ctl = { log: [], learn: null, waiting: false, session: null, edit: null, hit: null }; call({ cmd: "midi.monitor", on: true }); }
   if (settingsTab !== "controls" && ctl) { ctl = null; call({ cmd: "midi.monitor", on: false }); call({ cmd: "midi.learn", on: false }); }
-  const prev = $("modal").querySelector(".spage");
+  const prev = $("page").querySelector(".spage");
   const scroll = prev && prev.dataset.tab === settingsTab ? prev.scrollTop : 0;
   const page = SETTINGS_PAGES.find((p) => p.id === settingsTab);
-  const nav = h("nav", { class: "snav", "aria-label": "Settings" }, h("div", { class: "stitle", text: "Settings" }),
+  const nav = h("nav", { class: "snav", "aria-label": "Settings topics" },
     ...SETTINGS_PAGES.map((p) => h("button", { class: "stab" + (p.id === settingsTab ? " on" : ""), "aria-current": p.id === settingsTab ? "page" : null,
       onclick: () => { settingsTab = p.id; pref.set("settingsTab", p.id); renderSettings(); } }, icon(p.ic), h("span", { text: p.name }))));
   const body = h("div", { class: "spage", "data-tab": settingsTab },
-    h("header", { class: "shead" }, h("div", {}, h("h3", { text: page.name }), null),
-      iconButton("x", "Close settings", closeModal)),
+    h("header", { class: "shead" }, h("h3", { text: page.name }), page.lead ? h("p", { class: "slead", text: page.lead }) : null),
     h("div", { class: "sbody" }, ...settingsPage(settingsTab)));
-  modal(h("div", { class: "swin" }, nav, body));
+  $("page").replaceChildren(h("div", { class: "swin" }, nav, body));
   body.scrollTop = scroll;
 }
 function settingsPage(id) {
@@ -1770,12 +1743,12 @@ function settingsPage(id) {
     const custom = h("input", { type: "color", class: "colorin", value: cur, "aria-label": "Pick any color", title: "Pick any color" });
     custom.addEventListener("input", () => applySignal(custom.value));
     custom.addEventListener("change", () => pick(custom.value));
-    const swatches = h("div", { class: "swatches", role: "radiogroup", "aria-label": "Signal color" },
+    const swatches = h("div", { class: "swatches", role: "radiogroup", "aria-label": "Accent color" },
       ...SIGNALS.map(([hex, name]) => h("button", { type: "button", class: "swatch", role: "radio", "aria-checked": String(hex === cur), "aria-label": name, title: name, style: { "--sw": hex }, onclick: () => pick(hex) })),
       h("label", { class: "swatch custom" + (SIGNALS.some(([hex]) => hex === cur) ? "" : " on"), title: "Pick any color" }, custom, icon("palette")));
     return [sgroup("Look",
-      srow("Signal color", "Means on, live and recording everywhere: mute pads, the Record button, switches.", swatches),
-      low ? msgBar("warning", "That color is hard to see on the dark panels. A brighter one works better.", button("Use the red", () => pick(SIGNALS[0][0]))) : null),
+      srow("Accent color", "Slider handles, the page you're on, switches that are on and the main button in each place.", swatches),
+      low ? msgBar("warning", "That color is hard to see on the dark panels. A brighter one works better.", button("Use the blue", () => pick(SIGNALS[0][0]))) : null),
       sgroup("Startup",
       srow("Start with Windows", "Opens in the tray when you sign in.", toggle(st.autostart, (v) => jm("autostart", { on: v }), "Start with Windows"))),
       sgroup("Apps",
@@ -1915,7 +1888,7 @@ function connectionsSection() {
   ];
 }
 function openControllers() { openSettings("controls"); }
-function closeControllers() { closeModal(); }
+function closeControllers() { go("mixer"); }
 function drawControllers() { if (ctl && settingsOpen && settingsTab === "controls") renderSettings(); }
 /** What kind of physical control a mapping listens to, for its icon. */
 function ctlKind(m) {

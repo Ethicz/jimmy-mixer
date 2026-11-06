@@ -1,4 +1,4 @@
-// Faceplate component kit: the plain building blocks every page uses (buttons, switches, dropdowns, text boxes,
+// Component kit: the plain building blocks every page uses (buttons, switches, dropdowns, text boxes,
 // message bars, segmented controls). Native elements only, styled by app.css, so they work with the keyboard and
 // Narrator the way Windows controls do. Text is only ever set with textContent, never parsed as HTML.
 import { ICON_PATHS } from "./icons.js";

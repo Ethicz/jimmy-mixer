@@ -9,7 +9,7 @@ Works with Key Light, Key Light Air, Key Light Mini and Ring Light: anything tha
 1. Open **Settings > Lights**.
 2. Switch on **Control my Key Lights**. Jimmy Mixer looks for lights on your network.
 3. Tick each light you want it to control. Unticked lights are never sent anything.
-4. Use them on the **Studio** page (or **Home**, or the **Lights** button in the top bar): on/off, brightness and warmth.
+4. Use them on the **Studio** page (or the **Lights** button, the bulb at the top right): on/off, brightness and warmth.
 
 If a light isn't found, type its address under **Add by address** (your router's device list shows it). **Flash it** blinks a light so you can tell which one is which.
 
@@ -69,7 +69,7 @@ Needs OBS 28 or later (its WebSocket server is built in).
 
 1. In OBS: **Tools > WebSocket Server Settings**. Tick **Enable WebSocket server**. Click **Show Connect Info** and copy the password.
 2. In Jimmy Mixer: **Settings > OBS**. Switch on **Control OBS** and paste the password.
-3. Status says **Connected**. The top bar now shows **Record**, **Go live**, **Virtual cam** and the scene, on every page. Stopping a recording or a stream asks first. The **Studio** page adds the sources in the current scene and OBS's audio inputs. Deck keys can now switch scenes, record, pause, stream, run the virtual camera and replay buffer, save a replay, mute an OBS source, and show or hide a source in a scene.
+3. Status says **Connected**. The top right of every page now has three icons: the dot to record, the broadcast mark to go live, and the camera for OBS's virtual camera. Stopping a recording or a stream asks first. The **Studio** page adds the sources in the current scene and OBS's audio inputs. Deck keys can now switch scenes, record, pause, stream, run the virtual camera and replay buffer, save a replay, mute an OBS source, and show or hide a source in a scene.
 
 ### Mixes straight into OBS (no virtual cable)
 
