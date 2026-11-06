@@ -34,15 +34,12 @@ Works with any webcam: OBSBOT, Elgato Facecam, Logitech, Razer, Insta360, a lapt
 
 1. Open **Settings > Cameras**.
 2. Switch on **Control my cameras**, then tick each camera you want to control. Unticked cameras are never changed.
-3. **Show preview** to see what you're changing (Windows asks once whether Jimmy Mixer may use the camera).
-4. **Picture:** brightness, contrast, saturation, sharpness, white balance, exposure, gain, backlight and focus, each with **Auto** where the camera has it. Only the settings your camera has are shown.
-5. **Pan, tilt and zoom:** on a gimbal camera like the OBSBOT Tiny series this moves the camera itself. **Home** centres it and zooms all the way out. Name and save positions to jump back to.
-6. **Looks:** save the picture settings under a name and **Apply** them any time. **Always use** puts a look back by itself whenever the camera is plugged in or Jimmy Mixer starts, because webcams often forget their settings.
-7. **Reset to the camera's defaults** puts everything back to how the camera came, automatic wherever it can be.
-
-Day to day, the **Studio** page has the preview, a pan/tilt/zoom pad, your looks and positions, AI tracking and the picture settings; **Home** has the looks and positions too.
-
-Deck keys can apply a look, go to a position, go home, zoom, pan, tilt, and switch autofocus or auto exposure on and off. Stream Deck + dials can turn any camera setting (zoom, pan, tilt, focus...).
+3. Click **Open Studio**. Everything you use day to day is on the **Studio** page:
+   - **The picture.** Click the eye to show the preview (it stays on next time). **Drag** the picture to aim a gimbal camera like the OBSBOT Tiny, **scroll** to zoom, **double-click** to centre. The zoom slider sits on the right edge. The arrow keys, + and - and Home do the same when the picture is selected.
+   - **Positions** sit on top of the picture: one click to go there. **+ Position** saves where it points now.
+   - **Looks**: one click applies one. **Save look** saves the current settings. The star puts that look back by itself whenever the camera is plugged in or Jimmy Mixer starts, because webcams often forget their settings.
+   - **Settings, grouped by what they change:** Light (exposure, brightness, backlight, gain), Color (white balance, saturation, hue), Focus, Detail (contrast, sharpness, gamma). Only the ones your camera has are shown. Each shows the camera's real value (in K, seconds or %), follows the camera while it's on screen (auto exposure and the camera's own buttons change them too), and has **Auto** where the camera can do it. Double-click a slider, or click the arrow next to its value, to put it back. **Reset all** puts everything back to how the camera came.
+4. Settings > Cameras keeps the setup: which cameras, removing looks and positions, and OBSBOT Center.
 
 ### OBSBOT extras (AI tracking, auto framing, sleep)
 
@@ -50,7 +47,7 @@ These aren't standard camera settings, so they go through OBSBOT Center's own re
 
 1. In OBSBOT Center: open its settings, find **OSC**, switch it on, and leave the port at 16284.
 2. In Jimmy Mixer: **Settings > Cameras**, pick your OBSBOT camera, and switch on **Use OBSBOT Center** (in **OBSBOT extras**). Status says **Connected**.
-3. **Tiny series:** AI tracking mode (no tracking, tracking, upper body, close-up, headless, lower body, desk, whiteboard) and tracking style (headroom, standard, motion). **Meet series:** auto framing (off, just me, group). **Both:** sleep and wake.
+3. On the Studio page, next to the picture. **Tiny series:** AI tracking mode (no tracking, tracking, upper body, close-up, headless, lower body, desk, whiteboard) and tracking style (headroom, standard, motion). **Meet series:** auto framing (off, just me, group). **Both:** sleep and wake.
 
 Deck keys can switch tracking on and off (it comes back in the last mode you picked), pick a mode or style, set auto framing, or put the camera to sleep.
 

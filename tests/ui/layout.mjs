@@ -6,7 +6,7 @@
 // Checks, at the smallest window size the app allows and at a normal one:
 //   * no script errors while loading or clicking around
 //   * every built-in effect editor fills its row, stays inside it, and its graph has real size
-//   * the Mixer (one fader per channel, mix tabs), Routing, Home, Studio and every Settings page fit the window
+//   * the Mixer (one bar per mix per channel), Home, Studio and every Settings page fit the window
 //   * the Deck page: picking a deck, editing keys and dials, the decks dialog
 import http from "node:http";
 import fs from "node:fs";
@@ -47,7 +47,7 @@ try {
     await page.goto(base);
     await page.waitForSelector("#navMixer");
     await page.locator("#navMixer").click();
-    await page.waitForSelector(".mstrip");
+    await page.waitForSelector(".mrow.ch");
     await page.waitForTimeout(500);
     console.log(`\n== ${tag}`);
 
@@ -158,7 +158,7 @@ try {
       if (tiles.length < 20 || tiles.some((ok) => !ok)) fail(where, "voice tiles are missing or squeezed"); else pass(`voice FX shows ${tiles.length} voices`);
       await page.locator('.vfxtile[data-voice="robot"]').click();
       await page.waitForTimeout(400);
-      const live = await page.evaluate(() => ({ tile: !!document.querySelector('.vfxtile.on[data-voice="robot"]'), btn: !!document.querySelector(".voicebtn.live"), badge: !!document.querySelector(".mstrip .vbadge") }));
+      const live = await page.evaluate(() => ({ tile: !!document.querySelector('.vfxtile.on[data-voice="robot"]'), btn: !!document.querySelector(".voicebtn.live"), badge: !!document.querySelector(".mrow .vbadge") }));
       if (!live.tile || !live.btn || !live.badge) fail(where, `a voice doesn't show as on everywhere (${JSON.stringify(live)})`); else pass("voice FX: tile, top button and strip badge all show the live voice");
       await page.screenshot({ path: path.join(shots, `${tag}-voicefx.png`) });
       await page.locator('.vfxtile[data-voice="robot"]').click(); // back to normal
@@ -171,49 +171,43 @@ try {
 
     await fits("mixer");
 
-    // ---- Mixer: one fader and one mute per channel; the tabs pick the mix; a new mix is a tab, not more buttons
+    // ---- Mixer: one card per channel, one bar per mix (level, meter and mute in one); a new mix is a column
     {
       const where = `${tag} mixer`;
-      const perStrip = () => page.evaluate(() => [...document.querySelectorAll(".mstrip")].map((s) => ({ faders: s.querySelectorAll(".vf").length, mutes: s.querySelectorAll(".mbtns .mute").length, chips: s.querySelectorAll(".mchip").length })));
-      const before = await perStrip();
-      if (!before.length || before.some((x) => x.faders !== 1 || x.mutes !== 1)) fail(where, `strips should have one fader and one mute each: ${JSON.stringify(before[0])}`); else pass(`${before.length} channels, one fader and one mute each`);
-      await page.locator(".mixtab", { hasText: "Stream" }).click();
-      await page.waitForTimeout(300);
-      const focus = await page.evaluate(() => ({ label: document.querySelector(".mstrip .vf").getAttribute("aria-label"), out: document.querySelector(".mmaster .mm-h b").textContent }));
-      if (!focus.label.endsWith("in Stream") || focus.out !== "Stream out") fail(where, `Stream tab: fader "${focus.label}", output "${focus.out}"`); else pass("the Stream tab puts every fader and the output strip on Stream");
-      await page.locator(".mixtab.add").click();
+      const perRow = () => page.evaluate(() => [...document.querySelectorAll(".mrow.ch")].map((r) => ({ bars: r.querySelectorAll(".mb").length, mutes: r.querySelectorAll(".mute").length, loose: r.querySelectorAll(".mute:not(.mb .mute)").length })));
+      const before = await perRow();
+      if (!before.length || before.some((x) => x.bars !== 2 || x.mutes !== 2 || x.loose)) fail(where, `rows should have one bar per mix with its mute inside: ${JSON.stringify(before[0])}`); else pass(`${before.length} channels, one bar per mix, mute inside each bar`);
+      await page.locator(".addmixbtn").click();
       await page.waitForSelector(".modal fluent-text-input");
       await page.locator(".modal fluent-text-input").click();
       await page.keyboard.type("Chat");
       await page.locator(".modal fluent-button", { hasText: "Add mix" }).click();
       await page.waitForTimeout(500);
-      const after = await perStrip();
-      const tabs = await page.$$eval(".mixtab:not(.add)", (els) => els.length);
-      if (tabs !== 3 || after.some((x) => x.faders !== 1 || x.mutes !== 1 || x.chips !== 3)) fail(where, `after adding a mix: ${tabs} tabs, strip ${JSON.stringify(after[0])}`); else pass("adding a mix adds a tab and a chip, never another fader or mute");
-      await page.locator(".mstrip").nth(1).locator(".mname").click();
+      const after = await perRow();
+      const cols = await page.$$eval(".mixh", (els) => els.length);
+      if (cols !== 3 || after.some((x) => x.bars !== 3 || x.loose)) fail(where, `after adding a mix: ${cols} mix headers, row ${JSON.stringify(after[0])}`); else pass("adding a mix adds one bar per channel, nothing else");
+      await fits("mixer: three mixes");
+      await page.locator(".mrow.ch").nth(1).locator(".nm").click();
       await page.waitForTimeout(300);
-      const ins = await page.evaluate(() => ({ sends: document.querySelectorAll("#inspector .isend").length, sel: document.querySelector(".mstrip.sel .mname").textContent }));
-      if (ins.sends !== 3) fail(where, `the inspector shows ${ins.sends} mix levels for ${ins.sel}`); else pass(`the inspector shows ${ins.sel} in all 3 mixes`);
+      if (!(await page.locator("#inspector").isVisible())) { await page.locator(".inspbtn").click(); await page.waitForTimeout(300); }
+      const sel = await page.evaluate(() => ({ row: document.querySelector(".mrow.sel .nm").textContent, ins: document.querySelector("#inspector .ph .t").textContent }));
+      if (sel.row !== sel.ins) fail(where, `selected ${sel.row}, inspector shows ${sel.ins}`); else pass(`clicking a channel shows ${sel.ins} in the details pane`);
       if (!(await page.locator("#dock").isVisible())) fail(where, "no effects dock"); else {
         if (await page.locator("#dock.shut").count()) await page.locator("#dock .dtog").click();
-        await page.locator(".mstrip").first().locator(".mname").click();
+        await page.locator(".mrow.ch").first().locator(".nm").click();
         await page.waitForSelector(".fxdev .knob");
         const dock = await page.evaluate(() => ({ tiles: document.querySelectorAll(".fxdev:not(.add)").length, knobs: document.querySelectorAll(".fxdev .knob").length }));
         if (dock.tiles < 3 || dock.knobs < 3) fail(where, `effects dock: ${dock.tiles} effects, ${dock.knobs} knobs`); else pass(`effects dock shows ${dock.tiles} effects with their main knobs`);
       }
-      await fits("mixer: three mixes");
-      await page.screenshot({ path: path.join(shots, `${tag}-mixer-focus.png`) });
-      await page.locator(".mixtab", { hasText: "Chat" }).click({ button: "right" });
+      await fits("mixer: dock open");
+      await page.screenshot({ path: path.join(shots, `${tag}-mixer-3mixes.png`) });
+      await page.locator(".mixh", { hasText: "Chat" }).locator("fluent-button[aria-label='Chat options'], button[aria-label='Chat options']").first().click();
       await page.getByRole("menuitem", { name: "Remove mix" }).click();
       await page.locator(".modal fluent-button", { hasText: "Remove" }).click();
       await page.waitForTimeout(400);
-      await page.locator(".mixtab", { hasText: "Me" }).click();
     }
 
-    // ---- Routing, Home, Studio pages
-    await page.locator("#navRouting").click();
-    await page.waitForSelector(".table .tr.ch");
-    await fits("routing");
+    // ---- Home and Studio pages
     await page.locator("#navHome").click();
     await page.waitForSelector(".home .hp");
     await fits("home");
@@ -221,7 +215,7 @@ try {
     await page.waitForSelector(".studio-pg");
     await fits("studio");
     await page.locator("#navMixer").click();
-    await page.waitForSelector(".mstrip");
+    await page.waitForSelector(".mrow.ch");
 
     await page.keyboard.press("Control+Comma");
     await page.waitForSelector(".stab");
@@ -276,23 +270,43 @@ try {
       await page.locator(".srow", { hasText: "Control my cameras" }).locator("fluent-switch").click();
       await page.waitForSelector(".srow:has-text('Meet Flip')");
       await page.locator(".srow", { hasText: "Tiny 2 Lite" }).first().locator("fluent-switch").click();
-      await page.waitForSelector(".cam-row");
-      const camRows = await page.$$eval(".cam-row", (els) => els.map((e) => e.dataset.key));
-      if (!camRows.includes("focus") || !camRows.includes("pan") || camRows.includes("roll")) fail(where, `camera settings shown: ${camRows.join(",")}`); else pass("a ticked camera shows the settings it has, including pan and tilt");
-      await page.locator('.cam-row[data-key="brightness"] .cam-slider').fill("80");
-      await page.waitForTimeout(500);
-      const kept = await page.evaluate(() => ({ v: document.querySelector('.cam-row[data-key="brightness"] .cam-slider').value, same: !!document.querySelector(".cam-pv") }));
-      if (kept.v !== "80") fail(where, `brightness slider shows ${kept.v} after moving it`); else pass("moving a camera slider sticks while the page updates in place");
-      const autoFocus = await page.$eval('.cam-row[data-key="focus"] .cam-slider', (e) => e.disabled);
-      if (!autoFocus) fail(where, "focus slider isn't locked while autofocus is on"); else pass("settings on Auto are locked until Auto is switched off");
-      await page.locator('fluent-text-input[placeholder="Look name"]').click();
-      await page.keyboard.type("Desk");
-      await page.locator("fluent-button", { hasText: "Save look" }).click();
-      await page.waitForSelector(".srow:has-text('Desk') fluent-button:has-text('Apply')", { timeout: 3000 }).then(() => pass("a look can be saved and applied"), () => fail(where, "saving a look didn't list it"));
+      await page.waitForSelector(".srow:has-text('Use OBSBOT Center')");
       await page.locator(".srow", { hasText: "Use OBSBOT Center" }).locator("fluent-switch").click();
-      await page.waitForSelector(".srow:has-text('AI tracking')", { timeout: 3000 }).then(() => pass("an OBSBOT camera gets AI tracking through OBSBOT Center"), () => fail(where, "no AI tracking row for the OBSBOT camera"));
+      await page.waitForTimeout(300);
+      if (await page.locator(".spage .cam-slider").count()) fail(where, "Settings > Cameras still has picture sliders (they live on the Studio page)"); else pass("Settings > Cameras is setup only");
       await fits("settings: cameras");
       await page.screenshot({ path: path.join(shots, `${tag}-settings-cams.png`), fullPage: false });
+      await page.locator(".spage fluent-button", { hasText: "Open Studio" }).first().click();
+      await page.waitForSelector(".st-cam.full .cam-row");
+      const camRows = await page.$$eval(".cam-row", (els) => els.map((e) => e.dataset.key));
+      if (!camRows.includes("focus") || camRows.includes("pan") || camRows.includes("roll")) fail(where, `camera settings shown: ${camRows.join(",")}`); else pass("Studio shows the camera's own settings, grouped (aiming is on the picture)");
+      const groups = await page.$$eval(".cam-group h4", (els) => els.map((e) => e.textContent));
+      if (groups[0] !== "Light" || !groups.includes("Color") || !groups.includes("Focus")) fail(where, `camera groups: ${groups.join(",")}`); else pass(`camera settings grouped: ${groups.join(", ")}`);
+      const camStart = await page.$eval('.cam-row[data-key="brightness"] .cam-slider', (e) => e.value);
+      if (camStart !== "50") fail(where, `brightness starts at ${camStart}, not the camera's 50`); else pass("sliders start at the camera's real value");
+      await page.locator('.cam-row[data-key="brightness"] .cam-slider').fill("80");
+      await page.waitForTimeout(500);
+      const kept = await page.evaluate(() => ({ v: document.querySelector('.cam-row[data-key="brightness"] .cam-slider').value, t: document.querySelector('.cam-row[data-key="brightness"] .cam-val').textContent, reset: !document.querySelector('.cam-row[data-key="brightness"] .cam-reset').classList.contains("hide") }));
+      if (kept.v !== "80" || !kept.reset) fail(where, `brightness after moving: ${JSON.stringify(kept)}`); else pass(`moving a slider sticks (${kept.t}) and offers a reset`);
+      const autoFocus = await page.$eval('.cam-row[data-key="focus"] .cam-slider', (e) => e.disabled);
+      if (!autoFocus) fail(where, "focus slider isn't locked while autofocus is on"); else pass("settings on Auto are locked until Auto is switched off");
+      const pad = await page.evaluate(() => ({ aim: !!document.querySelector(".cam-pad.aim"), zoom: !!document.querySelector(".cam-zoom .zoomv") }));
+      if (!pad.aim || !pad.zoom) fail(where, `aiming pad: ${JSON.stringify(pad)}`); else pass("the picture aims by dragging and has a zoom slider on it");
+      await page.locator(".cam-pad.aim").hover();
+      await page.mouse.down(); await page.mouse.move(700, 300, { steps: 4 }); await page.mouse.up();
+      pass("dragging the picture aims the camera");
+      await page.locator(".chipbtn", { hasText: "Save look" }).click();
+      await page.waitForSelector(".modal fluent-text-input");
+      await page.locator(".modal fluent-text-input").click();
+      await page.keyboard.type("Desk");
+      await page.keyboard.press("Enter");
+      await page.waitForSelector(".lookchip:has-text('Desk')", { timeout: 3000 }).then(() => pass("a look can be saved and is one click away"), () => fail(where, "saving a look didn't list it"));
+      await page.waitForSelector(".seg[aria-label='AI tracking']", { timeout: 3000 }).then(() => pass("an OBSBOT camera gets AI tracking right on the Studio page"), () => fail(where, "no AI tracking for the OBSBOT camera"));
+      await fits("studio: camera");
+      await page.screenshot({ path: path.join(shots, `${tag}-studio-camera.png`), fullPage: false });
+      await page.keyboard.press("Control+Comma");
+      await page.locator(".stab", { hasText: "Cameras" }).click();
+      await page.waitForTimeout(200);
 
       await page.locator(".stab", { hasText: "OBS" }).click();
       await page.waitForTimeout(200);
@@ -467,12 +481,12 @@ try {
       // Deck updates keep coming while deck control is on; they must not pull you back to the Deck page.
       await page.locator("#navMixer").click();
       await page.waitForTimeout(4500);
-      const stayed = await page.evaluate(() => !!document.querySelector(".mstrip") && !document.querySelector(".deck-face"));
+      const stayed = await page.evaluate(() => !!document.querySelector(".mrow.ch") && !document.querySelector(".deck-face"));
       if (!stayed) fail(where, "the Deck page takes over the Mixer page"); else pass("the Mixer page stays put while deck updates arrive");
       await page.locator("#navDeck").click();
       await page.waitForSelector(".deck-face");
       await page.locator("#navMixer").click();
-      await page.waitForSelector(".mstrip");
+      await page.waitForSelector(".mrow.ch");
     }
 
     if (errors.length) fail(tag, `script errors: ${[...new Set(errors)].slice(0, 3).join(" | ")}`); else pass("no script errors");

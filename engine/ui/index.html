@@ -8,28 +8,31 @@
   <title>Jimmy Mixer</title>
   <link rel="stylesheet" href="app.css">
 </head>
-<body class="studio">
+<body class="win">
   <div class="app">
-    <header class="top">
-      <div class="brand"><span class="mark" aria-hidden="true" id="mark"></span><span class="bname">Jimmy Mixer</span></div>
-      <div class="presets" id="presets"></div>
-      <div class="onair" id="onair"></div>
-      <div class="top-right" id="topRight"></div>
-    </header>
-    <div class="banner hidden" id="banner" role="status"></div>
-    <div class="body">
-      <aside class="browser hidden" id="browser" aria-label="Apps"></aside>
-      <div class="center">
-        <main class="page" id="page"></main>
-        <section class="dock hidden" id="dock" aria-label="Effects chain"></section>
-      </div>
-      <aside class="inspector hidden" id="inspector" aria-label="Inspector"></aside>
-    </div>
-    <nav class="pagebar" id="pagebar" aria-label="Pages">
-      <div class="statusbar" id="statusbar"></div>
+    <nav class="rail" aria-label="Pages">
+      <div class="mark" aria-hidden="true" id="mark"></div>
       <div class="pages" id="pages" role="tablist" aria-label="Pages"></div>
-      <div class="pb-right" id="pbRight"></div>
+      <div class="grow"></div>
+      <div id="pbRight"></div>
     </nav>
+    <div class="shell">
+      <header class="top">
+        <h1 class="ptitle" id="ptitle"></h1>
+        <div class="presets" id="presets"></div>
+        <div class="onair" id="onair"></div>
+        <div class="top-right" id="topRight"></div>
+      </header>
+      <div class="banner hidden" id="banner" role="status"></div>
+      <div class="body">
+        <div class="center">
+          <main class="page" id="page"></main>
+          <section class="dock hidden" id="dock" aria-label="Effects chain"></section>
+        </div>
+        <aside class="inspector hidden" id="inspector" aria-label="Details"></aside>
+      </div>
+      <footer class="statusbar" id="statusbar"></footer>
+    </div>
   </div>
 
   <div class="modal-back hidden" id="modalBack"><div class="modal" id="modal" role="dialog" aria-modal="true"></div></div>
