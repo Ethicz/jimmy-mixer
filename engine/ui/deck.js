@@ -298,7 +298,7 @@ export function deckPage(ui) {
   function devicesButton() {
     const on = D && D.enabled;
     const live = D ? D.devices.filter((d) => d.connected).length : 0;
-    return h("fluent-button", { appearance: "secondary", size: "small", class: "deck-devbtn", onclick: openDevices, title: "Decks" },
+    return h("button", { type: "button", class: "btn secondary deck-devbtn", onclick: openDevices, title: "Decks" },
       h("i", { class: "ddot" + (on && live ? " live" : on ? " on" : ""), slot: "start" }), on ? (live ? `${live} connected` : "Decks") : "Decks off");
   }
   function importButton() { return button("Import Stream Deck profile", openImport, { ic: "file" }); }
@@ -339,7 +339,7 @@ export function deckPage(ui) {
       const devs = D.devices || [];
       const sameModel = (d) => profiles().filter((p) => p.model === d.model).map((p) => ({ value: p.id, text: p.name }));
       const rows = devs.map((d) => h("div", { class: "ddev" + (d.on ? " on" : "") },
-        h("fluent-checkbox", { "aria-label": `Run ${d.name} with Jimmy Mixer`, checked: d.on ? "" : null, disabled: !D.enabled ? "" : null,
+        h("input", { type: "checkbox", class: "cb", "aria-label": `Run ${d.name} with Jimmy Mixer`, checked: d.on ? "" : null, disabled: !D.enabled ? "" : null,
           onchange: (e) => jm("deck.device", { key: d.key, on: e.target.checked }).then(load).then(draw) }),
         h("div", { class: "ddn" }, h("b", { text: d.name }), h("small", { class: d.connected ? "ok" : d.error ? "bad" : "", text: d.connected ? "Connected" : d.error && d.on ? d.error : d.present ? (d.on ? "Connecting" : "Plugged in") : "Not plugged in" })),
         d.on && sameModel(d).length ? dropdown(sameModel(d), d.profile, (v) => jm("deck.device", { key: d.key, profile: v }), { label: "Layout", cls: "ddl" }) : h("span"),
@@ -350,7 +350,7 @@ export function deckPage(ui) {
       modal(h("h2", { text: "Decks" }),
         h("div", { class: "row-flex spread ddmaster" }, h("b", { text: "Run my decks with Jimmy Mixer" }),
           fswitch(D.enabled, async (v) => { await jm("deck.enable", { on: v }); await load(); draw(); }, "Run my decks with Jimmy Mixer")),
-        D.enabled && D.elgatoRunning ? h("fluent-message-bar", { intent: "warning", layout: "multiline", shape: "square" }, "Elgato's Stream Deck app is open. Quit it so the two don't fight over your decks.") : null,
+        D.enabled && D.elgatoRunning ? ui.msgBar("warning", "Elgato's Stream Deck app is open. Quit it so the two don't fight over your decks.") : null,
         D.enabled ? (rows.length ? h("div", { class: "ddevs" }, ...rows) : h("div", { class: "ddnone", text: "Looking for decks..." })) : null,
         actions(button("Done", closeModal, { appearance: "primary" })));
     };

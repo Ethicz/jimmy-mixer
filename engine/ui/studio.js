@@ -22,7 +22,7 @@ export function studio(ui) {
   let camSig = ""; // the shape of the Cameras page (what's listed), so value changes update it in place
   let preview = null; // { video, stream, camId } while the preview is on
 
-  const typing = () => { const a = document.activeElement; return !!a && !!a.closest && !!a.closest(".spage") && /INPUT|TEXTAREA|FLUENT-TEXT-INPUT/.test(a.tagName); };
+  const typing = () => { const a = document.activeElement; return !!a && !!a.closest && !!a.closest(".spage") && /INPUT|TEXTAREA|SELECT/.test(a.tagName); };
   function setLights(v) {
     if (!v || !v.lights) return;
     LT = v;
@@ -116,7 +116,7 @@ export function studio(ui) {
       const l = look(row.dataset.id);
       if (!l) continue;
       row.classList.toggle("on", !!l.power);
-      const sw = row.querySelector("fluent-switch");
+      const sw = row.querySelector(".sw");
       if (sw && sw.checked !== !!l.power) sw.checked = !!l.power;
       for (const [cls, key, unit] of [["bri", "bri", "%"], ["temp", "kelvin", "K"]]) {
         const s = row.querySelector(".lt-slider." + cls);
@@ -131,7 +131,7 @@ export function studio(ui) {
     const list = ticked();
     if (!list.length) return null;
     const on = list.some((l) => l.power);
-    return h("fluent-button", { appearance: "subtle", size: "small", class: "ltbtn" + (on ? " on" : ""), title: "Lights", onclick: openLights }, icon("bulb", "start"), "Lights");
+    return h("button", { type: "button", class: "pill ltbtn" + (on ? " on" : ""), "aria-pressed": String(on), title: on ? "Lights are on. Click for brightness and warmth." : "Lights are off. Click to switch them on.", onclick: openLights }, icon("bulb"), h("span", { class: "lbt", text: "Lights" }));
   }
 
   // ---------------------------------------------------------------------------------------- Settings > OBS
@@ -275,7 +275,7 @@ export function studio(ui) {
   function syncCamRows(page, c) {
     for (const row of page.querySelectorAll(".cam-row")) {
       const x = c.ctrls.find((y) => y.key === row.dataset.key);
-      const el = row.querySelector(".cam-slider"), val = row.querySelector(".cam-val"), au = row.querySelector("fluent-switch.cam-auto");
+      const el = row.querySelector(".cam-slider"), val = row.querySelector(".cam-val"), au = row.querySelector(".sw.cam-auto");
       if (!x || !el) continue;
       if (!el.dataset.drag && document.activeElement !== el) { el.value = String(x.value); val.textContent = camText(x, x.value); }
       el.disabled = !!x.isAuto;
@@ -381,7 +381,7 @@ export function studio(ui) {
       const l = look(row.dataset.id);
       if (!l) continue;
       row.classList.toggle("on", !!l.power);
-      const sw = row.querySelector("fluent-switch");
+      const sw = row.querySelector(".sw");
       if (sw && sw.checked !== !!l.power) sw.checked = !!l.power;
       for (const [cls, key, unit] of [["bri", "bri", "%"], ["temp", "kelvin", "K"]]) {
         const sl = row.querySelector(".lt-slider." + cls);
@@ -425,7 +425,7 @@ export function studio(ui) {
       if (final || now - lastSend > 60) { lastSend = now; call({ cmd: "cams.set", id: c.id, key, value: x.value, auto: false }); }
     };
     pad.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0 || e.target.closest("button, input, fluent-button")) return;
+      if (e.button !== 0 || e.target.closest("button, input, select")) return;
       pad.setPointerCapture(e.pointerId);
       start = { x: e.clientX, y: e.clientY, pan: pan && pan.value, tilt: tilt && tilt.value, w: pad.clientWidth, hh: pad.clientHeight };
       pad.classList.add("drag");

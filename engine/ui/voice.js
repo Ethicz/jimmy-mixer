@@ -180,7 +180,7 @@ export function voiceAssistant(ui) {
   }
   function drawFailed() {
     show(h("h2", { text: "Voice assistant" }),
-      h("fluent-message-bar", { intent: "warning", layout: "multiline", shape: "square" }, st.error),
+      ui.msgBar("warning", st.error),
       h("p", { class: "lead va-after", text: "Nothing was changed on your channel." }),
       ui.actions(button("Close", ui.closeModal, { appearance: "secondary" }), button("Record again", () => { st.step = "setup"; drawSetup(); }, { appearance: "primary", ic: "record" })));
   }
@@ -223,7 +223,7 @@ export function voiceAssistant(ui) {
     res = { playBefore, playAfter, stopBtn, bar, ptime, busy, applyBtn };
     show(h("h2", { text: "Voice assistant" }),
       h("div", { class: "va-top" }, vibePicker(() => { drawResults(); reanalyze(); }), h("div", { class: "va-topmic" }, h("span", { class: "k", text: "Mic" }), micPicker(() => reanalyze()))),
-      ...advice.map((a) => h("fluent-message-bar", { class: "va-advice", intent: a.code === "clipping" ? "error" : "warning", layout: "multiline", shape: "square" }, a.text)),
+      ...advice.map((a) => ui.msgBar(a.code === "clipping" ? "error" : "warning", a.text)),
       h("div", { class: "va-res" },
         h("section", { class: "va-col" }, h("h4", { text: "What it heard" }), facts, graph),
         h("section", { class: "va-col" }, h("h4", { text: `Suggested for ${VIBES.find((v) => v.id === st.vibe).name}` }), chain, busy)),
