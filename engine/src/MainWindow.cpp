@@ -67,8 +67,19 @@ static void loadIconPack() {
 }
 
 MainWindow::MainWindow(Engine& e)
-    : juce::DocumentWindow(juce::String("Jimmy Mixer  -  ") + JM_BUILD_LABEL, juce::Colour(0xff0f0f13), juce::DocumentWindow::allButtons), engine(e) {
+    : juce::DocumentWindow(juce::String("Jimmy Mixer  -  ") + JM_BUILD_LABEL, juce::Colour(0xff202020), juce::DocumentWindow::allButtons), engine(e) {
     loadIconPack(); // before the engine starts: deck settings that use pack icons are checked against it
+    setUsingNativeTitleBar(true);
+    setResizable(true, false);
+    setResizeLimits(960, 620, 10000, 10000);
+    centreWithSize(1360, 860);
+    engine.emit = [this](const juce::String& ev, const juce::var& data) {
+        if (browser && isVisible()) browser->emitEventIfBrowserIsVisible(ev, data);
+    };
+}
+
+void MainWindow::makeBrowser() {
+    if (browser) return;
     // Each build gets its own WebView2 profile, so an update never shows the previous build's cached page.
     const juce::String build = juce::String(__DATE__ "-" __TIME__).retainCharacters("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-");
     const juce::File webDir = engine.dataDir().getChildFile("webview-" + build);
@@ -81,9 +92,8 @@ MainWindow::MainWindow(Engine& e)
                                                 .withUserDataFolder(webDir)
                                                 .withStatusBarDisabled()
                                                 .withBuiltInErrorPageDisabled()
-                                                .withBackgroundColour(juce::Colour(0xff0f0f13)))
+                                                .withBackgroundColour(juce::Colour(0xff202020)))
                     .withNativeIntegrationEnabled()
-                    .withKeepPageLoadedWhenBrowserIsHidden()
                     .withResourceProvider([](const juce::String& url) { return resource(url); })
                     .withNativeFunction("jm", [this](const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion done) {
                         juce::var req = args.isEmpty() ? juce::var() : args[0];
@@ -91,19 +101,12 @@ MainWindow::MainWindow(Engine& e)
                         done(engine.command(req, Engine::Origin::Ui));
                     });
     browser = std::make_unique<MixerBrowser>(opts);
-    setUsingNativeTitleBar(true);
     setContentNonOwned(browser.get(), false);
-    setResizable(true, false);
-    setResizeLimits(960, 620, 10000, 10000);
-    centreWithSize(1360, 860);
-
-    engine.emit = [this](const juce::String& ev, const juce::var& data) {
-        if (browser && isVisible()) browser->emitEventIfBrowserIsVisible(ev, data);
-    };
     browser->goToURL(juce::WebBrowserComponent::getResourceProviderRoot());
 }
 
 MainWindow::~MainWindow() {
+    stopTimer();
     engine.emit = nullptr;
     clearContentComponent();
     browser.reset();
@@ -112,13 +115,25 @@ MainWindow::~MainWindow() {
 void MainWindow::closeButtonPressed() {
     engine.setMetersWanted(false);
     setVisible(false);
+    startTimer(30 * 1000);
+}
+
+void MainWindow::timerCallback() {
+    stopTimer();
+    if (isVisible() || !browser) return;
+    engine.setMetersWanted(false);
+    clearContentComponent();
+    browser.reset(); // WebView2's processes exit with it
 }
 
 void MainWindow::showAndFocus() {
+    stopTimer();
+    const bool fresh = !browser;
+    makeBrowser();
     setVisible(true);
     setMinimised(false);
     toFront(true);
-    if (browser) browser->emitEventIfBrowserIsVisible("state", engine.view());
+    if (!fresh && browser) browser->emitEventIfBrowserIsVisible("state", engine.view()); // a new page asks for it when it loads
 }
 
 TrayIcon::TrayIcon(std::function<void()> open) : onOpen(std::move(open)) {

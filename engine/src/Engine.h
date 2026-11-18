@@ -200,7 +200,8 @@ private:
     std::unique_ptr<win::DuoHid> duoHid; // RODECaster faders and mutes over USB (read-only)
     std::unique_ptr<OscIn> oscIn;        // OSC (off unless turned on)
     std::unique_ptr<SerialIn> serialIn;  // serial boards (only the ports picked)
-    std::unique_ptr<Gamepads> pads;      // game controllers, joysticks, button boxes
+    std::unique_ptr<Gamepads> pads;      // game controllers, joysticks, button boxes (only while something uses them)
+    ControlSink controlSink;             // where OSC, serial and game controllers deliver their controls
     void applyControlSettings();
     std::vector<SerialPortInfo> serialList; // refreshed with the MIDI scan (every few seconds)
     bool duoConnected = false;

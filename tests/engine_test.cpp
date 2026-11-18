@@ -62,6 +62,34 @@ static float typicalPeak(std::atomic<float>& p, int ms) {
     return v.empty() ? 0.0f : v[v.size() / 2];
 }
 
+// ---- memory: how much each built-in effect costs once it's running (Linux: resident pages of this process)
+#include <unistd.h>
+namespace memcheck {
+static double rssMB() {
+    long pages = 0, res = 0;
+    if (FILE* f = std::fopen("/proc/self/statm", "r")) { if (std::fscanf(f, "%ld %ld", &pages, &res) != 2) res = 0; std::fclose(f); }
+    return double(res) * double(sysconf(_SC_PAGESIZE)) / (1024.0 * 1024.0);
+}
+static void report() {
+    std::vector<std::unique_ptr<jm::fx::BuiltinProcessor>> keep;
+    juce::AudioBuffer<float> buf(2, 240);
+    juce::MidiBuffer midi;
+    const double base = rssMB();
+    std::printf("baseline %.1f MB\n", base);
+    for (auto& e : jm::fx::effects()) {
+        const double before = rssMB();
+        auto p = jm::fx::create(juce::String(e.id));
+        if (!p) continue;
+        p->setPlayConfigDetails(2, 2, 48000, 240);
+        p->prepareToPlay(48000, 240);
+        for (int i = 0; i < 200; ++i) { buf.clear(); p->processBlock(buf, midi); }
+        std::printf("%-26s %7.2f MB\n", e.id.c_str(), rssMB() - before);
+        keep.push_back(std::move(p));
+    }
+    std::printf("all %d together: %.1f MB\n", int(keep.size()), rssMB() - base);
+}
+} // namespace memcheck
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     juce::ScopedJuceInitialiser_GUI gui;
@@ -72,6 +100,7 @@ int main(int argc, char** argv) {
         mm->runDispatchLoop();
         return 0;
     }
+    if (argc >= 2 && juce::String(argv[1]) == "--mem") { memcheck::report(); return 0; }
 
     dspcheck::runAll(failures);
     voicecheck::runAll(failures);

@@ -38,6 +38,15 @@ Uninstall: `powershell -File "%LOCALAPPDATA%\Programs\JimmyMixer\Install-JimmyMi
 - Every input from the window, the pipe, the network and the settings files is validated (names, ids, addresses, ranges, sizes).
 - Builds come from GitHub Actions with pinned dependencies (JUCE, RNNoise and OBS's headers by commit, actions by commit, SDL by release hash, npm packages by lockfile) and SHA-256 checksums for every file.
 
+## Memory
+
+Jimmy Mixer aims to stay under 500 MB in Task Manager. Settings, About shows what it is using right now, part by part, and a note pops up (at most once an hour) if it goes over.
+
+- The window (WebView2) only exists while it's open. Closed to the tray, it shuts down after 30 seconds and comes back when you open it.
+- Each channel with effects gets its own small helper process. Built-in effects take a few MB. Plugins (VST3) use what their makers built them to use, and can push the total over on their own: About names them.
+- MIDI inputs and game controllers are only opened while a mapping uses them or the Hardware controls page is listening.
+- Decks, lights, cameras, OBS, OSC and serial do nothing until switched on.
+
 ## Build
 
 UI: `engine/ui` is plain HTML/CSS/JS with no framework. `kit.js` holds the controls every page uses (buttons, switches, dropdowns, message bars), all native elements. `icons.js`, `iconpack.js` and the Archivo font files (`archivo.woff2`, `archivo2.woff2`) are generated from Tabler Icons (MIT) and Archivo (SIL OFL 1.1) by `cd ui-src && npm ci && npm run build`; the generated files are committed so the app build needs no Node. `tests/ui/layout.mjs` checks every page at common window sizes, runs axe-core (WCAG 2.2 AA) and clicks through the main jobs.

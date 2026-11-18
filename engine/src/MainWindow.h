@@ -10,7 +10,10 @@ namespace jm {
 
 class MixerBrowser;
 
-class MainWindow : public juce::DocumentWindow {
+// The page (WebView2: a browser process, a GPU process, a renderer and helpers, a few hundred MB together) only
+// exists while the window is open. Closed to the tray, it's shut down after 30 seconds, and opening the window
+// starts it again in about a second. Started at login with --hidden, it isn't started at all until it's opened.
+class MainWindow : public juce::DocumentWindow, private juce::Timer {
 public:
     explicit MainWindow(Engine& e);
     ~MainWindow() override;
@@ -18,6 +21,8 @@ public:
     void showAndFocus();
 
 private:
+    void makeBrowser();
+    void timerCallback() override; // closed long enough: let the page go
     Engine& engine;
     std::unique_ptr<MixerBrowser> browser;
 };

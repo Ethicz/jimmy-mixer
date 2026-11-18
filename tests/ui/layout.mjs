@@ -553,6 +553,13 @@ try {
       await fits("settings low contrast color");
       await page.locator(".swatch:not(.custom)").first().click();
       await page.waitForTimeout(200);
+      // About shows memory use against the 500 MB budget, biggest part first.
+      await page.locator(".stab", { hasText: "About" }).click();
+      await page.waitForSelector(".membar", { timeout: 3000 }).catch(() => {});
+      const mem = await page.evaluate(() => ({ bar: !!document.querySelector(".membar[role=meter]"), title: [...document.querySelectorAll(".spage .srow")].map((r) => r.textContent).find((t) => /MB of 500 MB/.test(t)) || "", rows: [...document.querySelectorAll(".memmb")].map((e) => parseFloat(e.textContent)) }));
+      if (!mem.bar || !mem.title || mem.rows.length < 3 || mem.rows.some((v, i) => i && v > mem.rows[i - 1])) fail(where, `memory section: ${JSON.stringify(mem)}`); else pass(`About shows memory use: ${mem.rows.length} parts, biggest first`);
+      await fits("settings about memory");
+      await page.screenshot({ path: path.join(shots, `${tag}-settings-about.png`) });
       await go(page, "mixer");
     }
 

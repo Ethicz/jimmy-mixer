@@ -1,6 +1,7 @@
 #include "Engine.h"
 #include "win/Cable.h"
 #include "win/SysInput.h"
+#include "win/ProcMem.h"
 #include "BuildInfo.h"
 
 #if JUCE_WINDOWS
@@ -108,13 +109,13 @@ void Engine::start() {
         if (midiIn.queue.size() < 1024) midiIn.queue.push_back({juce::String(dev), kind, 1, node, value});
     });
     duoHid->poll();
-    auto controlSink = [this](const juce::String& dev, int type, int number, const juce::String& address, int value) {
+    controlSink = [this](const juce::String& dev, int type, int number, const juce::String& address, int value) {
         std::lock_guard<std::mutex> l(midiIn.lock); // OSC and serial call this from their own threads
         if (midiIn.queue.size() < 1024) midiIn.queue.push_back({dev, type, 1, number, value, address});
     };
     oscIn = std::make_unique<OscIn>(controlSink);
     serialIn = std::make_unique<SerialIn>(controlSink);
-    pads = std::make_unique<Gamepads>(controlSink);
+    // Game controllers start when a mapping uses one or the Hardware controls page listens (see the tick).
     applyControlSettings();
     deck::Host dh;
     dh.run = [this](const juce::var& r) { return command(r, Origin::Deck); };
@@ -817,7 +818,13 @@ void Engine::timerCallback() {
         emit("meters", var(m));
     }
     emitFxMeters();
-    if (pads) pads->poll();
+    { // game controllers (SDL): only while a joystick mapping exists or the controls page is listening
+        bool want = midiMonitor || midiLearn;
+        for (auto& mm : model.midiMaps) want = want || mm.type == 4 || mm.type == 5;
+        if (want && !pads) { pads = std::make_unique<Gamepads>(controlSink); stateQueued = true; }
+        else if (!want && pads) { pads.reset(); stateQueued = true; }
+        if (pads) pads->poll();
+    }
     handleMidi();
     if (probe) {
         std::vector<float> pk;
@@ -1361,8 +1368,8 @@ juce::var Engine::command(const juce::var& r, Origin origin) {
         probeUntil = nowMs() + 60000;
         return ok();
     }
-    if (cmd == "midi.learn") { flag(r, "on", midiLearn); return ok(); }
-    if (cmd == "midi.monitor") { flag(r, "on", midiMonitor); return ok(); }
+    if (cmd == "midi.learn") { flag(r, "on", midiLearn); lastMidiScan = 0; return ok(); }   // open controllers now
+    if (cmd == "midi.monitor") { flag(r, "on", midiMonitor); lastMidiScan = 0; return ok(); }
     if (cmd == "controls.set") { // OSC and serial: off until picked here
         double d;
         bool b;
@@ -1520,6 +1527,48 @@ juce::var Engine::command(const juce::var& r, Origin origin) {
         const var res = cmdPlugin("fx.set", var(q));
         if (!bool(res["ok"])) return res;
         return reply(juce::String(vs[size_t(idx)].first));
+    }
+    if (cmd == "app.memory") { // Settings, About: what Jimmy Mixer and its helper processes use, part by part
+        const auto procs = win::processTree();
+        std::map<uint32_t, juce::String> hostOf; // effects host pid -> channel id
+        for (auto& [id, box] : fx) if (box.chain && !box.chain->crashed()) if (const uint32_t pid = box.chain->hostPid()) hostOf[pid] = id;
+        double total = 0, window = 0, other = 0;
+        int windowProcs = 0;
+        juce::Array<var> parts;
+        auto part = [&](const juce::String& kind, const juce::String& label, double mb, const juce::String& detail) {
+            juce::DynamicObject::Ptr o = new juce::DynamicObject();
+            o->setProperty("kind", kind);
+            o->setProperty("label", label);
+            o->setProperty("mb", std::round(mb * 10.0) / 10.0);
+            if (detail.isNotEmpty()) o->setProperty("detail", detail);
+            parts.add(var(o.get()));
+        };
+        for (size_t i = 0; i < procs.size(); ++i) {
+            const auto& p = procs[i];
+            total += p.mb;
+            if (i == 0) { part("engine", "The mixer itself", p.mb, ""); continue; }
+            if (auto h = hostOf.find(p.pid); h != hostOf.end()) {
+                const ChannelModel* c = nullptr;
+                for (auto& x : model.channels) if (x.id == h->second) c = &x;
+                juce::StringArray vst;
+                int builtins = 0;
+                if (c) for (auto& pl : c->plugins) { if (fx::isBuiltin(pl.pluginId)) ++builtins; else vst.addIfNotAlreadyThere(pl.name); }
+                juce::String detail = String(builtins) + " built-in effect" + (builtins == 1 ? "" : "s");
+                if (!vst.isEmpty()) detail << ", plugins: " << vst.joinIntoString(", ");
+                part("fx", "Effects on " + (c ? c->name : h->second), p.mb, detail);
+                continue;
+            }
+            if (p.exe.contains("webview")) { window += p.mb; ++windowProcs; continue; }
+            other += p.mb;
+        }
+        if (windowProcs) part("window", "The window", window, String(windowProcs) + " WebView2 processes. Closed to the tray, they shut down after 30 seconds.");
+        if (other > 0.05) part("other", "Other helpers", other, "Plugin scans and the like, while they run");
+        juce::DynamicObject::Ptr r = new juce::DynamicObject();
+        r->setProperty("ok", true);
+        r->setProperty("total", std::round(total * 10.0) / 10.0);
+        r->setProperty("budget", 500);
+        r->setProperty("parts", parts);
+        return var(r.get());
     }
     if (cmd == "health.clear") { // the dropout monitor's "Clear" button
         health.events.clear();
@@ -1999,10 +2048,24 @@ void Engine::scanMidi() { // open every MIDI input (cheap, read-only); picks up 
         midiNames = names;
         stateQueued = true;
     }
+    // MIDI inputs are only opened while something uses them: a MIDI mapping, or the Hardware controls page
+    // listening. Otherwise they stay closed (no reader threads, and other apps can have them).
+    bool want = midiMonitor || midiLearn;
+    for (auto& mm : model.midiMaps) want = want || mm.type <= 1;
+    if (!want) {
+        if (!midiInputs.empty()) {
+            for (auto& in : midiInputs) in->stop();
+            midiInputs.clear();
+            midiOpenIds.clear();
+            stateQueued = true;
+        }
+        if (!midiBusy.isEmpty()) { midiBusy.clear(); stateQueued = true; }
+    }
     // Retry anything that didn't open last time: on Windows only one app can have a MIDI input open, so it
     // opens as soon as the other app lets go.
     juce::StringArray busy;
     for (auto& d : devs) {
+        if (!want) break;
         if (midiOpenIds.contains(d.identifier)) continue;
         if (auto in = juce::MidiInput::openDevice(d.identifier, &midiIn)) {
             in->start();

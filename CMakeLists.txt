@@ -117,6 +117,7 @@ target_sources(JimmyMixer PRIVATE
   engine/src/ControlInputs.cpp
   engine/src/win/Serial.cpp
   engine/src/win/PipeServer.cpp
+  engine/src/win/ProcMem.cpp
   ${JM_DECK_SOURCES})
 if(WIN32)
   target_sources(JimmyMixer PRIVATE engine/src/win/WinAudio.cpp)
@@ -176,7 +177,7 @@ if(NOT WIN32 AND JM_TESTS)
   juce_generate_juce_header(EngineTest)
   target_sources(EngineTest PRIVATE tests/engine_test.cpp engine/src/Model.cpp engine/src/AudioCore.cpp
     engine/src/PluginHost.cpp engine/src/Sandbox.cpp engine/src/fx/Builtins.cpp engine/src/fx/Voice.cpp engine/src/fx/Vocal.cpp engine/src/ipc/Shm.cpp engine/src/Engine.cpp
-    engine/src/win/WinAudioStub.cpp engine/src/win/PipeServer.cpp engine/src/win/Cable.cpp engine/src/win/DuoHid.cpp engine/src/ControlInputs.cpp ${JM_DECK_SOURCES})
+    engine/src/win/WinAudioStub.cpp engine/src/win/PipeServer.cpp engine/src/win/ProcMem.cpp engine/src/win/Cable.cpp engine/src/win/DuoHid.cpp engine/src/ControlInputs.cpp ${JM_DECK_SOURCES})
   target_include_directories(EngineTest PRIVATE engine/src)
   target_compile_definitions(EngineTest PRIVATE "JM_SOURCE_DIR=\"${CMAKE_SOURCE_DIR}\"")
   if(JM_WITH_RNNOISE)

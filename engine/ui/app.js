@@ -1146,6 +1146,8 @@ function renderDock() {
   if (!c.plugins.some((p) => p.uid === advSel)) advSel = c.plugins[0] ? c.plugins[0].uid : null;
   // Built-in editors update in place; their settings stay out of the signature so a drag isn't interrupted.
   for (const p of c.plugins) if (p.builtin && editors.has(p.uid)) editors.get(p.uid).update(p);
+  const live = new Set(S.model.channels.flatMap((x) => x.plugins.map((p) => p.uid)));
+  for (const uid of [...editors.keys()]) if (!live.has(uid)) editors.delete(uid); // removed effects don't keep their editors
   const dev = (S.devices[c.kind === "input" ? "capture" : "render"] || []).map((d) => [d.id, d.name, d.channels]);
   const sig = JSON.stringify([c.id, c.name, c.color, c.icon, c.kind, c.device, c.status, c.inputs, c.channels, c.invert, c.apps, c.sources, c.sourcesLive, c.fxLate, links.has(c.id),
     c.plugins.map((p) => [p.uid, p.name, p.bypass, p.error, p.pluginId, p.latencyMs, p.mono]), c.fxCrashed, c.fxCulprit, paneTab, chainClip, (S.builtins || []).length, dev,
@@ -1774,10 +1776,45 @@ function settingsPage(id) {
       srow("Add a folder", "Only add folders you trust. Each new plugin is checked in a separate process before it's used.", h("div", { class: "row-flex" }, folderIn, button("Add", addFolder, { ic: "plus" })), { wide: true }))];
   }
   // about
+  if (!memView || Date.now() - memView.at > 4000) refreshMemory();
   return [sgroup("",
     h("div", { class: "sabout" }, h("div", { class: "logo" }, icon("bars")), h("div", {}, h("div", { class: "sname", text: "Jimmy Mixer" }), h("div", { class: "shint", text: S.version || "" }))),
-    srow("Open-source parts", "JUCE, RNNoise, SDL, Tabler Icons, the Archivo typeface and VB-CABLE. Their licences are in THIRD-PARTY-NOTICES.txt in the install folder.", null))];
+    srow("Open-source parts", "JUCE, RNNoise, SDL, Tabler Icons, the Archivo typeface and VB-CABLE. Their licences are in THIRD-PARTY-NOTICES.txt in the install folder.", null)),
+    memoryGroup()];
 }
+// ---- memory: what Jimmy Mixer uses, part by part, against its 500 MB budget
+let memView = null; // { at, total, budget, parts }
+async function refreshMemory() {
+  if (memView && memView.loading) return;
+  memView = { ...(memView || {}), loading: true, at: Date.now() };
+  const r = await call({ cmd: "app.memory" });
+  memView = r && r.ok ? { at: Date.now(), total: r.total, budget: r.budget, parts: r.parts || [] } : { at: Date.now(), error: true };
+  if (page === "settings" && settingsTab === "about") { settingsSig = ""; renderSettings(); }
+}
+function memoryGroup() {
+  const m = memView;
+  if (!m || (m.loading && !m.parts)) return sgroup("Memory", srow("Checking...", "", null));
+  if (m.error) return sgroup("Memory", srow("Couldn't read memory use", "", button("Check again", refreshMemory)));
+  const over = m.total > m.budget;
+  const bar = h("div", { class: "membar" + (over ? " over" : ""), role: "meter", "aria-label": "Memory used", "aria-valuemin": "0", "aria-valuemax": String(m.budget), "aria-valuenow": String(Math.round(m.total)) },
+    h("i", { style: { width: Math.min(100, (m.total / m.budget) * 100).toFixed(1) + "%" } }));
+  const sorted = [...m.parts].sort((a, b) => b.mb - a.mb);
+  return sgroup("Memory",
+    srow(`${Math.round(m.total)} MB of ${m.budget} MB`, over ? "Over budget. The biggest part is at the top of the list: plugins (VST3) use what their makers built them to use." : "What Task Manager shows for Jimmy Mixer, every part added up.",
+      h("div", { class: "row-flex" }, bar, iconButton("refresh", "Check again", refreshMemory))),
+    ...sorted.map((p) => srow(p.label, p.detail || "", h("span", { class: "memmb", text: `${p.mb < 10 ? p.mb.toFixed(1) : Math.round(p.mb)} MB` }))));
+}
+// While the window is open, look once a minute; past the budget, say so once an hour with what's biggest.
+let memWarned = 0;
+setInterval(async () => {
+  if (document.hidden || !S) return;
+  if (page === "settings" && settingsTab === "about") return refreshMemory();
+  const r = await call({ cmd: "app.memory" });
+  if (!r || !r.ok || r.total <= r.budget || Date.now() - memWarned < 3600e3) return;
+  memWarned = Date.now();
+  const big = [...(r.parts || [])].sort((a, b) => b.mb - a.mb)[0];
+  toast(`Jimmy Mixer is using ${Math.round(r.total)} MB${big ? `, most of it ${big.label.toLowerCase()} (${Math.round(big.mb)} MB)` : ""}.`, false, { label: "Details", run: () => openSettings("about") });
+}, 60e3);
 /** VB-CABLE's playback side, if it's installed. */
 function cableInput() { return (S.devices.render || []).find((d) => /cable input/i.test(d.name) && /vb-audio/i.test(d.name)); }
 /** An output nobody is likely listening to: Steam Streaming Speakers, unused digital or HDMI/DisplayPort audio. */
@@ -2562,6 +2599,10 @@ const mock = (() => {
         }
         case "midi.unmap": model.midiMaps.splice(r.index, 1); break;
         case "meters": return { ok: true };
+        case "app.memory": return { ok: true, total: 188.4, budget: 500, parts: [
+          { kind: "engine", label: "The mixer itself", mb: 41.2 },
+          { kind: "window", label: "The window", mb: 118.6, detail: "5 WebView2 processes. Closed to the tray, they shut down after 30 seconds." },
+          { kind: "fx", label: "Effects on Mic", mb: 28.6, detail: "6 built-in effects" }] };
         case "channel.level": for (const m of mix === "both" || mix === "all" ? model.mixes.map((x) => x.id) : [mix]) lvOf(c, m).db = r.db; st.presetModified = true; break;
         case "channel.mute": { const ms = mix === "both" || mix === "all" ? model.mixes.map((x) => x.id) : [mix]; const target = r.mute ?? !ms.every((m) => lvOf(c, m).mute); for (const m of ms) lvOf(c, m).mute = target; break; }
         case "master.level": masterOf(mix).db = r.db; break;
