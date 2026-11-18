@@ -1800,21 +1800,12 @@ function memoryGroup() {
     h("i", { style: { width: Math.min(100, (m.total / m.budget) * 100).toFixed(1) + "%" } }));
   const sorted = [...m.parts].sort((a, b) => b.mb - a.mb);
   return sgroup("Memory",
-    srow(`${Math.round(m.total)} MB of ${m.budget} MB`, over ? "Over budget. The biggest part is at the top of the list: plugins (VST3) use what their makers built them to use." : "What Task Manager shows for Jimmy Mixer, every part added up.",
+    srow(`${Math.round(m.total)} MB`, `What Task Manager shows for Jimmy Mixer, every part added up. It aims for about ${m.budget} MB.` + (over ? " Plugins (VST3) use what their makers built them to use." : ""),
       h("div", { class: "row-flex" }, bar, iconButton("refresh", "Check again", refreshMemory))),
     ...sorted.map((p) => srow(p.label, p.detail || "", h("span", { class: "memmb", text: `${p.mb < 10 ? p.mb.toFixed(1) : Math.round(p.mb)} MB` }))));
 }
-// While the window is open, look once a minute; past the budget, say so once an hour with what's biggest.
-let memWarned = 0;
-setInterval(async () => {
-  if (document.hidden || !S) return;
-  if (page === "settings" && settingsTab === "about") return refreshMemory();
-  const r = await call({ cmd: "app.memory" });
-  if (!r || !r.ok || r.total <= r.budget || Date.now() - memWarned < 3600e3) return;
-  memWarned = Date.now();
-  const big = [...(r.parts || [])].sort((a, b) => b.mb - a.mb)[0];
-  toast(`Jimmy Mixer is using ${Math.round(r.total)} MB${big ? `, most of it ${big.label.toLowerCase()} (${Math.round(big.mb)} MB)` : ""}.`, false, { label: "Details", run: () => openSettings("about") });
-}, 60e3);
+// While About is showing, keep its numbers fresh.
+setInterval(() => { if (!document.hidden && S && page === "settings" && settingsTab === "about") refreshMemory(); }, 60e3);
 /** VB-CABLE's playback side, if it's installed. */
 function cableInput() { return (S.devices.render || []).find((d) => /cable input/i.test(d.name) && /vb-audio/i.test(d.name)); }
 /** An output nobody is likely listening to: Steam Streaming Speakers, unused digital or HDMI/DisplayPort audio. */

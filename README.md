@@ -40,7 +40,7 @@ Uninstall: `powershell -File "%LOCALAPPDATA%\Programs\JimmyMixer\Install-JimmyMi
 
 ## Memory
 
-Jimmy Mixer aims to stay under 500 MB in Task Manager. Settings, About shows what it is using right now, part by part, and a note pops up (at most once an hour) if it goes over.
+Jimmy Mixer aims for about 500 MB in Task Manager. Settings, About shows what it is using right now, part by part.
 
 - The window (WebView2) only exists while it's open. Closed to the tray, it shuts down after 30 seconds and comes back when you open it.
 - Each channel with effects gets its own small helper process. Built-in effects take a few MB. Plugins (VST3) use what their makers built them to use, and can push the total over on their own: About names them.
