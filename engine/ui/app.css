@@ -583,7 +583,16 @@ body.nav-narrow .pages .navgroup:not(:first-child) { display: block; height: 1px
 .psearch .tin { width: 100%; }
 .pbody .psec { padding: 10px 0 2px; }
 .app-row { display: grid; grid-template-columns: 30px minmax(0, 1fr) 128px; align-items: center; gap: 10px; padding: 8px 10px; border-radius: var(--r); background: var(--panel); cursor: grab; }
-.app-row.idle { opacity: .7; }
+.app-row.idle b { color: var(--text-2); }
+.app-row.else { grid-template-columns: 30px minmax(0, 1fr) auto; cursor: default; }
+.app-row .apic, .addapp-row .apic { display: grid; place-items: center; width: 26px; height: 26px; color: var(--text-2); }
+.phint { color: var(--text-3); font-size: 12px; line-height: 1.4; padding: 0 0 6px; }
+.mhint { margin: 0; color: var(--text-2); line-height: 1.45; }
+.addapp-list { display: flex; flex-direction: column; gap: 4px; min-height: 120px; max-height: min(46vh, 380px); overflow-y: auto; }
+.addapp-row { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 8px 10px; border-radius: var(--r); background: var(--layer); }
+.addapp-row img.aico.big { width: 26px; height: 26px; border-radius: 6px; }
+.addapp-row .app-nm b, .addapp-row .app-nm small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.apfoot { justify-content: space-between; }
 .app-row img.aico.big, .apic img.aico.big { width: 26px; height: 26px; border-radius: 6px; }
 .app-row .st { width: 10px; height: 10px; border-radius: 50%; background: var(--text-3); justify-self: center; }
 .app-row .st.on { background: var(--level); }

@@ -88,9 +88,10 @@ String cleanName(const String& s) {
 
 String cleanExe(const String& s) {
     const String e = s.trim().toLowerCase();
-    if (e.length() < 5 || e.length() > 64 || !e.endsWith(".exe")) return {};
+    if (e.length() < 5 || e.length() > 100 || !e.endsWith(".exe")) return {};
+    // Any file name Windows allows (games use all sorts: apostrophes, &, brackets), but never a path.
     for (auto c : e)
-        if (!(juce::CharacterFunctions::isLetterOrDigit(c) || String(" ._()-+").containsChar(c))) return {};
+        if (c < 32 || String("\\/:*?\"<>|").containsChar(c)) return {};
     return e;
 }
 

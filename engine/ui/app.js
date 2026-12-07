@@ -887,7 +887,8 @@ function drawAppsPop() {
       h("div", { class: "aptitle" }, h("b", { text: c.name }), h("small", { text: c.kind === "system" ? "Apps without a channel of their own" : `${playing.filter((a) => a.active).length} playing, ${playing.length + idle.length} in all` })),
       iconButton("x", "Close", closeAppsPop)),
     h("div", { class: "aplist" }, ...list),
-    h("div", { class: "apfoot" }, button("Manage apps", () => { closeAppsPop(); openApps(); }, { appearance: "subtle", ic: "apps" })));
+    h("div", { class: "apfoot" }, c.kind === "apps" ? button("Add an app", () => { closeAppsPop(); openAddApp(c.id); }, { appearance: "subtle", ic: "plus" }) : null,
+      button("Manage apps", () => { closeAppsPop(); openApps(); }, { appearance: "subtle", ic: "apps" })));
   placeAppsPop();
 }
 function placeAppsPop() {
@@ -1064,7 +1065,7 @@ function renderVoicePanel(box, asPage) {
 // ---- apps ------------------------------------------------------------------------------------
 function renderAppsPanel(box) {
   const targets = S.model.channels.filter((c) => c.kind === "apps" || c.kind === "system");
-  const sig = JSON.stringify(["apps", S.apps, targets.map((c) => [c.id, c.name, c.apps, c.color]), appFilter, S.model.sink]);
+  const sig = JSON.stringify(["apps", S.apps, S.elsewhere, targets.map((c) => [c.id, c.name, c.apps, c.color]), appFilter, S.model.sink, iconsVersion]);
   if (sig === panelSig) return;
   panelSig = sig;
   const q = appFilter.trim().toLowerCase();
@@ -1086,11 +1087,59 @@ function renderAppsPanel(box) {
   const body = h("div", { class: "pbody" }, h("div", { class: "psearch" }, search), h("div", { class: "psec", text: `Playing (${playing.length})` }));
   if (!playing.length) body.append(h("div", { class: "pempty", text: q ? "No matches" : `No apps are playing on ${deviceName("render", S.model.sink) || "the apps device"}.` }));
   for (const a of playing) body.append(row(a.exe, a.name, a.active, a.channel, true));
+  // Apps playing on another device: Jimmy Mixer can't hear them until they play into its device.
+  const other = (S.elsewhere || []).filter((a) => match(a.name, a.exe));
+  if (other.length) {
+    body.append(h("div", { class: "psec", text: `On another device (${other.length})` }),
+      h("div", { class: "phint", text: `These play straight to a device, so Jimmy Mixer can't hear them. Send one through and it shows up above. A game may need a restart after.` }));
+    for (const a of other) body.append(h("div", { class: "app-row else" },
+      appIcon(a.exe, "aico big") || h("span", { class: "apic" }, icon("app")),
+      h("div", { class: "app-nm" }, h("b", { text: a.name }), h("small", { text: `Plays on ${deviceName("render", a.device) || "another device"}` })),
+      button("Send through", async () => {
+        const r = await jm("app.route", { pid: a.pid });
+        if (r.ok) toast(r.moved ? `${a.name} now plays through Jimmy Mixer. If it goes quiet, restart it.` : `Windows didn't let Jimmy Mixer move ${a.name}. In the window that opened, set its output to ${deviceName("render", S.model.sink) || "the apps device"}.`);
+      }, { appearance: "subtle", title: `Play ${a.name} into ${deviceName("render", S.model.sink) || "the apps device"} so Jimmy Mixer can mix it` })));
+  }
   if (assigned.length) {
     body.append(h("div", { class: "psec", text: `Not running (${assigned.length})` }));
     for (const [exe, ch] of assigned) body.append(row(exe, exe.replace(/\.exe$/, ""), false, ch, false));
   }
-  keepFocus(box, () => box.replaceChildren(h("div", { class: "ph" }, h("span", { class: "t", text: "Apps" }), h("span", { class: "grow" }), iconButton("x", "Close", closePanel)), body));
+  keepFocus(box, () => box.replaceChildren(h("div", { class: "ph" }, h("span", { class: "t", text: "Apps" }), h("span", { class: "grow" }),
+    button("Add an app", () => openAddApp(), { ic: "plus", appearance: "subtle" }), iconButton("x", "Close", closePanel)), body));
+}
+
+// "Add an app": put any program on a channel, running or not. It joins the channel the moment it plays.
+async function openAddApp(channelId) {
+  const targets = S.model.channels.filter((c) => c.kind === "apps");
+  if (!targets.length) return toast("Make an apps channel first (Create channel).", true);
+  let ch = targets.some((c) => c.id === channelId) ? channelId : targets[0].id;
+  let q = "";
+  const list = h("div", { class: "addapp-list", role: "list" }, h("div", { class: "pempty", text: "Looking for programs..." }));
+  let running = [];
+  const draw = () => {
+    const shown = running.filter((a) => !q || (a.name + " " + a.exe).toLowerCase().includes(q));
+    list.replaceChildren(...(shown.length ? shown.map((a) => {
+      const on = S.model.channels.find((c) => c.id === a.channel);
+      return h("div", { class: "addapp-row", role: "listitem" },
+        a.icon ? h("img", { class: "aico big", src: a.icon, alt: "" }) : (appIcon(a.exe, "aico big") || h("span", { class: "apic" }, icon("app"))),
+        h("div", { class: "app-nm" }, h("b", { text: a.name || a.exe }), h("small", { text: on && on.kind === "apps" ? `${a.exe}, on ${on.name}` : a.exe })),
+        button(a.channel === ch ? "Added" : "Add", async () => {
+          const r = await jm("app.assign", { exe: a.exe, channel: ch });
+          if (r.ok) { a.channel = ch; draw(); toast(`${a.name || a.exe} goes on ${S.model.channels.find((c) => c.id === ch).name} whenever it plays.`); }
+        }, { appearance: a.channel === ch ? "subtle" : "primary", disabled: a.channel === ch }));
+    }) : [h("div", { class: "pempty", text: q ? "No matches. Use Browse to pick its .exe." : "No programs with a window are open. Use Browse to pick one." })]));
+  };
+  const pick = dropdown(targets.map((c) => ({ value: c.id, text: c.name })), ch, (v) => { ch = v; draw(); }, { label: "Channel", cls: "addapp-dd" });
+  const search = textInput({ value: "", placeholder: "Search programs", label: "Search programs", oninput: (v) => { q = v.trim().toLowerCase(); draw(); } });
+  modal(h("h2", { text: "Add an app" }),
+    h("p", { class: "mhint", text: "Pick a program that's open, or browse for any .exe. It goes on the channel whenever it plays, even if it isn't playing yet." }),
+    field("Channel", "", pick), search, list,
+    actions(button("Browse...", () => { jm("app.browse", { channel: ch }); closeModal(); }, { ic: "folder" }), h("span", { class: "grow" }), button("Done", closeModal, { appearance: "primary" })));
+  $("modal").classList.add("addapp-win");
+  setTimeout(() => search.focus && search.focus(), 50);
+  const r = await call({ cmd: "app.running" });
+  running = (r && r.ok && r.apps) || [];
+  draw();
 }
 
 // ---- effects ---------------------------------------------------------------------------------
@@ -2500,6 +2549,7 @@ const mock = (() => {
     health: demoHealth,
     apps: [{ exe: "spotify.exe", name: "Spotify", channel: "music", active: true }, { exe: "applemusic.exe", name: "Apple Music", channel: "music", active: false }, { exe: "discord.exe", name: "Discord", channel: "chat", active: true }, { exe: "brave.exe", name: "Brave", channel: "browser", active: true }, { exe: "obs64.exe", name: "OBS", channel: "system", active: false }, { exe: "rodecaster app.exe", name: "RØDECaster App", channel: "system", active: true }],
     newApps: [{ exe: "valorant-win64-shipping.exe", name: "VALORANT", suggest: "game" }],
+    elsewhere: [{ pid: 5252, exe: "lis-win64-shipping.exe", name: "Life is Strange", device: ren[0].id, channel: "system", active: true }],
     presets: [{ id: "p-1", name: "Streaming" }, { id: "p-2", name: "Therapy" }, { id: "p-3", name: "Rap Vocals" }], presetModified: true,
     plugins: [{ id: "a", name: "RNNoise", vendor: "werman", category: "Fx|Restoration" }, { id: "b", name: "TDR Nova", vendor: "Tokyo Dawn Labs", category: "Fx|EQ" }, { id: "c", name: "ReaComp", vendor: "Cockos", category: "Fx|Dynamics" }, { id: "d", name: "Valhalla Supermassive", vendor: "Valhalla DSP", category: "Fx|Reverb" }, { id: "e", name: "TDR Kotelnikov", vendor: "Tokyo Dawn Labs", category: "Fx|Dynamics" }],
     midiDevices: ["RODECaster Duo MIDI function", "RODECaster Duo (USB)", "Xbox Controller"], controls: { osc: "Off", pads: true, serial: [{ port: "COM5", name: "Arduino Uno (COM5)" }, { port: "COM3", name: "USB Serial Device (COM3)" }] }, scanning: false, scanProgress: "", status: { monitor: "ok", monitorDevice: ren[0].id, stream: "ok", sink: "ok", perApp: true, autostart: true }, version: "preview",
@@ -2604,6 +2654,9 @@ const mock = (() => {
         case "output.add": { for (const x of model.mixes) x.outputs = x.outputs.filter((o) => o !== r.id); model.mixes.find((y) => y.id === r.mix).outputs.push(r.id); break; }
         case "output.remove": { const x = model.mixes.find((y) => y.id === r.mix); x.outputs = x.outputs.filter((o) => o !== r.id); break; }
         case "monitor.switch": { if (!model.monitorAlt) return { ok: false, error: "Pick a second Me device first." }; const a = model.monitorDevice; model.monitorDevice = model.monitorAlt; model.monitorAlt = a; st.status.monitorDevice = model.monitorDevice; break; }
+        case "app.running": return { ok: true, apps: [{ exe: "lis-win64-shipping.exe", name: "Life is Strange", channel: "system" }, { exe: "obs64.exe", name: "OBS 30.2.3 - Profile: Stream", channel: "system" }, { exe: "spotify.exe", name: "Spotify Premium", channel: "music" }, { exe: "code.exe", name: "app.js - jimmy-mixer - Visual Studio Code", channel: "system" }] };
+        case "app.browse": return { ok: true };
+        case "app.route": { const a = st.elsewhere.find((x) => x.pid === r.pid); if (!a) return { ok: false, error: "That app isn't playing on another device anymore." }; st.elsewhere = st.elsewhere.filter((x) => x !== a); st.apps.push({ exe: a.exe, name: a.name, channel: a.channel, active: true }); emit("state", st); return { ok: true, moved: true }; }
         case "app.dismiss": st.newApps = st.newApps.filter((x) => x.exe !== r.exe); break;
         case "app.assign": { st.newApps = st.newApps.filter((x) => x.exe !== r.exe); const a = st.apps.find((x) => x.exe === r.exe); if (a) a.channel = r.channel; for (const x of model.channels) x.apps = x.apps.filter((e) => e !== r.exe); const t = find(r.channel); if (t.kind === "apps") t.apps.push(r.exe); break; }
         case "plugin.bypass": { const [cc, i] = findFx(r.uid); if (cc) cc.plugins[i].bypass = r.bypass ?? !cc.plugins[i].bypass; break; }

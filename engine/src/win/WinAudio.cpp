@@ -17,16 +17,23 @@
 #include <mmdeviceapi.h>
 #include <mmreg.h>
 #include <tlhelp32.h>
+#include <roapi.h>       // sendAppToDevice: Windows' per-app output device
+#include <winstring.h>
+#include <inspectable.h>
 
 #include <algorithm>
 #include <cstdio>
 #include <cwctype>
 #include <iterator>
+#include <set>
+#include <unordered_map>
 
 #if defined(_MSC_VER)
  #pragma comment(lib, "ole32.lib")
  #pragma comment(lib, "avrt.lib")
  #pragma comment(lib, "uuid.lib")
+ #pragma comment(lib, "user32.lib")
+ #pragma comment(lib, "runtimeobject.lib")
 #endif
 
 // ---- Process-loopback declarations (only in newer Windows SDKs) -------------------------------
@@ -407,6 +414,105 @@ std::vector<std::pair<uint32_t, uint32_t>> processParents() {
     return out;
 }
 
+std::vector<ProcessRow> processTable() {
+    std::vector<ProcessRow> out;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return out;
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof pe;
+    for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe))
+        out.push_back({pe.th32ProcessID, pe.th32ParentProcessID, lower(pe.szExeFile)});
+    CloseHandle(snap);
+    return out;
+}
+
+std::vector<RunningApp> listWindowApps() {
+    struct Ctx {
+        std::vector<RunningApp> out;
+        std::set<std::wstring> seen;
+        std::unordered_map<uint32_t, std::wstring> names;
+        DWORD self = 0;
+    } ctx;
+    ctx.self = GetCurrentProcessId();
+    for (auto& r : processTable()) ctx.names[r.pid] = r.exe;
+    EnumWindows(
+        [](HWND w, LPARAM lp) -> BOOL {
+            auto& c = *reinterpret_cast<Ctx*>(lp);
+            if (c.out.size() >= 200) return FALSE;
+            if (!IsWindowVisible(w) || GetWindow(w, GW_OWNER) || (GetWindowLongW(w, GWL_EXSTYLE) & WS_EX_TOOLWINDOW)) return TRUE;
+            wchar_t title[200];
+            const int n = GetWindowTextW(w, title, int(std::size(title)));
+            if (n <= 0) return TRUE;
+            DWORD pid = 0;
+            GetWindowThreadProcessId(w, &pid);
+            if (!pid || pid == c.self) return TRUE;
+            RunningApp a;
+            a.pid = pid;
+            a.path = exePathForPid(pid);
+            if (a.path.rfind(L"c:\\windows\\", 0) == 0) return TRUE; // Explorer, Settings and the like
+            const size_t slash = a.path.find_last_of(L"\\/");
+            a.exe = a.path.empty() ? c.names[pid] : (slash == std::wstring::npos ? a.path : a.path.substr(slash + 1));
+            if (a.exe.empty() || !c.seen.insert(a.exe).second) return TRUE;
+            a.title.assign(title, size_t(n));
+            c.out.push_back(std::move(a));
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&ctx));
+    std::sort(ctx.out.begin(), ctx.out.end(), [](const RunningApp& a, const RunningApp& b) { return a.exe < b.exe; });
+    return ctx.out;
+}
+
+// IAudioPolicyConfigFactory: undocumented, the interface Windows' own Volume mixer uses for an app's
+// "Output device". Only SetPersistedDefaultAudioEndpoint is called; the other slots keep the vtable layout.
+// Windows 10 21H2 and later use the first IID, earlier builds the second; the layout is the same.
+struct IAudioPolicyConfigFactory : public IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE add_CtxVolumeChange() = 0;
+    virtual HRESULT STDMETHODCALLTYPE remove_CtxVolumeChanged() = 0;
+    virtual HRESULT STDMETHODCALLTYPE add_RingerVibrateStateChanged() = 0;
+    virtual HRESULT STDMETHODCALLTYPE remove_RingerVibrateStateChange() = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetVolumeGroupGainForId() = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetVolumeGroupGainForId() = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetActiveVolumeGroupForEndpointId() = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetVolumeGroupsForEndpoint() = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetCurrentVolumeContext() = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetVolumeGroupMuteForId() = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetVolumeGroupMuteForId() = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetRingerVibrateState() = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetRingerVibrateState() = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetPreferredChatApplication() = 0;
+    virtual HRESULT STDMETHODCALLTYPE ResetPreferredChatApplication() = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetPreferredChatApplication() = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetCurrentChatApplications() = 0;
+    virtual HRESULT STDMETHODCALLTYPE add_ChatContextChanged() = 0;
+    virtual HRESULT STDMETHODCALLTYPE remove_ChatContextChanged() = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetPersistedDefaultAudioEndpoint(UINT processId, EDataFlow flow, ERole role, HSTRING deviceId) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetPersistedDefaultAudioEndpoint(UINT processId, EDataFlow flow, ERole role, HSTRING* deviceId) = 0;
+    virtual HRESULT STDMETHODCALLTYPE ClearAllPersistedApplicationDefaultEndpoints() = 0;
+};
+
+bool sendAppToDevice(uint32_t pid, const std::wstring& renderId) {
+    if (!pid || renderId.empty() || renderId.size() > 200) return false;
+    static const wchar_t kClass[] = L"Windows.Media.Internal.AudioPolicyConfig";
+    static const GUID kIids[] = {{0xab3d4648, 0xe242, 0x459f, {0xb0, 0x2f, 0x54, 0x1c, 0x70, 0x30, 0x63, 0x24}},
+                                 {0x2a59116d, 0x6c4f, 0x45e0, {0xa7, 0x4f, 0x70, 0x7e, 0x3f, 0xef, 0x92, 0x58}}};
+    HSTRING cls = nullptr;
+    if (FAILED(WindowsCreateString(kClass, UINT32(std::size(kClass) - 1), &cls))) return false;
+    IAudioPolicyConfigFactory* f = nullptr;
+    for (auto& iid : kIids)
+        if (SUCCEEDED(RoGetActivationFactory(cls, iid, reinterpret_cast<void**>(&f))) && f) break;
+    WindowsDeleteString(cls);
+    if (!f) return false;
+    // The factory wants the device's interface path, not the plain endpoint id.
+    const std::wstring path = L"\\\\?\\SWD#MMDEVAPI#" + renderId + L"#{e6327cad-dcec-4949-ae8a-991e976a79d2}";
+    HSTRING dev = nullptr;
+    bool ok = SUCCEEDED(WindowsCreateString(path.c_str(), UINT32(path.size()), &dev));
+    if (ok)
+        for (ERole r : {eConsole, eMultimedia}) ok = SUCCEEDED(f->SetPersistedDefaultAudioEndpoint(UINT(pid), eRender, r, dev)) && ok;
+    if (dev) WindowsDeleteString(dev);
+    f->Release();
+    return ok;
+}
+
 std::vector<AudioSession> listSessions(const std::wstring& renderId) {
     std::vector<AudioSession> out;
     Com<IMMDevice> dev;
@@ -418,6 +524,13 @@ std::vector<AudioSession> listSessions(const std::wstring& renderId) {
     int n = 0;
     en->GetCount(&n);
     const DWORD self = GetCurrentProcessId();
+    std::unordered_map<uint32_t, std::wstring> names; // filled once, only if a process can't be opened
+    auto nameFromSnapshot = [&](uint32_t pid) {
+        if (names.empty())
+            for (auto& r : processTable()) names[r.pid] = r.exe;
+        auto it = names.find(pid);
+        return it == names.end() ? std::wstring() : it->second;
+    };
     for (int i = 0; i < n; ++i) {
         Com<IAudioSessionControl> c;
         if (FAILED(en->GetSession(i, c.put()))) continue;
@@ -435,12 +548,13 @@ std::vector<AudioSession> listSessions(const std::wstring& renderId) {
         s.path = exePathForPid(pid);
         const size_t slash = s.path.find_last_of(L"\\/");
         s.exe = slash == std::wstring::npos ? s.path : s.path.substr(slash + 1);
+        if (s.exe.empty()) s.exe = nameFromSnapshot(pid); // elevated or protected (some games): Windows still gives its name
         LPWSTR name = nullptr;
         if (SUCCEEDED(c2->GetDisplayName(&name)) && name) {
             if (name[0] != L'@') s.display = name; // "@%SystemRoot%..." resource strings aren't friendly
             CoTaskMemFree(name);
         }
-        if (s.exe.empty()) continue; // process we can't inspect (elevated or gone)
+        if (s.exe.empty()) continue; // gone
         out.push_back(std::move(s));
     }
     return out;

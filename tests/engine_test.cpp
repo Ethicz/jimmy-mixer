@@ -365,6 +365,36 @@ int main(int argc, char** argv) {
         CHECK(e.view()["newApps"].size() == 0, "an app you've routed once isn't asked about again, even back on System");
         cmd(obj({{"cmd", "app.assign"}, {"exe", "game.exe"}, {"channel", "chat"}}));
 
+        std::puts("apps on other devices, and adding any app");
+        {
+            pump(3200); // other devices are looked at every few seconds
+            const var v = e.view();
+            const auto* el = v["elsewhere"].getArray();
+            bool lis = false;
+            if (el)
+                for (auto& x : *el) lis = lis || (x["exe"] == "lis-win64-shipping.exe" && x["device"].toString().isNotEmpty() && int(x["pid"]) == 5252);
+            CHECK(lis, "a game playing straight to the headphones is listed under 'somewhere else'");
+            bool notCaptured = true;
+            for (auto& x : *v["apps"].getArray()) notCaptured = notCaptured && x["exe"] != "lis-win64-shipping.exe";
+            CHECK(notCaptured, "...but not captured (that would play it twice)");
+            CHECK(!bool(cmd(obj({{"cmd", "app.route"}, {"pid", 99999}}))["ok"]), "route refuses an app that isn't on another device");
+            CHECK(!bool(cmd(obj({{"cmd", "app.route"}, {"pid", 5252}}), jm::Engine::Origin::Pipe)["ok"]), "the pipe can't move apps between devices");
+            auto rt = cmd(obj({{"cmd", "app.route"}, {"pid", 5252}}));
+            CHECK(bool(rt["ok"]) && bool(rt["moved"]), "send it through Jimmy Mixer");
+            auto run = cmd(obj({{"cmd", "app.running"}}));
+            bool found = false;
+            if (auto* ra = run["apps"].getArray())
+                for (auto& x : *ra) found = found || (x["exe"] == "lis-win64-shipping.exe" && x["name"] == "Life is Strange");
+            CHECK(found, "Add an app lists programs with a window, with their window title");
+            CHECK(!bool(cmd(obj({{"cmd", "app.running"}}), jm::Engine::Origin::Pipe)["ok"]), "the pipe can't list running programs");
+            CHECK(bool(cmd(obj({{"cmd", "app.assign"}, {"exe", "Life Is Strange - Before the Storm (2).exe"}, {"channel", "game"}}))["ok"]), "any real program name can be added, even with spaces and brackets");
+            CHECK(bool(cmd(obj({{"cmd", "app.assign"}, {"exe", "Tom Clancy's The Division 2.exe"}, {"channel", "game"}}))["ok"]), "...and apostrophes");
+            CHECK(!bool(cmd(obj({{"cmd", "app.assign"}, {"exe", "c:\\games\\x.exe"}, {"channel", "game"}}))["ok"]), "...but never a path");
+            CHECK(!bool(cmd(obj({{"cmd", "app.browse"}, {"channel", "system"}}))["ok"]), "browse needs an apps channel");
+            cmd(obj({{"cmd", "app.assign"}, {"exe", "tom clancy's the division 2.exe"}, {"channel", "system"}}));
+            cmd(obj({{"cmd", "app.assign"}, {"exe", "life is strange - before the storm (2).exe"}, {"channel", "system"}}));
+        }
+
         std::puts("channel drawer controls");
         CHECK(!bool(cmd(obj({{"cmd", "channel.update"}, {"id", "music"}, {"channels", "surround"}}))["ok"]), "unknown channel mode refused");
         CHECK(bool(cmd(obj({{"cmd", "channel.update"}, {"id", "mic"}, {"channels", "left"}, {"invert", true}}))["ok"]), "set mic to left-only + phase invert");

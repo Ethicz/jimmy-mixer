@@ -583,21 +583,29 @@ void Engine::openOutputs() {
 
 void Engine::pollSessions() {
     std::vector<AppInfo> next;
+    const uint32_t now = juce::Time::getMillisecondCounter();
+    const bool scanOthers = now - lastElsewhere >= 3000; // other devices: every few seconds is plenty
     if (model.sink.isNotEmpty()) {
         const auto sessions = win::listSessions(w(model.sink));
-        std::unordered_map<uint32_t, uint32_t> parent;
-        for (auto& [p, pp] : win::processParents()) parent[p] = pp;
+        std::unordered_map<uint32_t, std::pair<uint32_t, String>> proc; // pid -> parent, exe
+        for (auto& r : win::processTable()) proc[r.pid] = {r.parent, s(r.exe)};
         std::set<uint32_t> pids;
         for (auto& ss : sessions) pids.insert(ss.pid);
         for (auto& ss : sessions) {
             // Skip a session whose parent process also has one: capturing the parent's tree already includes it.
             bool covered = false;
             uint32_t p = ss.pid;
+            juce::StringArray launchers;
             for (int depth = 0; depth < 8 && !covered; ++depth) {
-                auto it = parent.find(p);
-                if (it == parent.end() || it->second == 0 || it->second == p) break;
-                p = it->second;
+                auto it = proc.find(p);
+                if (it == proc.end() || it->second.first == 0 || it->second.first == p) break;
+                p = it->second.first;
                 covered = pids.count(p) > 0;
+                auto up = proc.find(p);
+                if (depth < 3 && up != proc.end()) { // a game's launcher (Steam, a game's own launcher), not Windows itself
+                    const String e = cleanExe(up->second.second);
+                    if (e.isNotEmpty() && e != "explorer.exe" && e != "services.exe" && e != "svchost.exe" && e != "wininit.exe") launchers.add(e);
+                }
             }
             if (covered) continue;
             AppInfo a;
@@ -607,10 +615,37 @@ void Engine::pollSessions() {
             a.display = cleanName(s(ss.display));
             a.path = s(ss.path).substring(0, 1024);
             a.active = ss.active;
-            a.channel = model.channelForApp(a.exe);
+            a.launchers = launchers;
+            a.channel = channelFor(a);
             next.push_back(std::move(a));
         }
         std::sort(next.begin(), next.end(), [](const AppInfo& x, const AppInfo& y) { return x.exe < y.exe; });
+    }
+    if (scanOthers) {
+        // Apps playing on another device (a game that picked your headphones itself, or started before Jimmy
+        // Mixer): we can't hear them, so they're listed with a way to send them through.
+        lastElsewhere = now;
+        std::vector<AppInfo> other;
+        std::set<String> seen;
+        for (auto& a : next) seen.insert(a.exe);
+        for (auto& d : win::listDevices(false)) {
+            if (s(d.id) == model.sink) continue;
+            for (auto& ss : win::listSessions(d.id)) {
+                AppInfo a;
+                a.pid = ss.pid;
+                a.exe = cleanExe(s(ss.exe));
+                if (a.exe.isEmpty() || !seen.insert(a.exe).second || other.size() >= 40) continue;
+                a.display = cleanName(s(ss.display));
+                a.active = ss.active;
+                a.device = s(d.id);
+                a.channel = model.channelForApp(a.exe);
+                other.push_back(std::move(a));
+            }
+        }
+        std::sort(other.begin(), other.end(), [](const AppInfo& x, const AppInfo& y) { return x.active != y.active ? x.active : x.exe < y.exe; });
+        auto osig = [](const std::vector<AppInfo>& v) { String o; for (auto& a : v) o << String(a.pid) << a.device << (a.active ? "*" : "") << ";"; return o; };
+        if (osig(other) != osig(elsewhere)) stateQueued = true;
+        elsewhere = std::move(other);
     }
     auto sig = [](const std::vector<AppInfo>& v, bool withActive) {
         String out;
@@ -963,7 +998,8 @@ bool Engine::importProfile(const juce::var& v, String& error) {
     presets = std::move(nextPresets);
     fx.clear(); // fresh effects hosts, loaded with the profile's settings
     quarantine.clear();
-    for (auto& a : apps) a.channel = model.channelForApp(a.exe);
+    for (auto& a : apps) a.channel = channelFor(a);
+    for (auto& a : elsewhere) a.channel = model.channelForApp(a.exe);
     if (outputsChanged) openOutputs();
     savePresets();
     changed(true);
@@ -1109,6 +1145,18 @@ juce::var Engine::view() {
         appArr.add(var(x));
     }
     o->setProperty("apps", appArr);
+    juce::Array<var> elseArr;
+    for (auto& a : elsewhere) {
+        auto* x = new juce::DynamicObject();
+        x->setProperty("pid", int(a.pid));
+        x->setProperty("exe", a.exe);
+        x->setProperty("name", a.display.isNotEmpty() ? a.display : a.exe.upToLastOccurrenceOf(".exe", false, true));
+        x->setProperty("device", a.device);
+        x->setProperty("channel", a.channel);
+        x->setProperty("active", a.active);
+        elseArr.add(var(x));
+    }
+    o->setProperty("elsewhere", elseArr);
 
     // Apps we haven't asked about yet (running, on System, never routed or dismissed).
     juce::Array<var> newApps;
@@ -1641,7 +1689,8 @@ juce::var Engine::command(const juce::var& r, Origin origin) {
         if (it == model.channels.end()) return fail("No such channel");
         if (it->kind == Kind::System) return fail("The System channel catches every other app, so it can't be removed.");
         model.channels.erase(it);
-        for (auto& a : apps) a.channel = model.channelForApp(a.exe);
+        for (auto& a : apps) a.channel = channelFor(a);
+        for (auto& a : elsewhere) a.channel = model.channelForApp(a.exe);
         changed(true);
         return ok();
     }
@@ -1685,6 +1734,53 @@ juce::var Engine::command(const juce::var& r, Origin origin) {
         return ok();
     }
     if (cmd == "app.assign") return cmdAppAssign(cleanExe(r["exe"].toString()), r["channel"].toString());
+    if (cmd == "app.running") { // "Add an app": programs with a window open right now
+        juce::Array<var> arr;
+        for (auto& ra : win::listWindowApps()) {
+            const String exe = cleanExe(s(ra.exe));
+            if (exe.isEmpty()) continue;
+            auto* x = new juce::DynamicObject();
+            x->setProperty("exe", exe);
+            x->setProperty("name", cleanName(s(ra.title)).substring(0, 80));
+            x->setProperty("channel", model.channelForApp(exe));
+            if (!ra.path.empty() && !appIcons.count(exe) && appIcons.size() < 256) {
+                appIcons[exe] = iconDataUri(s(ra.path));
+                ++iconsVersion;
+                stateQueued = true;
+            }
+            arr.add(var(x));
+        }
+        auto* o = new juce::DynamicObject();
+        o->setProperty("ok", true);
+        o->setProperty("apps", arr);
+        return var(o);
+    }
+    if (cmd == "app.browse") { // "Add an app" > Browse: pick any program's .exe; it goes on the channel when it plays
+        const String channel = r["channel"].toString();
+        const ChannelModel* t = model.find(channel);
+        if (!t || t->kind != Kind::Apps) return fail("Pick an apps channel first.");
+        exeChooser = std::make_unique<juce::FileChooser>("Pick a program to add to " + t->name, juce::File::getSpecialLocation(juce::File::globalApplicationsDirectory), "*.exe");
+        exeChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this, channel](const juce::FileChooser& fc) {
+            const String exe = cleanExe(fc.getResult().getFileName());
+            if (exe.isEmpty()) return;
+            cmdAppAssign(exe, channel);
+            stateQueued = true;
+        });
+        return ok();
+    }
+    if (cmd == "app.route") { // send an app that plays on another device through Jimmy Mixer
+        const uint32_t pid = uint32_t(int(r["pid"]));
+        const auto it = std::find_if(elsewhere.begin(), elsewhere.end(), [&](const AppInfo& a) { return a.pid == pid; });
+        if (it == elsewhere.end()) return fail("That app isn't playing on another device anymore.");
+        if (model.sink.isEmpty()) return fail("Pick the device apps play into first (Settings, Audio).");
+        const bool moved = win::sendAppToDevice(pid, w(model.sink));
+        if (!moved) juce::URL("ms-settings:apps-volume").launchInDefaultBrowser(); // Windows' own per-app device page
+        lastElsewhere = 0; // look again right away
+        auto* o = new juce::DynamicObject();
+        o->setProperty("ok", true);
+        o->setProperty("moved", moved);
+        return var(o);
+    }
     if (cmd == "app.cycle") return cmdAppCycle(cleanExe(r["exe"].toString()));
     if (cmd.startsWith("plugin.") || cmd.startsWith("chain.") || cmd == "fx.set") return cmdPlugin(cmd, r);
     if (cmd.startsWith("preset.")) return cmdPreset(cmd, r);
@@ -2341,6 +2437,19 @@ void Engine::rememberApp(const String& exe) {
 }
 
 /** Best guess for where a newly seen app belongs: an apps channel whose icon or name matches its kind. */
+String Engine::channelFor(const AppInfo& a) const {
+    String sys;
+    for (auto& c : model.channels)
+        if (c.kind == Kind::System) sys = c.id;
+    const String own = model.channelForApp(a.exe);
+    if (own != sys) return own;
+    for (auto& l : a.launchers) { // you added the launcher: what it starts goes there too
+        const String viaLauncher = model.channelForApp(l);
+        if (viaLauncher != sys) return viaLauncher;
+    }
+    return own;
+}
+
 String Engine::suggestChannel(const AppInfo& a) const {
     static const std::vector<std::pair<const char*, juce::StringArray>> byName = {
         {"chat", {"discord", "discordptb", "discordcanary", "vesktop", "teamspeak", "ts3client_win64", "ts3client_win32", "slack", "zoom", "ms-teams", "teams",
@@ -2378,7 +2487,8 @@ juce::var Engine::cmdAppAssign(const String& exe, const String& channel) {
         if (target->apps.size() >= limits::maxApps) return fail("That channel is full.");
         target->apps.add(exe);
     }
-    for (auto& a : apps) a.channel = model.channelForApp(a.exe);
+    for (auto& a : apps) a.channel = channelFor(a);
+    for (auto& a : elsewhere) a.channel = model.channelForApp(a.exe);
     syncSources();
     rebuildGraph();
     changed(false);
@@ -2678,7 +2788,8 @@ juce::var Engine::cmdPreset(const String& cmd, const juce::var& r) {
         }
         for (int m = 0; m < MixCount; ++m) model.master[m] = p->master[m];
         model.activePreset = p->id;
-        for (auto& a : apps) a.channel = model.channelForApp(a.exe);
+        for (auto& a : apps) a.channel = channelFor(a);
+        for (auto& a : elsewhere) a.channel = model.channelForApp(a.exe);
         changed(true);
         return okLabel(p->name.toUpperCase());
     }

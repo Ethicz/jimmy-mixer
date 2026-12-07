@@ -44,6 +44,22 @@ uint32_t parentPid(uint32_t pid);
 /** pid -> parent pid for every running process (one snapshot). */
 std::vector<std::pair<uint32_t, uint32_t>> processParents();
 std::wstring exeForPid(uint32_t pid);
+/** Every running process: pid, parent and lower-case .exe file name (one snapshot). Names come from the snapshot,
+    so they're there even for processes we aren't allowed to open (elevated games, anti-cheat). */
+struct ProcessRow {
+    uint32_t pid = 0, parent = 0;
+    std::wstring exe;
+};
+std::vector<ProcessRow> processTable();
+/** Programs with a window on screen, one per .exe, for "Add an app". Windows' own programs are left out. */
+struct RunningApp {
+    uint32_t pid = 0;
+    std::wstring exe, path, title;
+};
+std::vector<RunningApp> listWindowApps();
+/** Send one app's sound to a playback device, the same per-app choice as Windows' Volume mixer
+    ("Output device" next to an app). Windows remembers it for that program. False if Windows refused. */
+bool sendAppToDevice(uint32_t pid, const std::wstring& renderDeviceId);
 /** Lower-case full path of a process's .exe, empty if it can't be read. */
 std::wstring exePathForPid(uint32_t pid);
 

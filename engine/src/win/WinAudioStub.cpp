@@ -38,6 +38,7 @@ std::wstring deviceName(const std::wstring& id) {
 }
 bool setDefaultDevice(const std::wstring&) { return true; }
 std::vector<AudioSession> listSessions(const std::wstring& id) {
+    if (id == kPhones) return {{5252, L"lis-win64-shipping.exe", L"", true, L"c:\\games\\life is strange\\lis-win64-shipping.exe"}}; // plays straight to headphones
     if (id != kSink) return {};
     return {{4242, L"spotify.exe", L"Spotify", true, L"c:\\users\\test\\appdata\\roaming\\spotify\\spotify.exe"},
             {4343, L"game.exe", L"", true, L"c:\\program files (x86)\\steam\\steamapps\\common\\game\\game.exe"},
@@ -45,6 +46,14 @@ std::vector<AudioSession> listSessions(const std::wstring& id) {
 }
 std::vector<std::pair<uint32_t, uint32_t>> processParents() { return {{4242, 1}, {4343, 1}, {4344, 4343}}; }
 uint32_t parentPid(uint32_t) { return 0; }
+std::vector<ProcessRow> processTable() { return {{4242, 1, L"spotify.exe"}, {4343, 1, L"game.exe"}, {4344, 4343, L"helper.exe"}, {5151, 1, L"steam.exe"}, {5252, 5151, L"lis-win64-shipping.exe"}}; }
+std::vector<RunningApp> listWindowApps() {
+    return {{4242, L"spotify.exe", L"c:\\users\\test\\appdata\\roaming\\spotify\\spotify.exe", L"Spotify"},
+            {5252, L"lis-win64-shipping.exe", L"c:\\games\\life is strange\\lis-win64-shipping.exe", L"Life is Strange"},
+            {6161, L"obs64.exe", L"c:\\program files\\obs-studio\\bin\\64bit\\obs64.exe", L"OBS 30.2"}};
+}
+std::vector<std::pair<uint32_t, uint32_t>> stubRouted; // tests: apps sent to a device
+bool sendAppToDevice(uint32_t pid, const std::wstring&) { stubRouted.push_back({pid, 0}); return true; }
 std::wstring exeForPid(uint32_t) { return {}; }
 std::wstring exePathForPid(uint32_t) { return {}; }
 

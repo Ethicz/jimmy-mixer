@@ -31,7 +31,7 @@ const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/cs
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, "http://x");
   const file = path.resolve(root, "." + decodeURIComponent(url.pathname));
-  if (!file.startsWith(root + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404); return res.end(); }
+  if (!file.startsWith(root + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) { if (process.env.LOG404) console.log("404", req.url); res.writeHead(404); return res.end(); }
   res.writeHead(200, { "Content-Type": TYPES[path.extname(file)] || "application/octet-stream" });
   fs.createReadStream(file).pipe(res);
 });
@@ -473,6 +473,33 @@ try {
       await page.locator(".modal .btn", { hasText: "Remove" }).click();
       await page.waitForTimeout(400);
       if ((await page.locator(".mhead").count()) !== 2) fail(where, "removing the mix didn't"); else pass("a mix can be removed");
+    }
+
+    // ---- Apps: one on another device can be sent through; any program can be added to a channel
+    if (want("apps")) {
+      const where = `${tag} apps`;
+      await page.locator(".appsbtn").click();
+      await page.waitForSelector(".app-row.else");
+      const other = await page.locator(".app-row.else").innerText();
+      if (!/Life is Strange/.test(other) || !/Plays on/.test(other)) fail(where, `other-device row: ${other}`); else pass("an app playing on another device is listed with where it plays");
+      await fits("apps panel, other device");
+      await page.locator(".app-row.else .btn", { hasText: "Send through" }).click();
+      await page.waitForTimeout(400);
+      const moved = (await page.locator(".app-row.else").count()) === 0 && (await page.locator(".app-row", { hasText: "Life is Strange" }).count()) === 1;
+      if (!moved) fail(where, "Send through didn't move it into the playing list"); else pass("Send through moves it into Jimmy Mixer");
+      await page.locator(".btn", { hasText: "Add an app" }).first().click();
+      await page.waitForSelector(".addapp-row");
+      await fits("add an app");
+      await page.screenshot({ path: path.join(shots, `${tag}-add-app.png`) });
+      await page.locator(".modal .tin").last().fill("obs");
+      const rows = await page.locator(".addapp-row").count();
+      if (rows !== 1) fail(where, `search shows ${rows} rows`); else pass("Add an app search narrows the list");
+      await page.locator(".addapp-row .btn", { hasText: "Add" }).click();
+      await page.waitForTimeout(300);
+      const added = await page.locator(".addapp-row .btn").innerText();
+      if (added.trim() !== "Added") fail(where, `after adding: ${added}`); else pass("a running program can be added to a channel");
+      await page.locator(".modal .btn", { hasText: "Done" }).click();
+      await page.locator(".ph .ibtn").last().click();
     }
 
     // ---- Renaming a channel by double-clicking its name

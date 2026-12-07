@@ -69,6 +69,8 @@ private:
     struct AppInfo {
         uint32_t pid = 0;
         juce::String exe, display, channel, path;
+        juce::String device;        // "playing somewhere else" only: the device it plays on
+        juce::StringArray launchers; // programs that started it (nearest first), e.g. a game's launcher
         bool active = false;
     };
     struct SourceEntry {
@@ -119,6 +121,7 @@ private:
     juce::var cmdAppAssign(const juce::String& exe, const juce::String& channel);
     juce::var cmdAppCycle(const juce::String& exe);
     juce::String suggestChannel(const AppInfo& a) const;
+    juce::String channelFor(const AppInfo& a) const; // its own channel, else the channel of the program that started it
     void rememberApp(const juce::String& exe);
     juce::var cmdPlugin(const juce::String& cmd, const juce::var& r);
     juce::var cmdPreset(const juce::String& cmd, const juce::var& r);
@@ -148,6 +151,9 @@ private:
     std::map<juce::String, juce::String> pendingState;      // uid -> settings to apply (preset.apply)
     std::map<juce::String, SourceEntry> sources;                          // by key
     std::vector<AppInfo> apps;
+    std::vector<AppInfo> elsewhere;              // apps playing on another device, so Jimmy Mixer can't hear them
+    uint32_t lastElsewhere = 0;
+    std::unique_ptr<juce::FileChooser> exeChooser; // "Add an app" > Browse
     bool perAppSupported = true;
 
     std::unique_ptr<win::RenderStream> monitorOut;
