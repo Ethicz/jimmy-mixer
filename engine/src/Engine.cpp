@@ -647,6 +647,24 @@ void Engine::pollSessions() {
         if (osig(other) != osig(elsewhere)) stateQueued = true;
         elsewhere = std::move(other);
     }
+    // An app you put on a channel is mixed in even when it plays on another device: capturing a program's sound
+    // works whatever device it plays to (some games pick their own device and ignore Windows). It still plays
+    // on that device too, which the Apps panel says.
+    {
+        String sys;
+        for (auto& c : model.channels)
+            if (c.kind == Kind::System) sys = c.id;
+        std::set<String> have;
+        for (auto& a : next) have.insert(a.exe);
+        for (auto& o : elsewhere) {
+            const String ch = model.channelForApp(o.exe);
+            if (ch == sys || !have.insert(o.exe).second) continue;
+            AppInfo a = o;
+            a.channel = ch;
+            next.push_back(std::move(a));
+        }
+        std::sort(next.begin(), next.end(), [](const AppInfo& x, const AppInfo& y) { return x.exe < y.exe; });
+    }
     auto sig = [](const std::vector<AppInfo>& v, bool withActive) {
         String out;
         for (auto& a : v) out << String(a.pid) << a.channel << (withActive && a.active ? "*" : "") << ";";
@@ -1142,6 +1160,7 @@ juce::var Engine::view() {
         x->setProperty("name", a.display.isNotEmpty() ? a.display : a.exe.upToLastOccurrenceOf(".exe", false, true));
         x->setProperty("channel", a.channel);
         x->setProperty("active", a.active);
+        if (a.device.isNotEmpty()) x->setProperty("device", a.device); // mixed in, but also still plays there
         appArr.add(var(x));
     }
     o->setProperty("apps", appArr);

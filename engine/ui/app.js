@@ -862,7 +862,7 @@ function drawAppsPop() {
   const targets = S.model.channels.filter((x) => (x.kind === "apps" || x.kind === "system") && x.id !== c.id);
   const sys = S.model.channels.find((x) => x.kind === "system");
   const playing = S.apps.filter((a) => a.channel === c.id).sort((a, b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name));
-  const idle = c.kind === "apps" ? (c.apps || []).filter((exe) => !S.apps.some((a) => a.exe === exe)).sort() : [];
+  const idle = c.kind === "apps" ? (c.apps || []).filter((exe) => !S.apps.some((a) => a.exe === exe) && !(S.elsewhere || []).some((a) => a.exe === exe)).sort() : [];
   const sig = JSON.stringify([c.id, c.name, c.color, c.icon, playing, idle, targets.map((x) => [x.id, x.name]), iconsVersion]);
   if (sig === appsPop.sig) return placeAppsPop();
   appsPop.sig = sig;
@@ -1071,24 +1071,25 @@ function renderAppsPanel(box) {
   const q = appFilter.trim().toLowerCase();
   const match = (name, exe) => !q || (name + " " + exe).toLowerCase().includes(q);
   const chOpts = targets.map((c) => ({ value: c.id, text: c.name }));
-  const row = (exe, name, active, channel, running) => {
+  const row = (exe, name, active, channel, running, device) => {
     const r = h("div", { class: "app-row" + (running ? "" : " idle"), draggable: "true", title: `${exe}${running ? "" : " (not running)"}. Drag onto a channel.` },
       appIcon(exe, "aico big") || h("i", { class: "st" + (active ? " on" : "") }),
-      h("div", { class: "app-nm" }, h("b", { text: name }), h("small", { text: exe })),
+      h("div", { class: "app-nm" }, h("b", { text: name }), h("small", { text: device ? `${exe}, also plays on ${deviceName("render", device) || "another device"}` : exe })),
       dropdown(chOpts, channel, (v) => jm("app.assign", { exe, channel: v }), { label: `Channel for ${name}`, cls: "app-dd" }));
     r.addEventListener("dragstart", (e) => { e.dataTransfer.setData("text/x-jm-app", exe); e.dataTransfer.effectAllowed = "move"; });
     return r;
   };
   const playing = S.apps.filter((a) => match(a.name, a.exe));
   const assigned = [];
-  for (const c of targets) for (const exe of c.apps) if (!S.apps.some((a) => a.exe === exe) && match(exe, exe)) assigned.push([exe, c.id]);
+  const runningElsewhere = (exe) => (S.elsewhere || []).some((a) => a.exe === exe);
+  for (const c of targets) for (const exe of c.apps) if (!S.apps.some((a) => a.exe === exe) && !runningElsewhere(exe) && match(exe, exe)) assigned.push([exe, c.id]);
   const search = textInput({ value: appFilter, placeholder: "Search apps", label: "Search apps", oninput: (v) => { appFilter = v; renderPanel(); } });
   search.setAttribute("data-k", "appsearch");
   const body = h("div", { class: "pbody" }, h("div", { class: "psearch" }, search), h("div", { class: "psec", text: `Playing (${playing.length})` }));
   if (!playing.length) body.append(h("div", { class: "pempty", text: q ? "No matches" : `No apps are playing on ${deviceName("render", S.model.sink) || "the apps device"}.` }));
-  for (const a of playing) body.append(row(a.exe, a.name, a.active, a.channel, true));
+  for (const a of playing) body.append(row(a.exe, a.name, a.active, a.channel, true, a.device));
   // Apps playing on another device: Jimmy Mixer can't hear them until they play into its device.
-  const other = (S.elsewhere || []).filter((a) => match(a.name, a.exe));
+  const other = (S.elsewhere || []).filter((a) => match(a.name, a.exe) && !S.apps.some((x) => x.exe === a.exe)); // mixed in already: listed above
   if (other.length) {
     body.append(h("div", { class: "psec", text: `On another device (${other.length})` }),
       h("div", { class: "phint", text: `These play straight to a device, so Jimmy Mixer can't hear them. Send one through and it shows up above. A game may need a restart after.` }));

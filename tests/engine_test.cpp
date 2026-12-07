@@ -378,9 +378,17 @@ int main(int argc, char** argv) {
             for (auto& x : *v["apps"].getArray()) notCaptured = notCaptured && x["exe"] != "lis-win64-shipping.exe";
             CHECK(notCaptured, "...but not captured (that would play it twice)");
             CHECK(!bool(cmd(obj({{"cmd", "app.route"}, {"pid", 99999}}))["ok"]), "route refuses an app that isn't on another device");
+            cmd(obj({{"cmd", "app.assign"}, {"exe", "lis-win64-shipping.exe"}, {"channel", "game"}}));
+            pump(1200);
+            juce::String got, dev;
+            const var afterAssign = e.view();
+            for (auto& x : *afterAssign["apps"].getArray())
+                if (x["exe"] == "lis-win64-shipping.exe") { got = x["channel"]; dev = x["device"]; }
+            CHECK(got == "game" && dev.isNotEmpty(), "put on a channel, a game on another device is mixed in anyway (and says where else it plays)");
             CHECK(!bool(cmd(obj({{"cmd", "app.route"}, {"pid", 5252}}), jm::Engine::Origin::Pipe)["ok"]), "the pipe can't move apps between devices");
             auto rt = cmd(obj({{"cmd", "app.route"}, {"pid", 5252}}));
             CHECK(bool(rt["ok"]) && bool(rt["moved"]), "send it through Jimmy Mixer");
+            cmd(obj({{"cmd", "app.assign"}, {"exe", "lis-win64-shipping.exe"}, {"channel", "system"}}));
             auto run = cmd(obj({{"cmd", "app.running"}}));
             bool found = false;
             if (auto* ra = run["apps"].getArray())
